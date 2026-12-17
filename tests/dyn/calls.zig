@@ -32,7 +32,8 @@ fn small(s: Dyn.Small) callconv(.c) Dyn.Small {
 }
 
 fn empties(_: Dyn.Empty, n: u32, b: unit.skry.Opt(Dyn.Empty), m: u8) callconv(.c) unit.skry.Opt(Dyn.Empty) {
-    return if (b.get() != null and n == 1 << 20 and m == 200) .from(Dyn.Empty{}) else .none;
+    // Zig's fast arm64 builds break `if (x) .from(y) else .none` here
+    return .{ .value = .{}, .has = b.get() != null and n == 1 << 20 and m == 200 };
 }
 
 fn floats(f: Dyn.Floats) callconv(.c) Dyn.Floats {
