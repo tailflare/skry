@@ -84,7 +84,7 @@ jobs:
         with:
           mirror: https://zig.pkg.tailflare.com
           cache-key: ${{ matrix.platform.target }}-${{ matrix.optimize }}-${{ hashFiles('build.zig.zon') }}
-          cache-size-limit: 350
+          cache-size-limit: 2048
 
       - name: install rust
         uses: dtolnay/rust-toolchain@stable
