@@ -1,0 +1,61 @@
+/// Types shared with shaders.
+namespace Draw;
+
+/// What the target holds.
+enum Output: u32 {
+    asDrawn,
+
+    /// ST 2084.
+    hdr10 = 2,
+}
+
+enum Small: u8 { a, b }
+
+struct Vec2 { x: f32, y: f32 }
+struct Vec3 { x: f32, y: f32, z: f32 }
+type Color = [4]f32;
+type Slot: u32;
+
+[Shader] const most: u32 = 4294967295;
+[Shader] const usual: Output = hdr10;
+[Shader] const half: f32 = 0.5;
+[Shader] const tiny: f32 = 0.000001;
+const label: cstring = "not for shaders";
+
+/// Only there because it's marked, as nothing uses it.
+[Shader] enum Blend: u32 { over, add }
+
+struct Light {
+    at: Vec3,
+    reach: f32,
+    color: Color,
+
+    /// A keyword in Slang.
+    uniform: f32,
+    [Align(8)] spread: [2]f32,
+}
+
+/// In a constant buffer, where array items and structs take 16 bytes each.
+[ConstantBuffer, Align(16)]
+struct Frame {
+    view: [4][4]f32,
+    output: Output,
+    white: f32,
+    size: Vec2,
+    lights: [2]Light,
+    planes: [6][4]f32,
+    normal: Vec3,
+    _pad0: i32,
+    tail: Slot,
+}
+
+/// In a structured buffer, where they're packed tighter.
+[StructuredBuffer]
+struct Item {
+    turn: [2][2]f32,
+    weights: [5]f32,
+    on: Output,
+    [Align(16)] light: Light,
+    at: [3]u32,
+    last: i32,
+}

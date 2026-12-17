@@ -1,0 +1,11 @@
+/// Exports that don't exist.
+namespace Missing;
+
+[Export(windows: "skry-nothing.dll", linux: "libskry-nothing.so", macos: "libskry-nothing.dylib")]
+fn gone() u32;
+
+[Export(windows: "skry-nothing.dll", linux: "libskry-nothing.so", macos: "libskry-nothing.dylib")]
+fn maybe() ?*u8;
+
+[Export(windows: "skry-nothing.dll", linux: "libskry-nothing.so", macos: "libskry-nothing.dylib")]
+static nothing: u32;

@@ -1,0 +1,27 @@
+// Code for a tool to run. Generators leave it out.
+
+[On(namespace)] attribute Mode { name: string }
+[On(static), Locates] attribute At { at: string }
+
+[Mode("All")] namespace Code;
+
+static tempo: f32 = 1.5;
+[At("48 8B")] static spot;
+
+struct Point { x: f32, y: f32 }
+
+code js { start({ tempo: 2 }); }
+
+namespace Inner {
+    code lua {
+        if tempo > 1 then
+            stop()
+        end
+    }
+
+    fn twice(a: i32 = 2) i32 js {
+        return a * 2;
+    }
+
+    [Export("kernel32.dll")] fn GetCurrentProcessId() u32 js { return 1; }
+}

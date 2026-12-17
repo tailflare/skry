@@ -1,0 +1,16 @@
+/// A library another one uses.
+namespace Shapes;
+
+struct Point { x: i32, y: i32 }
+enum Fill: u8 { none, solid }
+struct Names { all: Map<cstring, u32> }
+
+[Iid("6b0e3f4a-5c1d-4e2f-9a8b-7c6d5e4f3a2b")]
+trait IShape { fn area() u32; }
+
+/// A generic whose instances are the same type in every library.
+struct Pair<T> { first: T, second: T }
+struct Span { ends: Pair<i32> }
+
+/// Fn values, one of them Skry's.
+struct Hook { on: fn(at: Point) void, done: fn() void }

@@ -1,0 +1,8 @@
+{
+  "name": "Drawing",
+  "version": "1.0.0",
+  "embed": "drawing_unit",
+  "libraries": {
+    "Test.Shapes": { "path": "../shapes" }
+  }
+}

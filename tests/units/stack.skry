@@ -1,0 +1,24 @@
+/// Linked stdcall exports with optionals and error unions. The test defines them itself.
+namespace Stack;
+
+error Fail: u16 { missing, busy }
+
+/// 8 and 16 bytes on 32-bit Windows.
+[System, Export("stack.dll!maybe")]
+fn maybe(count: ?u32, scale: ?f64) u32;
+
+/// 16 and 2 bytes. The second rounds up to 4.
+[System, Export("stack.dll!outcome")]
+fn outcome(got: Fail!u64, done: Fail!void) u32;
+
+/// `@quick@12` on 32-bit Windows.
+[Fastcall, Export("stack.dll!quick")]
+fn quick(a: u32, b: u8, c: u32) u32;
+
+/// `wide@@16` on 32-bit Windows and `wide@@24` on 64-bit.
+[Vectorcall, Export("stack.dll!wide")]
+fn wide(a: u32, b: f64, c: u8) u32;
+
+/// No decoration, as C has no thiscall names.
+[Thiscall, Export("stack.dll!method")]
+fn method(self: *u32, add: u32) u32;

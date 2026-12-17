@@ -1,0 +1,65 @@
+/// Signatures for dyn's tests to call and make closures of.
+namespace Dyn;
+
+struct Pair { a: i32, b: f64 }
+
+struct Small { x: u8, y: i16 }
+
+struct Floats { x: f32, y: f32, z: f32 }
+
+struct Big { a: u64, b: u64, c: u64 }
+
+struct Empty {}
+
+struct Odd { a: u8, b: u8, c: u8 }
+
+[Export("dyn.dll")]
+fn mixed(a: i8, b: f64, c: u16, d: f32, e: i64, f: Pair, g: Small) f64;
+
+/// More than fits in registers.
+[Export("dyn.dll")]
+fn many(a: u32, b: f64, c: u64, d: f32, e: i16, f: f64, g: u8, h: f64, i: u32, j: f64, k: i64, l: f64, m: u32, n: f32, o: Small, p: Floats) f64;
+
+[Export("dyn.dll")]
+fn pairs(p: Pair, q: Floats, o: Odd) Pair;
+
+[Export("dyn.dll")]
+fn big(b: Big, n: i32) Big;
+
+[Export("dyn.dll")]
+fn small(s: Small) Small;
+
+[Export("dyn.dll")]
+fn empties(a: Empty, n: u32, b: ?Empty, m: u8) ?Empty;
+
+[Export("dyn.dll")]
+fn floats(f: Floats) Floats;
+
+[Export("dyn.dll")]
+fn widen(x: i8, y: u16) i64;
+
+[System, Export("dyn.dll")]
+fn system(a: u32, p: Pair) u64;
+
+[Stdcall, Export("dyn.dll")]
+fn stdcall(a: Small, f: f32) f32;
+
+[Fastcall, Export("dyn.dll")]
+fn fastcall(a: u32, b: u64, c: u8, d: u32) u32;
+
+[Thiscall, Export("dyn.dll")]
+fn thiscall(self: *u32, add: u32, p: Pair) u32;
+
+[Thiscall, Export("dyn.dll")]
+fn thiscallBig(self: *u32, add: u32) Big;
+
+[Export("dyn.dll")]
+fn nothing() void;
+
+/// Variadic, so it can be called but not made.
+[Export("dyn.dll")]
+fn sum(n: u32, ...) f64;
+
+type I32 = i32;
+
+type F64 = f64;

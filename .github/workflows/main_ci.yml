@@ -21,48 +21,57 @@ jobs:
 
       - name: install zig
         uses: mlugg/setup-zig@v2
+        with:
+          mirror: https://zig.pkg.tailflare.com
 
       - name: check format
         run: zig fmt --check .
 
   test:
-    name: test | ${{ matrix.platform.target }}-${{ matrix.optimize }}
+    name: test | ${{ matrix.platform.target }}-${{ matrix.optimize }} (${{ matrix.platform.os }})
     strategy:
       fail-fast: false
       matrix:
-        optimize: [Debug, ReleaseFast]
+        optimize: [debug, fast]
+        # `rust` is rustc's targets, `flags` is extra ones for zig build. No musl, as it has no dlopen
         platform:
-          #Windows
+          # Windows
           - os: windows-latest
             target: x86_64-windows-gnu
+            rust: x86_64-pc-windows-gnu, i686-pc-windows-gnu
           - os: windows-latest
             target: x86-windows-gnu
+            rust: i686-pc-windows-gnu
           - os: windows-latest
             target: x86_64-windows-msvc
+            rust: x86_64-pc-windows-msvc, i686-pc-windows-msvc
           - os: windows-latest
             target: x86-windows-msvc
+            rust: i686-pc-windows-msvc
           - os: windows-11-arm
             target: aarch64-windows-gnu
-          - os: windows-11-arm
-            target: aarch64-windows-msvc
+            rust: aarch64-pc-windows-gnullvm
 
           # Linux
           - os: ubuntu-latest
             target: x86_64-linux-gnu
-          - os: ubuntu-latest
-            target: x86_64-linux-musl
+            rust: x86_64-unknown-linux-gnu, i686-unknown-linux-gnu
           - os: ubuntu-latest
             target: x86-linux-gnu
-          - os: ubuntu-latest
-            target: x86-linux-musl
+            rust: i686-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-linux-gnu
-          - os: ubuntu-24.04-arm
-            target: aarch64-linux-musl
+            rust: aarch64-unknown-linux-gnu
 
           # macOS
           - os: macos-latest
             target: aarch64-macos
+            rust: aarch64-apple-darwin
+          # For x64 games, which run under Rosetta
+          - os: macos-latest
+            target: x86_64-macos
+            rust: x86_64-apple-darwin
+            flags: -frosetta
 
     runs-on: ${{ matrix.platform.os }}
     timeout-minutes: 60
@@ -73,15 +82,32 @@ jobs:
       - name: install zig
         uses: mlugg/setup-zig@v2
         with:
-          # One cache per matrix entry, started fresh when build.zig.zon changes. If one ever goes
-          # stale, `gh cache delete --all` clears them. Releases build without it.
+          mirror: https://zig.pkg.tailflare.com
           cache-key: ${{ matrix.platform.target }}-${{ matrix.optimize }}-${{ hashFiles('build.zig.zon') }}
           cache-size-limit: 350
 
-      # The agree tests load a Rust library built with cargo, which the runners have. 32-bit Windows needs its target
-      - name: add 32-bit Rust
-        if: startsWith(matrix.platform.target, 'x86-windows')
-        run: rustup target add i686-pc-windows-msvc
+      - name: install rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform.rust }}
+
+      - name: install .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # For the 32-bit C# tests
+      - name: install 32-bit .NET
+        if: runner.os == 'Windows' && runner.arch == 'X64'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1
+          ./dotnet-install.ps1 -Channel 10.0 -Runtime dotnet -Architecture x86 -InstallDir "${env:ProgramFiles(x86)}/dotnet"
+
+      # For the 32-bit tests
+      - name: install 32-bit libraries
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
 
       - name: run tests
-        run: zig build test -Doptimize=${{ matrix.optimize }} -Dtarget=${{ matrix.platform.target }} --test-timeout 3m --summary all
+        run: zig build test -Doptimize=${{ matrix.optimize }} -Dtarget=${{ matrix.platform.target }} --test-timeout 10m --summary all ${{ matrix.platform.flags }}

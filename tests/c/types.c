@@ -1,0 +1,21 @@
+/* Compiles the generated header, so its asserts hold, and uses a little of each kind of type. */
+
+#include "types.h"
+
+_Static_assert(Example_Flags_busy == 0x101B, "a bitfield's constant is its number");
+_Static_assert(Example_Flags_enabled == 1, "an alias is its bit");
+_Static_assert(Example_Flags_top == 0xF000, "a mask is its number");
+
+int example_use(void) {
+    Example_Flags flags = 0;
+    flags = Example_Flags_set_level(flags, 5);
+    Example_Tagged tagged = { Example_Kind_float, { .float_ = 1.0 } };
+    Example_Own own = { 0 };
+    own.got.error = Example_Fail_busy;
+    own.hp = (Skry_Opt_u32)SKRY_SOME(3);
+    static const uint32_t three[] = { 1, 2, 3 };
+    own.items = (Skry_Slice_cu32)SKRY_ITEMS(three);
+    Example_Text text = { .s = SKRY_TEXT("hi") };
+    text.s = Skry_String_from(text.s.len == 2 ? "abc" : NULL);
+    return Example_Flags_level(flags) + (int)*Example_Tagged_as_float(&tagged) + (Example_Tagged_as_int(&tagged) != NULL) + (int)own.got.error + (int)Example_count + (int)Example_primes.len + (int)own.items.len + (int)own.hp.value + (int)text.s.len;
+}

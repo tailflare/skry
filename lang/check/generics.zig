@@ -1,0 +1,249 @@
+//! Generics: one template, then an instance for each set of arguments.
+
+const std = @import("std");
+
+const Ast = @import("../syntax/Ast.zig");
+const Unit = @import("../Unit.zig");
+const check = @import("check.zig");
+const values = @import("values.zig");
+
+const Checker = check.Checker;
+const Error = check.Error;
+const Pending = check.Pending;
+const Scope = check.Scope;
+
+/// What a generic's parameter stands for.
+pub const Binding = struct {
+    name: []const u8,
+    value: union(enum) {
+        /// The parameter itself, inside the template.
+        param: struct { decl: Unit.DeclId, index: u32, number: bool },
+        type: Unit.TypeId,
+        number: u64,
+    },
+
+    /// Passed by pointer, even if it's written by value.
+    lent: bool = false,
+};
+
+/// `scope` inside a trait, where a `T` by value goes by pointer.
+pub fn lend(c: *Checker, scope: Scope) Error!Scope {
+    var out = scope;
+    const env = try c.a.dupe(Binding, scope.env);
+    for (env) |*b| b.lent = true;
+    out.env = env;
+    return out;
+}
+
+/// How `t` uses a `T` by value, if it does: `T` or `?T`.
+pub fn lent(c: *Checker, p: Pending, t: *const Ast.Type) Error!?Unit.Result {
+    if (isLent(p.scope, t)) return .value;
+    if (t.kind == .optional and isLent(p.scope, t.kind.optional)) return .optional;
+    const inner = if (t.kind == .optional) t.kind.optional else t;
+    for (p.scope.env) |b| if (b.lent and names(inner, b.name)) switch (inner.kind) {
+        .array => try c.fail(p.file, t.at, "{s} goes by pointer, so pass a slice or a pointer instead of an array", .{b.name}),
+        .name => if (c.resolved(try c.typeOf(p, inner, null)) == .decl) {
+            const d = c.resolved(try c.typeOf(p, inner, null)).decl;
+            if (c.decls.items[@backingInt(d)].kind != .trait) try c.fail(p.file, t.at, "{s} goes by pointer, so anything with one in it has to as well", .{b.name});
+        },
+        else => {},
+    };
+    return null;
+}
+
+fn isLent(scope: Scope, t: *const Ast.Type) bool {
+    if (t.kind != .name or t.kind.name.path.len != 1 or t.kind.name.args.len > 0) return false;
+    return if (bound(scope, t.kind.name.path[0])) |b| b.lent else false;
+}
+
+/// Lowers a trait's generic function.
+pub fn function(c: *Checker, p: Pending, f: Ast.Function) Error!struct { Pending, []const Ast.Param, Pending, []const Unit.OfType } {
+    const n = f.generics.len;
+    const params = try c.a.alloc(Ast.Param, n + f.params.len);
+    @memcpy(params[n..], f.params);
+    const types = try c.a.alloc(Unit.OfType, n);
+    const in = try c.a.alloc(Binding, n + p.scope.env.len);
+    const asked = try c.a.alloc(Binding, n + p.scope.env.len);
+    for ([_][]Binding{ in, asked }) |env| @memcpy(env[n..], p.scope.env);
+    for (f.generics, 0..) |g, i| {
+        params[i] = .{ .at = g.at, .name = g.name, .type = try skrys(c, g.at, "TypeId") };
+        types[i] = .{ .name = g.name, .can_be = switch (g.can_be) {
+            inline else => |x| @field(Unit.OfType.CanBe, @tagName(x)),
+        } };
+        const lends = g.can_be != .trait;
+        in[i] = .{ .name = g.name, .value = .{ .type = try c.typeOf(p, try skrys(c, g.at, if (lends) "AnyValue" else "Any"), null) }, .lent = lends };
+        asked[i] = .{ .name = g.name, .value = .{ .type = try c.intern(.{ .of = .{ .index = @intCast(i), .is_trait = !lends } }) }, .lent = lends };
+        for (f.generics[0..i]) |other| if (std.mem.eql(u8, other.name, g.name)) try c.fail(p.file, g.at, "{s} is there twice", .{g.name});
+        for (f.params) |x| {
+            if (std.mem.eql(u8, x.name, g.name)) try c.fail(p.file, x.at, "{s} is the function's own type parameter", .{g.name});
+            if (lends and inFunction(x.type, g.name)) try c.fail(p.file, x.at, "a fn parameter can't use {s}, as only the caller knows what it is", .{g.name});
+        }
+    }
+    var table = p;
+    table.scope.env = in;
+    var own = p;
+    own.scope.env = asked;
+    return .{ table, params, own, types };
+}
+
+fn skrys(c: *Checker, at: u32, name: []const u8) Error!*Ast.Type {
+    const t = try c.a.create(Ast.Type);
+    t.* = .{ .at = at, .kind = .{ .name = .{ .path = try c.a.dupe([]const u8, &.{ "Skry", name }) } } };
+    return t;
+}
+
+/// Whether `t` is a function that uses `name`.
+fn inFunction(t: *const Ast.Type, name: []const u8) bool {
+    return switch (t.kind) {
+        .function => names(t, name),
+        .optional => |x| inFunction(x, name),
+        else => false,
+    };
+}
+
+/// Whether `t` uses the type `name`.
+fn names(t: *const Ast.Type, name: []const u8) bool {
+    return switch (t.kind) {
+        .name => |n| (n.path.len == 1 and std.mem.eql(u8, n.path[0], name)) or for (n.args) |x| {
+            if (x == .type and names(x.type, name)) break true;
+        } else false,
+        .pointer => |x| names(x.child, name),
+        .optional => |x| names(x, name),
+        .slice => |x| names(x.child, name),
+        .array => |x| names(x.child, name),
+        .error_union => |x| names(x.payload, name),
+        .function => |x| names(x.ret, name) or for (x.params) |y| {
+            if (names(y.type, name)) break true;
+        } else false,
+        .container => false,
+    };
+}
+
+pub fn bound(scope: Scope, name: []const u8) ?Binding {
+    for (scope.env) |b| if (std.mem.eql(u8, b.name, name)) return b;
+    return null;
+}
+
+/// Gets `p` ready for a generic's members to be lowered.
+pub fn enter(c: *Checker, p: Pending, params: []const Ast.Generic) Error!Pending {
+    if (params.len == 0) return p;
+    const id = c.current;
+    if (c.decls.items[@backingInt(id)].instance != null) return p;
+    const env = try c.a.alloc(Binding, params.len);
+    const generics = try c.a.alloc(Unit.Generic, params.len);
+    for (params, env, generics, 0..) |g, *b, *out, i| {
+        const number = if (g.type) |t| try c.typeOf(p, t, null) else null;
+        if (number) |n| if (c.resolved(n) != .int and c.resolved(n) != .usize) try c.fail(p.file, g.at, "a generic's number has to be a whole number, like N: usize", .{});
+        out.* = .{ .name = g.name, .number = number };
+        b.* = .{ .name = g.name, .value = .{ .param = .{ .decl = id, .index = @intCast(i), .number = number != null } } };
+    }
+    c.decls.items[@backingInt(id)].generics = generics;
+    var q = p;
+    q.scope.env = try std.mem.concat(c.a, Binding, &.{ p.scope.env, env });
+    return q;
+}
+
+/// `id` with `args`, like `Map<cstring, u32>`. Made on first use.
+pub fn instance(c: *Checker, p: Pending, at: u32, id: Unit.DeclId, args: []const Ast.TypeArg) Error!Unit.TypeId {
+    const params: []const Ast.Generic = switch (c.pending.items[@backingInt(id)].item) {
+        .item => |item| switch (item.kind) {
+            .container => |x| x.generics,
+            .interface => |x| x.generics,
+            else => &.{},
+        },
+        else => &.{},
+    };
+    const name = c.decls.items[@backingInt(id)].name;
+    if (params.len == 0) {
+        if (args.len > 0) try c.fail(p.file, at, "{s} isn't generic", .{name});
+        return c.intern(.{ .decl = id });
+    }
+    if (args.len != params.len) {
+        try c.fail(p.file, at, "{s} takes {d}, like {s}<{s}>", .{ name, params.len, name, params[0].name });
+        return c.intern(.void);
+    }
+    const lowered = try c.a.alloc(Unit.Instance.Arg, args.len);
+    var open = false;
+    for (params, args, lowered) |param, arg, *out| {
+        if (param.type == null) {
+            const t = switch (arg) {
+                .type => |t| try c.typeOf(p, t, null),
+                .number => |e| {
+                    try c.fail(p.file, e.at, "{s} is a type", .{param.name});
+                    return c.intern(.void);
+                },
+            };
+            open = open or c.mentionsParam(t);
+            out.* = .{ .type = t };
+        } else {
+            const e: *const Ast.Expr = switch (arg) {
+                .number => |e| e,
+                .type => |t| blk: {
+                    if (t.kind != .name or t.kind.name.args.len > 0 or (t.kind.name.path.len == 1 and Checker.builtin(t.kind.name.path[0]) != null)) {
+                        try c.fail(p.file, t.at, "{s} is a number", .{param.name});
+                        return c.intern(.void);
+                    }
+                    // A constant's name parses as a type
+                    const named = try c.a.create(Ast.Expr);
+                    named.* = .{ .at = t.at, .kind = .{ .path = t.kind.name.path } };
+                    break :blk named;
+                },
+            };
+            const n = try values.int(c, p.file, p.scope, e) orelse return c.intern(.void);
+            if (n < 0) {
+                try c.fail(p.file, e.at, "{s} can't be negative", .{param.name});
+                return c.intern(.void);
+            }
+            out.* = .{ .number = @intCast(n) };
+        }
+    }
+    var key: std.Io.Writer.Allocating = .init(c.a);
+    key.writer.print("{d}<", .{@backingInt(id)}) catch return error.OutOfMemory;
+    for (lowered) |arg| switch (arg) {
+        .type => |t| key.writer.print("t{d},", .{@backingInt(t)}) catch return error.OutOfMemory,
+        .number => |n| key.writer.print("n{d},", .{n}) catch return error.OutOfMemory,
+    };
+    const got = try c.instances.getOrPut(c.a, key.written());
+    if (got.found_existing) return c.intern(.{ .decl = got.value_ptr.* });
+
+    var full: std.Io.Writer.Allocating = .init(c.a);
+    spellInstance(c, &full.writer, name, lowered) catch return error.OutOfMemory;
+    const env = try c.a.alloc(Binding, params.len);
+    for (params, lowered, env) |param, arg, *b| b.* = .{ .name = param.name, .value = switch (arg) {
+        .type => |t| .{ .type = t },
+        .number => |n| .{ .number = n },
+    } };
+    const generic = c.pending.items[@backingInt(id)];
+    var scope = generic.scope;
+    scope.env = env;
+    const made: Unit.DeclId = @fromBackingInt(@intCast(c.pending.items.len));
+    got.value_ptr.* = made;
+    try c.by_name.put(c.a, full.written(), made);
+    try c.pending.append(c.a, .{ .item = generic.item, .file = generic.file, .scope = scope });
+    try c.decls.append(c.a, .{
+        .name = full.written(),
+        .source = c.decls.items[@backingInt(id)].source,
+        .only = scope.only,
+        .private = scope.private,
+        .instance = .{ .of = id, .args = lowered, .open = open },
+        .kind = .@"opaque",
+    });
+    return c.intern(.{ .decl = made });
+}
+
+fn spellInstance(c: *Checker, w: *std.Io.Writer, name: []const u8, args: []const Unit.Instance.Arg) std.Io.Writer.Error!void {
+    try w.print("{s}<", .{name});
+    for (args, 0..) |arg, i| {
+        if (i > 0) try w.writeAll(", ");
+        switch (arg) {
+            .type => |t| try spell(c, w, t),
+            .number => |n| try w.print("{d}", .{n}),
+        }
+    }
+    try w.writeByte('>');
+}
+
+/// Writes `t` the way it's spelled.
+pub fn spell(c: *Checker, w: *std.Io.Writer, t: Unit.TypeId) std.Io.Writer.Error!void {
+    return Unit.spellOf(c.types.items, c.decls.items, w, t);
+}

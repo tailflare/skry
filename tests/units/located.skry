@@ -1,0 +1,13 @@
+/// Functions and data a tool's locators find.
+namespace Located;
+
+[Locates, On(fn, static, struct)] attribute Sig { pattern: string, offset: ?i32 }
+[Locates, On(fn, static)] attribute Rva { at: u64 }
+
+[Sig("twice")] fn twice(n: i32) i32;
+[Sig("counter", 4)] static counter: u32;
+[Sig("nowhere")] fn nowhere() ?*u8;
+[Sig("gone")] fn gone() void;
+[Sig("manager")] struct Manager { id: u32 }
+[Sig("no manager")] struct Missing { id: u32 }
+[Rva(x86: 0x10, 0x20)] fn sum(count: u32, ...) i32;

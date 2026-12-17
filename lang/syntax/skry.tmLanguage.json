@@ -1,0 +1,157 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Skry",
+  "scopeName": "source.skry",
+  "fileTypes": ["skry"],
+  "patterns": [{"include": "#items"}],
+  "repository": {
+    "items": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#attributes" },
+        { "include": "#code" },
+        { "include": "#declarations" },
+        { "include": "#keywords" },
+        { "include": "#types" },
+        { "include": "#values" },
+        { "include": "#functions" },
+        { "include": "#punctuation" },
+        { "include": "#blocks" }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.documentation.skry", "match": "///(?!/).*$" },
+        { "name": "comment.line.double-slash.skry", "match": "//.*$" }
+      ]
+    },
+    "attributes": {
+      "begin": "(\\[)\\s*([A-Z][A-Za-z0-9_.]*)(?=\\s*[(\\],])",
+      "end": "\\]",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.attribute.begin.skry" },
+        "2": { "name": "entity.other.attribute-name.skry" }
+      },
+      "endCaptures": { "0": {"name": "punctuation.definition.attribute.end.skry"} },
+      "name": "meta.attribute.skry",
+      "patterns": [
+        { "include": "#comments" },
+        { "name": "entity.other.attribute-name.skry", "match": "(?<=,)\\s*[A-Z][A-Za-z0-9_.]*(?=\\s*[(\\],])" },
+        { "include": "#brackets" },
+        { "include": "#values" },
+        { "include": "#types" },
+        { "include": "#punctuation" }
+      ]
+    },
+    "brackets": {
+      "begin": "\\[",
+      "end": "\\]",
+      "beginCaptures": { "0": {"name": "punctuation.separator.skry"} },
+      "endCaptures": { "0": {"name": "punctuation.separator.skry"} },
+      "patterns": [
+        { "include": "#brackets" },
+        { "include": "#values" },
+        { "include": "#types" },
+        { "include": "#punctuation" }
+      ]
+    },
+    "code": {
+      "patterns": [
+        {
+          "begin": "^([ \\t]*)(?=\\S)(.*?)\\b(js)\\s*(\\{)\\s*$",
+          "end": "^\\1(\\})",
+          "beginCaptures": {
+            "2": { "patterns": [{"include": "#items"}] },
+            "3": { "name": "storage.modifier.language.skry" },
+            "4": { "name": "punctuation.section.block.begin.skry" }
+          },
+          "endCaptures": { "1": {"name": "punctuation.section.block.end.skry"} },
+          "contentName": "meta.embedded.block.javascript",
+          "patterns": [{"include": "source.js"}]
+        },
+        {
+          "begin": "^([ \\t]*)(?=\\S)(.*?)\\b(lua)\\s*(\\{)\\s*$",
+          "end": "^\\1(\\})",
+          "beginCaptures": {
+            "2": { "patterns": [{"include": "#items"}] },
+            "3": { "name": "storage.modifier.language.skry" },
+            "4": { "name": "punctuation.section.block.begin.skry" }
+          },
+          "endCaptures": { "1": {"name": "punctuation.section.block.end.skry"} },
+          "contentName": "meta.embedded.block.lua",
+          "patterns": [{"include": "source.lua"}]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(struct|bitfield|union|trait|enum|error|opaque|type|attribute|targets|define)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": { "1": {"name": "keyword.declaration.skry"}, "2": {"name": "entity.name.type.skry"} }
+        },
+        {
+          "match": "\\b(namespace|use)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": { "1": {"name": "keyword.declaration.skry"}, "2": {"name": "entity.name.namespace.skry"} }
+        },
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": { "1": {"name": "keyword.declaration.function.skry"}, "2": {"name": "entity.name.function.skry"} }
+        },
+        {
+          "match": "\\b(const)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": { "1": {"name": "keyword.declaration.skry"}, "2": {"name": "variable.other.constant.skry"} }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.declaration.skry",
+          "match": "\\b(?:namespace|use|define|struct|bitfield|union|trait|enum|error|const|opaque|type|attribute|targets|fn|code)\\b(?!\\s*:)"
+        },
+        { "name": "storage.modifier.skry", "match": "\\b(?:public|private|static|async|volatile)\\b(?!\\s*:)" }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.skry",
+          "match": "\\b(?:bool|u8|u16|u32|u64|i8|i16|i32|i64|f32|f64|usize|isize|string|cstring|osstring|utf8|utf16|void|name|expr)\\b(?!\\s*[:(])"
+        },
+        { "name": "entity.name.type.skry", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "values": {
+      "patterns": [
+        { "name": "constant.language.skry", "match": "\\b(?:true|false|null)\\b" },
+        { "name": "constant.numeric.hex.skry", "match": "\\b0x[0-9A-Fa-f_]+\\b" },
+        { "name": "constant.numeric.hex.skry", "match": "\\b[0-9][0-9A-Fa-f]*h\\b" },
+        { "name": "constant.numeric.skry", "match": "\\b[0-9][0-9_]*(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\\b" },
+        {
+          "name": "string.quoted.double.skry",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [{"name": "constant.character.escape.skry", "match": "\\\\."}]
+        }
+      ]
+    },
+    "functions": {
+      "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": { "1": {"name": "entity.name.function.skry"} }
+    },
+    "punctuation": {
+      "patterns": [
+        { "name": "keyword.operator.skry", "match": "[!?*=+\\-/%|]|\\.\\." },
+        { "name": "punctuation.separator.skry", "match": "[,;:()<>\\[\\]]" },
+        { "name": "punctuation.accessor.skry", "match": "\\." }
+      ]
+    },
+    "blocks": {
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": {"name": "punctuation.section.block.begin.skry"} },
+      "endCaptures": { "0": {"name": "punctuation.section.block.end.skry"} },
+      "patterns": [{"include": "#items"}]
+    }
+  }
+}

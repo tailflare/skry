@@ -1,24 +1,15 @@
 .{
-    .name = .salamander,
-    .version = "0.0.1",
-    .minimum_zig_version = "0.18.0-dev.1399+c621b773a",
+    .name = .skry,
+    .version = "0.0.0",
+    .fingerprint = 0x289c264305880fc0,
+    .minimum_zig_version = "0.18.0-dev.1829+2d368e17e",
+    .dependencies = .{},
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "lang",
+        "cli",
+        "dyn",
         "LICENSE",
-        "README.md",
-        "THIRD_PARTY_NOTICES.md",
-        "src",
-    },
-    .fingerprint = 0x3df71fe8368397e9,
-    .dependencies = .{
-        .quickjs = .{
-            .url = "git+https://github.com/quickjs-ng/quickjs?ref=v0.18.0#d7215b0ad3fc2c562e8317fd9bca058fd4863804",
-            .hash = "N-V-__8AAEonRQDLGmzE5rsLWtgt8tvcL5ZUZSQFr0vq4ree",
-        },
-        .lua = .{
-            .url = "git+https://github.com/lua/lua?ref=v5.5.1#7579fc9d7ed90240487251dfb69168f8e64e9294",
-            .hash = "N-V-__8AALSzGwASHwzr2PG7S5j3bYD1IYbqfREL29ThiScN",
-        },
     },
 }

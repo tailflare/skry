@@ -1,23 +1,14 @@
 # Zig
-/.zig-cache/
-/zig-out/
-/zig-pkg/
+.zig-cache/
+zig-out/
+zig-pkg/
 
 # .NET
 bin/
 obj/
 
-# General
-*.temp
-*.cache
-temp/
-
-# Debugging
-*.stackdump
-*.pdb
-*.ilk
-*.exp
-*.log
+# Rust
+target/
 
 # VSCode
 .history/
@@ -26,50 +17,10 @@ temp/
 !.vscode/tasks.json
 !.vscode/launch.json
 !.vscode/extensions.json
-!.vscode/*.code-snippets
 
 # JetBrains
 .idea/
-*.iml
-*.iws
 
-# Vim
-*.swp
-*.swo
-
-# Windows
+# OS
 Thumbs.db
-Thumbs.db:encryptable
-ehthumbs.db
-ehthumbs_vista.db
-$RECYCLE.BIN/
-[Dd]esktop.ini
-*.lnk
-
-# Mac
 .DS_Store
-__MACOSX/
-.AppleDouble
-.LSOverride
-Icon[]
-._*
-.DocumentRevisions-V100
-.fseventsd
-.Spotlight-V100
-.TemporaryItems
-.Trashes
-.VolumeIcon.icns
-.com.apple.timemachine.donotpresent
-.AppleDB
-.AppleDesktop
-Network Trash Folder
-Temporary Items
-.apdisk
-
-# Linux
-*~
-.fuse_hidden*
-.directory
-.Trash-*
-.nfs*
-nohup.out

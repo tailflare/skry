@@ -1,0 +1,39 @@
+/// `before.skry` with more added to it.
+namespace Grown;
+
+enum Kind: u8 { small, large, huge }
+error Wrong { missing, broken }
+union Part: PartKind { item: Item, number: u32, nothing }
+enum PartKind: u8 { item, number, nothing }
+
+struct Item { name: string, weight: u8, colour: u32 = 7, tag: ?string }
+struct Pack { item: Item, items: []const Item, best: ?Item, kind: Kind, count: u64 = 3 }
+struct Flat { a: u32, b: f32, c: f64 = 0.5 }
+
+trait Plain { fn twice(n: u32) u32; }
+
+trait Seen: Skry.Owned {
+    fn more() u32;
+    fn see(item: Item) void;
+}
+
+trait Host {
+    fn newest() u32;
+    fn plain() Plain;
+    fn each(of: fn(item: Item) u32) u32;
+    fn weigh(pack: Pack) u32;
+    fn first(n: u32) Item;
+    fn list() []const Item;
+    fn look(seen: Seen) Seen;
+    fn change(flat: *Flat) bool;
+    fn find(item: *const Item) Wrong!Item;
+    fn part(part: Part) Part;
+    fn later() Promise<Item>;
+    fn guest(guest: Guest) void;
+}
+
+trait Guest {
+    fn stopped(why: string) u32;
+    fn start(host: Host) u32;
+    fn best(items: []const Item) ?Item;
+}

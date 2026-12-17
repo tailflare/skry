@@ -1,0 +1,14 @@
+/// A library that uses another's types.
+namespace Drawing;
+
+struct Line { from: Shapes.Point, to: Shapes.Point, fill: Shapes.Fill }
+struct Index { names: Map<cstring, u32>, id: Guid }
+
+[Iid("0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0")]
+trait ICanvas { fn draw(shape: *Shapes.IShape, at: Shapes.Point) u32; }
+
+/// The same instance as Shapes', and one Shapes doesn't use.
+struct Box { span: Shapes.Pair<i32>, corners: Shapes.Pair<Shapes.Point> }
+
+/// Shapes' fn value with another parameter name, Skry's, and its own.
+struct Painter { on: fn(where: Shapes.Point) void, done: fn() void, drawn: fn(count: u32) void }

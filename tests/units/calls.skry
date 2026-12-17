@@ -1,0 +1,55 @@
+/// Functions and data from exports, a table, and COM and Virtual traits.
+namespace Calls;
+
+[System, Export(windows: "kernel32.dll!GetCurrentProcessId", linux: "libc.so.6!getpid", macos: "libSystem.B.dylib!getpid")]
+fn processId() u32;
+
+/// Stdcall with 12 bytes of arguments on 32-bit Windows.
+[System, Only(windows), Export("kernel32.dll")]
+fn MulDiv(number: i32, numerator: i32, denominator: i32) i32;
+
+/// The 64-bit argument takes 8 of its 16 bytes.
+[System, Only(windows), Export("kernel32.dll")]
+fn VerSetConditionMask(mask: u64, type: u32, condition: u8) u64;
+
+[Export(windows: "user32.dll!wsprintfA", linux: "libc.so.6!sprintf", macos: "libSystem.B.dylib!sprintf")]
+fn format(buffer: [*]u8, format: cstring, ...) i32;
+
+[Only(windows), Export("ntdll.dll")]
+static NlsAnsiCodePage: u16;
+
+[Only(linux), Export("libc.so.6!environ")]
+static environment: ?*cstring;
+
+[System, Export(windows: "kernel32.dll!GetProcAddress", linux: "libc.so.6!dlsym", macos: "libSystem.B.dylib!dlsym")]
+fn symbol(module: ?*u8, name: cstring) ?*u8;
+
+[System, Only(windows), Export("kernel32.dll!GetModuleHandleA")]
+fn module(name: cstring) ?*u8;
+
+[Loads(symbol)] namespace Kernel {
+    [System] fn GetCurrentProcessId() u32;
+    [System] fn GetTickCount() u32;
+}
+
+[Iid("00000000-0000-0000-C000-000000000046")]
+trait IUnknown {
+    fn QueryInterface(iid: *const Guid, out: *?*u8) i32;
+    fn AddRef() u32;
+    fn Release() u32;
+}
+
+struct Span { lo: u32, hi: u32 }
+
+/// On Windows `range` returns through a pointer after `this`.
+[Iid("6B29FC40-CA47-1067-B31D-00DD010662DA")]
+trait ICounter: IUnknown {
+    fn add(n: u32) u32;
+    [Slot(5)] fn total() u32;
+    fn range() Span;
+
+    /// A pointer that can be null is still a plain pointer.
+    fn kept() ?*Span;
+}
+
+[Virtual, Thiscall] trait Shape { fn destroy() void; [Slot(2)] fn area(scale: f32) f32; fn bounds() Span; }

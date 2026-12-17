@@ -1,0 +1,179 @@
+//! Skry's own declarations, in every unit. `On`, `Only` and `Locates` aren't here, as the checker has those.
+
+namespace Skry;
+
+// Layout. Each can differ by variant, like `Pack(8, x86: 4)`
+
+/// Where a field is, in bytes. `Offset(Kai: 0x4)` puts the field only on those variants.
+[On(field)]
+attribute Offset { bytes: u64 }
+
+/// Its size in bytes. Can't be smaller than its fields need.
+[On(struct, union, opaque)]
+attribute Size { bytes: u64 }
+
+/// Its alignment, a power of two. Can't be lower than its fields need.
+[On(struct, union, opaque, field)]
+attribute Align { bytes: u64 }
+
+/// The most a field gets aligned to, like C's `#pragma pack`. `Pack(1)` means no padding.
+[On(struct, union)]
+attribute Pack { bytes: u64 }
+
+/// Which bit a bitfield's field starts at.
+[On(field)]
+attribute Bit { offset: u16 }
+
+// For shaders. Slang only gets these and what they use
+
+/// A constant buffer. Every field has to be in the same place in the shader.
+[On(struct)]
+attribute ConstantBuffer {}
+
+/// One item of a structured buffer. Every field has to be in the same place in the shader.
+[On(struct)]
+attribute StructuredBuffer {}
+
+/// Gives this to shaders, even if no buffer uses it.
+[On(enum, const)]
+attribute Shader {}
+
+// Calls
+
+/// A library's export, like `kernel32.dll` or `user32.dll!MessageBoxW`. Can differ by platform, like `windows: "a.dll", linux: "liba.so"`.
+[On(fn, static)]
+attribute Export { name: string }
+
+/// The system's convention: stdcall on 32-bit Windows, C anywhere else.
+[On(fn, method, trait, alias)]
+attribute System {}
+
+[On(fn, method, trait, alias)]
+attribute Cdecl {}
+
+[On(fn, method, trait, alias)]
+attribute Stdcall {}
+
+[On(fn, method, trait, alias)]
+attribute Thiscall {}
+
+[On(fn, method, trait, alias)]
+attribute Fastcall {}
+
+[On(fn, method, trait, alias)]
+attribute Vectorcall {}
+
+// Tables
+
+/// A COM interface's id. Makes the trait a COM interface.
+[On(trait)]
+attribute Iid { guid: string }
+
+/// A C++ class's table, without COM.
+[On(trait)]
+attribute Virtual {}
+
+/// A method's place in its table, for skipping ones you don't declare.
+[On(method)]
+attribute Slot { index: u32 }
+
+/// A GUID, written like "00000000-0000-0000-C000-000000000046".
+struct Guid { data1: u32, data2: u16, data3: u16, data4: [8]u8 }
+
+// Async
+
+/// Adds an async version of the method, with `Async` after its name. Arguments have to last until it's done.
+[On(method)]
+attribute Parks {}
+
+// Deprecation
+
+/// Still works, but will be removed. `why` says what to use instead.
+[On(struct, union, bitfield, enum, error, member, opaque, alias, thin, const, field, fn, method, static, trait, attribute)]
+attribute Deprecated { why: string }
+
+// Skry's own types
+
+/// Whoever holds one drops it when done.
+trait Owned { fn drop() void; }
+
+/// Any Skry trait's object. Stands in for a generic function's `T: trait`.
+trait Any {}
+
+/// Any value. Stands in for a generic function's `T`.
+struct AnyValue {}
+
+/// Says which type a generic function's `T` is.
+struct TypeId {
+    /// Its full name.
+    name: string,
+
+    /// The type's hash. The same type has the same hash everywhere.
+    hash: u64,
+}
+
+/// Why a promise failed.
+error Failure {
+    /// The other end went away, or never answered.
+    gone,
+
+    /// The caller cancelled it.
+    cancelled,
+
+    /// The other end doesn't have it, or has another version.
+    unsupported,
+
+    /// The arguments were wrong.
+    invalid,
+
+    /// Something went wrong on the other end.
+    internal,
+}
+
+/// Work for one thread. Any thread can post, and the owner runs it with `poll`.
+trait Queue: Owned {
+    /// False if it couldn't be queued.
+    fn post(task: fn() void) bool;
+
+    /// Runs what's queued, oldest first. Gives how many ran.
+    fn poll() u32;
+}
+
+/// A result that comes later. Drop it when done, or cancel it.
+trait Promise<T>: Owned {
+    /// Whether it's done.
+    fn settled() bool;
+
+    /// Gets the result once it's done. What it points at lasts until the task's next take.
+    fn take(out: *T) Failure!void;
+
+    /// Runs `task` when it's done, on `where` or on whatever thread finished it. Only call it once.
+    fn then(task: fn() void, where: ?Queue) void;
+
+    /// Gives up and drops it. True if it was already done, so its task still runs.
+    fn cancel() bool;
+}
+
+/// Like a promise, but with no result.
+trait Done: Owned {
+    /// Whether it's done.
+    fn settled() bool;
+
+    /// Why it failed, if it did. Only once it's done.
+    fn take() Failure!void;
+
+    /// Runs `task` when it's done, on `where` or on whatever thread finished it. Only call it once.
+    fn then(task: fn() void, where: ?Queue) void;
+
+    /// Gives up and drops it. True if it was already done, so its task still runs.
+    fn cancel() bool;
+}
+
+/// Shared bytes. Dropping the owner frees them, if there is one.
+struct Blob { bytes: []const u8, owner: ?Owned }
+
+/// Keys and values, in order, like `{ "fdk": "0.3" }`.
+struct Map<K, V> { entries: []const Entry<K, V> }
+
+/// One entry of a `Map`.
+struct Entry<K, V> { key: K, value: V }

@@ -1,0 +1,86 @@
+/// Every kind of type, to compile on every target.
+namespace Example;
+
+struct Mixed { a: u8, b: u32, c: u16 }
+struct Wide { a: u8, b: u64 }
+struct Pointers { p: *u8, c: *const u8, many: [*]u32, vol: *volatile u32, pp: *const *u8, text: cstring, os: osstring }
+struct Base { x: u32 }
+struct Derived: Base { y: u8 }
+struct Tail { n: u32, items: [0]u16 }
+struct Text { s: string, n: u8 }
+struct Grid { cells: [4][3]u8, rows: *[3]u8 }
+
+[Size(0x40)] struct Unit { [Offset(0x10)] hp: u32, mp: u32 }
+[Pack(1)] struct Packed { a: u8, b: u32 }
+[Pack(8, x86: 2)] struct Some { a: u8, b: u32 }
+[Align(16)] struct Vec { x: f32 }
+struct Odd { a: u8, [Offset(1)] b: u32 }
+[Size(40), Align(8)] opaque Lock;
+struct Guarded { lock: Lock, n: u32 }
+struct Field { a: u8, [Align(8)] b: u32 }
+opaque Hidden;
+struct Holds { hidden: *Hidden, again: ?*Hidden }
+
+union Raw { i: u32, f: f64 }
+enum Kind: u8 { int, float, none, nums, at, call }
+union Tagged: Kind { int: u32, float: f64, none, nums: [3]u32, at: *Wide, call: *fn(x: i32) void }
+enum Job: u8 { a, b }
+bitfield Flags: u16 {
+    on: bool,
+    level: u8: 3,
+    job: Job: 2,
+    [Bit(12)] last: bool,
+
+    /// Another name for a bit, like Win32's flags have.
+    const enabled: Flags = { on: true },
+    const busy: Flags = { on: true, level: 5, job: b, last: true },
+
+    /// A mask as a number, as some bits have no field.
+    const top: Flags = 0xF000,
+}
+enum Big: u64 { max = 0xFFFFFFFFFFFFFFFF }
+enum Small: i64 { low = -9223372036854775808, high = 9223372036854775807 }
+
+error Fail: u16 { missing, denied = 5, busy }
+struct Own { items: []const u32, name: ?string, hp: ?u32, wide: ?u64, done: Fail!void, got: Fail!u64 }
+
+
+// Lists of themselves, directly and through another
+enum TreeKind { leaf, branches, named }
+struct TreePart { name: string, tree: Tree, parts: []const TreePart }
+union Tree: TreeKind { leaf: i64, branches: []const Tree, named: ?[]const TreePart }
+
+// No data, so it's a byte nobody reads
+struct Empty {}
+struct HasEmpty { a: u8, empty: Empty, maybe: ?Empty = {}, b: u32 = 3, got: Fail!Empty }
+union OrEmpty: OrEmptyKind { empty: Empty, n: u32 }
+enum OrEmptyKind { empty, n }
+[Maps(Empty, { Derived.x, Kind })] struct Near<T> { of: T, n: u8 }
+struct NearEmpty { near: Near<Empty>, list: []const Empty, many: [3]Empty }
+const nothing: Empty = {};
+
+// A tool's attribute that takes names
+attribute Maps { to: name, also: []name }
+
+type Window: isize;
+struct Vec2 { x: f32, y: f32 }
+type Point: Vec2;
+type Callback = *fn(code: i32, data: *u8) void;
+[System] type Proc = ?*fn(window: Window, message: u32) isize;
+struct Hooks { on_event: Callback, proc: Proc, raw: *fn() void }
+
+struct StdVector<T> { first: *T, last: *T, end: *T }
+struct Ring<T, N: usize> { items: [N]T, head: u32 }
+struct UsesGenerics { names: StdVector<cstring>, ring: Ring<u16, 8>, table: Map<cstring, u32> }
+
+const count: u32 = 4 * 2 + 1;
+const name: cstring = "a\tb \"quoted\"";
+const wide_name: osstring = "wide";
+const mode: Kind = float;
+const origin: Vec2 = { x: 1, y: -2.5 };
+const corner: Point = { x: 1, y: 1 };
+const none: Window = 0;
+const primes: []const u32 = { 2, 3, 5 };
+const greeting: string = "hi";
+const huge: u64 = 0xFFFFFFFFFFFFFFFF;
+const IID_Example: Guid = "00021401-0000-0000-C000-000000000046";

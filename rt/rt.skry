@@ -1,0 +1,321 @@
+/// Skry units at run time, for scripts and tools. Use each runtime from one thread at a time.
+namespace SkryRt;
+
+/// Makes a runtime. Dropping it frees every unit it loaded.
+[Export(windows: "skry_rt.dll!skry_rt", linux: "libskry_rt.so!skry_rt", macos: "libskry_rt.dylib!skry_rt")]
+fn runtime() ?Runtime;
+
+enum Status: u32 {
+    ok,
+
+    /// The type doesn't have that, like a field of an int.
+    wrong_kind,
+
+    /// The number doesn't fit, or the index is past the end.
+    out_of_range,
+
+    /// The name isn't there, the optional's empty, or the address is 0.
+    missing,
+
+    /// The memory can't be read.
+    unreadable,
+
+    /// The runtime can't do it here.
+    unsupported,
+    out_of_memory,
+}
+
+/// What a value is, looking through aliases. Ints include `usize`, `isize`, `utf8` and `utf16`.
+enum Kind: u8 {
+    void, bool, int, float, pointer, cstring, osstring, string, optional, array, slice, error_union,
+    function, struct, union, bitfield, enum, error_set, thin, opaque, trait,
+}
+
+/// One of a unit's types.
+type Type: u32;
+
+/// A value of `type` at `address`. Only read when asked.
+struct Value {
+    type: Type,
+    address: usize,
+
+    /// How many items a counted array has.
+    count: ?u64,
+}
+
+/// A `.skry` file to load. `library` is the library it's from, if any.
+struct Source {
+    path: string,
+    text: string,
+    library: ?string,
+
+    /// Makes everything private unless it says `public`.
+    is_private: bool = false,
+
+    /// Only here for what it gives the others, which is its public parts without code.
+    is_outside: bool = false,
+}
+
+trait Runtime: Owned {
+    /// Asked before any memory's read. Without one, everything counts as readable.
+    fn set_readable(readable: ?Readable) void;
+
+    /// Finds declarations that have attribute `scheme`, like `At`.
+    fn set_locator(scheme: string, locator: ?Locator) Status;
+
+    /// Loads `sources` as a unit for this platform, with one tag for each target set. `problems` lasts until the next load.
+    fn load(sources: []const Source, tags: []const string, problems: *string) ?Unit;
+
+    /// Makes a promise for a value of `size` bytes, and its resolver. Cast it to the type you need. None if memory's out.
+    fn promise(size: usize, resolver: *Resolver) Skry.Promise<u8>;
+
+    /// Makes a promise with no value, and its resolver. None if memory's out. Any thread.
+    fn done(resolver: *Resolver) Skry.Done;
+
+    /// Makes a queue for the thread that polls it. None if memory's out.
+    fn queue() Skry.Queue;
+
+    /// Closes `owner`, waits for its calls to finish, and settles what it owes with `gone`. Don't call it from one of those calls.
+    fn close(owner: *Owner) void;
+
+    /// `size` zeroed bytes. Fill them in before passing it on. None if memory's out. Any thread.
+    fn blob(size: usize) Skry.Blob;
+
+    /// Another hold on `blob`, or a copy if it isn't one of ours. None if memory's out. Any thread.
+    fn share(blob: Skry.Blob) Skry.Blob;
+
+    /// A handle that runs `end` once, when it's ended or `owner` closes. 0 if memory's out. Any thread.
+    fn hold(owner: ?*Owner, end: fn() void) usize;
+
+    /// Ends a handle from `hold`. False if it already ended. Any thread.
+    fn end(handle: usize) bool;
+
+    /// Says why this task's call fails with error `name`. The next promise it settles passes it on, even to another process.
+    fn explain(name: string, message: string) void;
+
+    /// Why error `name` happened, or empty. Clears it. Lasts until the next call.
+    fn explanation(name: string) string;
+
+    /// Frees what this task last took and was told.
+    fn let_go() void;
+}
+
+/// Who some code belongs to, like a plugin. Add 1 to `calls` before calling it and take 1 off after. If bit 31's set, don't call.
+struct Owner {
+    /// Calls that are running, with bit 31 set once it's closed. Only use atomics on it.
+    calls: u32,
+
+    /// Entered with it. Closing the parent closes this too.
+    parent: ?*Owner,
+}
+
+/// Settles a promise, once. Always settle it, with `gone` if there's nothing else.
+trait Resolver {
+    /// Memory for what the value points at, freed after it's taken. Use it before settling. Null if memory's out.
+    fn hold(size: usize, alignment: usize) ?*void;
+
+    /// Settles it with a copy of `value`.
+    fn resolve(value: *const void) void;
+
+    /// Settles it with no value.
+    fn fail(failure: Skry.Failure) void;
+
+    /// Whether the waiter gave up, so the work can stop.
+    fn cancelled() bool;
+
+    /// Runs `task` once if the waiter cancels, on that thread.
+    fn on_cancel(task: fn() void) void;
+
+    /// Where waiters without their own queue run. Set it before settling.
+    fn carry_on(where: ?Skry.Queue) void;
+
+    /// Settles it with `gone` if `owner` closes first. Set it before settling.
+    fn owed_by(owner: *Owner) void;
+}
+
+/// A checked unit for this platform. Dropping it frees everything it gave out.
+trait Unit: Owned {
+    // Types
+
+    /// The type with this full name, like `Game.Player`.
+    fn type_named(name: string, out: *Type) Status;
+    fn kind(type: Type) Kind;
+
+    /// A declared type's full name, or empty.
+    fn type_name(type: Type) string;
+    fn size_of(type: Type) usize;
+
+    /// How many fields it has, including ones for other platforms.
+    fn field_count(type: Type) u32;
+
+    /// A field's name. Empty if it isn't on this platform.
+    fn field_name(type: Type, index: u32) string;
+
+    /// How many members it has, including ones for other platforms.
+    fn member_count(type: Type) u32;
+
+    /// A member's name. Empty if it isn't on this platform.
+    fn member_name(type: Type, index: u32) string;
+
+    // Declarations
+
+    /// Constant `name`. The unit holds it.
+    fn constant(name: string, out: *Value) Status;
+
+    /// How many attributes `decl` has, including ones for other platforms.
+    fn attribute_count(decl: string) u32;
+
+    /// An attribute's full name, like `T.At`. Empty if it isn't on this platform.
+    fn attribute_name(decl: string, index: u32) string;
+
+    /// An attribute's argument for `field`. None if it was left out. The unit holds it.
+    fn argument(decl: string, index: u32, field: string, out: *Value) Status;
+
+    /// Finds static `name`.
+    fn static_named(name: string, out: *Value) Status;
+
+    /// Finds function `name`. The unit holds it. Use `load_table` for `[Loads]` namespaces.
+    fn function(name: string, out: *?Function) Status;
+
+    /// Loads `[Loads]` namespace `name`. `args` points at the loader's arguments, without the name.
+    fn load_table(name: string, args: [*]const *void, out: *?Table) Status;
+
+    // Values, only read when asked
+
+    /// A struct's or union's field.
+    fn field(value: Value, name: string, out: *Value) Status;
+
+    /// A struct's base, a tagged union's tag or a bitfield's number.
+    fn base(value: Value, out: *Value) Status;
+
+    /// What a thin type wraps.
+    fn inner(value: Value, out: *Value) Status;
+
+    /// What a pointer points at. `missing` if it's null or a `void`.
+    fn deref(value: Value, out: *Value) Status;
+
+    /// An item of an array, slice or many-pointer.
+    fn element(value: Value, index: u64, out: *Value) Status;
+
+    /// How long an array, slice or string is. Strings count bytes.
+    fn len(value: Value, out: *u64) Status;
+
+    /// What's in an optional. `missing` if it's empty.
+    fn some(value: Value, out: *Value) Status;
+
+    /// Marks an optional as set, and gives its value to fill in.
+    fn set_some(value: Value, out: *Value) Status;
+    fn set_none(value: Value) Status;
+
+    /// An error union's payload.
+    fn payload(value: Value, out: *Value) Status;
+
+    /// An error union's error, or 0.
+    fn failure(value: Value, out: *Value) Status;
+
+    /// An int, or the number behind an enum, error set or thin type. `out_of_range` if it doesn't fit.
+    fn int(value: Value, out: *i64) Status;
+
+    /// Like `int`, for numbers too big for an i64.
+    fn uint(value: Value, out: *u64) Status;
+    fn set_int(value: Value, to: i64) Status;
+    fn set_uint(value: Value, to: u64) Status;
+    fn float(value: Value, out: *f64) Status;
+    fn set_float(value: Value, to: f64) Status;
+    fn boolean(value: Value, out: *bool) Status;
+    fn set_boolean(value: Value, to: bool) Status;
+
+    /// The member an enum or error set is. `missing` if there isn't one.
+    fn member(value: Value, out: *string) Status;
+    fn set_member(value: Value, name: string) Status;
+
+    /// A bitfield's field, with its sign.
+    fn bits(value: Value, field: string, out: *i64) Status;
+    fn set_bits(value: Value, field: string, to: i64) Status;
+
+    /// A pointer's, cstring's or osstring's address.
+    fn address(value: Value, out: *usize) Status;
+    fn set_address(value: Value, to: usize) Status;
+
+    /// Sets a slice's or string's address and length.
+    fn set_slice(value: Value, items: usize, count: u64) Status;
+
+    /// A string's bytes. `missing` if it's null. Use `text16` for an osstring on Windows.
+    fn text(value: Value, out: *string) Status;
+
+    /// A Windows osstring's UTF-16. `missing` if it's null.
+    fn text16(value: Value, out: *[]const u16) Status;
+
+    /// A fn value's or trait object's data pointer and table.
+    fn pair(value: Value, data: *usize, table: *usize) Status;
+    fn set_pair(value: Value, data: usize, table: usize) Status;
+
+    // Copies and wrappers. Drop each one to free it
+
+    /// Copies `value` and everything it points at.
+    fn copy(value: Value, out: *Value) ?Owned;
+
+    /// `value` as JSON. Follows pointers like `copy` does.
+    fn to_json(value: Value, out: *string) ?Owned;
+
+    /// Reads `json` into a new value of `type`. `problem` says what went wrong, and lasts until the next read.
+    fn from_json(type: Type, json: string, out: *Value, problem: *string) ?Owned;
+
+    /// Makes a fn value or trait object whose calls go to `handler`.
+    fn wrap(type: Type, handler: Handler, out: *Value) ?Owned;
+
+    /// Guards for objects from `owner`'s code. None if memory's out.
+    fn guards(owner: *Owner) ?Guards;
+
+    /// A list for lent values of `type`. None if memory's out.
+    fn lending(type: Type) ?Lending;
+}
+
+/// Copies of lent values. Each lasts until its handle ends, its lender closes or the list's dropped. Any thread.
+trait Lending: Owned {
+    /// Adds a copy of `value`, until its handle ends or `lender` closes. 0 if memory's out.
+    fn lend(value: Value, lender: ?*Owner) usize;
+
+    /// What's in the list now. Stays valid until you drop it. None if memory's out.
+    fn snapshot(out: *[]const Value) ?Owned;
+
+    /// Changes whenever the list does.
+    fn changes() u32;
+}
+
+/// Wraps an owner's objects so their calls give zero once it's closed. Drop it once nothing uses them.
+trait Guards: Owned {
+    /// Guards what's in `value`, in place. What its calls give back gets guarded too. Any thread.
+    fn guard(value: Value) Status;
+}
+
+/// A loaded `[Loads]` namespace. Drop it to free it.
+trait Table: Owned {
+    /// Finds a function by its full or short name. `missing` if the loader didn't find it.
+    fn function(name: string, out: *?Function) Status;
+}
+
+/// A function you can call.
+trait Function {
+    /// Calls it with pointers to its arguments. Writes the result to `result`.
+    fn call(args: [*]const *void, result: *void) Status;
+}
+
+/// Gets a wrapper's calls.
+trait Handler {
+    /// Slot `slot` was called. A fn value's is 0. `args` points at the arguments, without the object.
+    fn call(slot: u32, args: [*]const *void, result: *void) void;
+
+    /// Nothing uses the wrapper any more.
+    fn drop() void;
+}
+
+/// Says whether memory can be read.
+trait Readable {
+    fn check(address: usize, len: usize) bool;
+}
+
+/// Finds declarations with a tool's `[Locates]` attribute. Gives 0 if it can't.
+trait Locator {
+    fn locate(unit: Unit, decl: string, attribute: u32) usize;
+}

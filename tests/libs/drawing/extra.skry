@@ -1,0 +1,4 @@
+/// In a namespace Shapes also uses.
+namespace Shapes.Extra;
+
+struct Arrow { at: Shapes.Point, size: u8 }

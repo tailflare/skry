@@ -1,0 +1,78 @@
+// Finds located.skry's declarations with its own locators, and checks when they're asked.
+
+#include <cstdarg>
+#include <cstring>
+
+#include "check.hpp"
+#include "located.hpp"
+
+static int32_t twice_found(int32_t n) { return 2 * n; }
+
+static int32_t sum_found(uint32_t count, ...) {
+    va_list args;
+    va_start(args, count);
+    int32_t total = 0;
+    for (uint32_t i = 0; i < count; i++) total += va_arg(args, int32_t);
+    va_end(args);
+    return total;
+}
+
+static uint32_t data[4] = { 0, 7, 0, 0 };
+static int looked;
+static uintptr_t *twice_slot;
+
+static uintptr_t by_sig(void *context, const char *name, const Located::Sig *where, uintptr_t *slot) {
+    ++*static_cast<int *>(context);
+    if (where->pattern.view() == "twice") {
+        CHECK(std::strcmp(name, "Located.twice") == 0 && !where->offset);
+        twice_slot = slot;
+        return *slot = reinterpret_cast<uintptr_t>(twice_found);
+    }
+    if (where->pattern.view() == "counter") {
+        CHECK(where->offset && *where->offset == 4);
+        return reinterpret_cast<uintptr_t>(data) + uintptr_t(*where->offset);
+    }
+    if (where->pattern.view() == "manager") {
+        CHECK(std::strcmp(name, "Located.Manager.instance") == 0);
+        return *slot = reinterpret_cast<uintptr_t>(&data[1]);
+    }
+    *slot = 1;
+    return 0;
+}
+
+static uintptr_t by_rva(void *context, const char *name, const Located::Rva *where, uintptr_t *slot) {
+    CHECK(!context);
+    CHECK(std::strcmp(name, "Located.sum") == 0);
+    CHECK(where->at == (sizeof(void *) == 4 ? 0x10u : 0x20u));
+    return *slot = reinterpret_cast<uintptr_t>(sum_found);
+}
+
+int main() {
+    Located::Sig::set_locator(&looked, by_sig);
+    // Like a loader would
+    Located_Rva_set_locator(nullptr, by_rva);
+
+    CHECK(Located::twice(21) == 42);
+    CHECK(Located::twice(5) == 10);
+    CHECK(looked == 1);
+    *twice_slot = 0;
+    CHECK(Located::twice(1) == 2);
+    CHECK(looked == 2);
+
+    CHECK(Located::counter() == 7);
+    CHECK(Located::counter() == 7);
+    CHECK(looked == 4);
+
+    CHECK(Located::nowhere() == nullptr);
+    CHECK(Located::nowhere() == nullptr);
+    CHECK(Located::gone_find() == nullptr);
+    CHECK(looked == 6);
+
+    CHECK(Located::Manager_instance().id == 7 && Located::Manager_instance_find() == &Located::Manager_instance());
+    CHECK(looked == 7);
+    CHECK(Located::Missing_instance_find() == nullptr);
+
+    CHECK(Located::sum(3, 1, 2, 3) == 6);
+
+    return done();
+}

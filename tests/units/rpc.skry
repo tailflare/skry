@@ -1,0 +1,14 @@
+// For skry_rpc: a trait served on one end and called from the other.
+namespace Rpc;
+
+struct Item { name: string, count: u32, tags: []string }
+
+error Lost { missing }
+
+trait Store {
+    async fn find(name: string, limit: u32) Item;
+    async fn put(item: Item) void;
+    async fn take(name: string) Lost!u32;
+    async fn watch(changed: fn(count: u32) void) void;
+    async fn slow() u32;
+}

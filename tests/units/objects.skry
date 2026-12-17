@@ -1,0 +1,85 @@
+/// Skry traits, fn values and counted arrays.
+namespace Objects;
+
+trait Named { fn name() cstring; }
+trait Shape { fn area() f32; fn scale(by: f32) void; }
+trait Marker {}
+trait Solid: Named, Shape, Marker { fn volume(depth: f32) f32; fn area() f32; }
+trait Api { static fn version() u32; fn shape() Shape; fn find(name: cstring) ?Shape; }
+
+struct Holder { shape: Shape, maybe: ?Solid }
+
+/// Owned, so whoever gets one drops it.
+trait Stream: Owned { fn read(into: []u8) usize; }
+
+type Handler = fn(code: u32) bool;
+struct Tag {}
+struct Marks { mark: fn(tag: Tag, n: u32, maybe: ?Tag) ?Tag }
+trait Bus { fn subscribe(handler: fn(code: u32) bool) void; fn emit(code: u32) u32; fn open() Stream; }
+/// A generic trait.
+trait Source<T>: Owned { fn next(out: *T) bool; fn left() u32; fn each(visit: fn(value: T) bool) u32; }
+trait Feed { fn numbers() Source<u32>; fn pairs() Source<Pair>; }
+/// Async, so it gives a Skry.Promise, or a Skry.Done for nothing.
+trait Jobs { async fn count() u32; async fn finish() void; async fn pair() Pair; }
+
+/// Traits that use each other, through a base and in structs too.
+trait Part { fn start(root: Root) u32; fn again(state: State) u32; }
+trait Root { fn add(by: u32) u32; fn make(state: State) ?Made; }
+trait Made: Part { fn other(part: Part) ?Root; }
+struct State { root: Root, made: ?Made, seed: u32 }
+
+/// Generic functions where the caller picks a trait.
+trait Shelf {
+    fn put<T: trait>(it: T, at: u32) bool;
+    fn get<T: trait>() ?T;
+    fn find<T: trait>(at: u32) Gone!T;
+}
+error Gone { Missing }
+
+/// A generic trait has one table, so its `T` goes by pointer.
+trait Cells<T> {
+    fn set(at: u32, value: T) Gone!void;
+    fn raw(at: u32) ?T;
+    fn take(at: u32) Gone!T;
+    fn find(at: u32) Gone!?T;
+    fn first(other: ?T) T;
+    fn each(visit: fn(at: u32, value: ?T) bool) u32;
+    fn map(read: fn(at: u32) ?T, write: ?fn(at: u32, value: T) Gone!void) void;
+    fn all() []const T;
+}
+
+/// Generic functions with types that aren't traits. The other side only gets the name.
+trait Store {
+    fn cells<T: struct>() Cells<T>;
+    fn same<T>(value: T, again: ?T) T;
+    fn called<T>(value: T) string;
+    fn pairs<K: struct, V>() Both<K, V>;
+    fn both<K, V>(key: K, value: V, again: ?K) K;
+}
+
+/// Only the type matters here. No argument or result uses it.
+trait Stages {
+    fn mark<T: struct>(at: u32) void;
+    fn marks<T: struct>() u32;
+    fn run<T: struct>(work: fn() void) ?Made;
+    async fn reach<T: struct>() Gone!void;
+}
+
+/// Two type parameters.
+trait Both<Of, V> {
+    fn swap(key: Of, value: ?V) ?V;
+    fn each(visit: fn(key: Of, value: ?V) void) void;
+}
+struct Cell { wide: u64, narrow: u8 = 3 }
+enum Suit { clubs, hearts }
+
+struct Events { handler: Handler, raw: *Handler, maybe: ?fn() void, data: Blob }
+
+enum Kind: u32 { plain = 1, keyed = 2 }
+struct Pair { kind: Kind = keyed, key: u32 = 7, value: u64 }
+
+/// An empty list by default.
+struct Pairs { all: []Pair = {}, fixed: []const Pair = {} }
+struct Grid { cells: [4]u32 = { 1, 2, 3, 4 } }
+struct List { count: u32, items: [count]Pair }
+struct Table { size: u16, [Offset(0x40)] pairs: [size]Pair, after: u32 }

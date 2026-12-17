@@ -1,0 +1,50 @@
+/// Names that clash with generated code or with keywords.
+namespace Clash;
+
+[Export("example.dll")]
+fn apply(f: u32, none: u32) ?*u8;
+
+[Export("example.dll")]
+fn echo(echo: u32, int: u32, type: u32, self: u32) u32;
+
+trait Point { fn move(x: u32, self: u32) void; }
+
+[Virtual] trait Thing { fn poke(self: u32, vtbl: u32) u32; }
+
+[Export("example.dll")]
+fn lookup(self: ?*u8, name: cstring) ?*u8;
+
+[Loads(lookup)] namespace Empty {}
+
+[Loads(lookup)] namespace Full { fn run(self: u32, f: u32, t: u32) u32; }
+
+type Callback = fn(f: u32, self: u32) void;
+
+struct Holder { callback: Callback }
+
+/// Names every C# type has, and arrays of types C# can't use as arguments.
+struct Kept { GetType: u32, ToString: u32, names: [2]cstring, items: [2]*u8, calls: [2]*Callback }
+
+[Virtual] trait Query { fn GetType() u32; fn Equals(other: u32) bool; }
+
+/// Negative, so C# needs brackets to cast it.
+const unset: isize = -1;
+
+/// Parameters with a constant's name, which Rust would match against.
+trait Setting { fn set(unset: isize) void; }
+
+[Export("example.dll")]
+fn clear(unset: isize) void;
+
+/// Inline types, one inside another.
+struct Signal { info: struct { bits: bitfield: u32 { standard: u32: 16, divider: u32: 6 }, rate: u32 }, value: union { whole: u32, half: u16 } }
+
+/// An array of pointers to itself, which C# can't load as a generic.
+struct Node { children: [2]*Node, value: u32 }
+
+/// Parameters with names an implementation uses.
+trait Slots { fn put(table: u32, vtable: u32, T: u32, self: u32) void; }
+
+/// Traits with names a trait uses inside itself.
+trait Table { fn of(impl: Impl) void; }
+trait Impl { fn get() u32; }

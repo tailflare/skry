@@ -1,0 +1,31 @@
+// Compiles the generated header and tries each kind of type.
+
+#include "types.hpp"
+
+static_assert(Example::Flags_busy.bits == 0x101B, "a bitfield's constant is its number");
+static_assert(Example::Flags_enabled.on(), "an alias is its bit");
+static_assert(Example::Flags_top.bits == 0xF000, "a mask is its number");
+static_assert((Example::Flags_top | Example::Flags_enabled).bits == 0xF001, "bits join");
+
+int example_use() {
+    Example::Flags flags{};
+    flags.set_level(5);
+    flags.set_job(Example::Job::b);
+    Example::Tagged tagged{};
+    tagged.tag = Example::Kind::float_;
+    tagged.float_ = 1.0;
+    Example::Own own{};
+    own.got = Skry::Result<Example::Fail, uint64_t>::fail(Example::Fail::busy);
+    own.hp = Skry::some(3u);
+    static const uint32_t three[] = { 1, 2, 3 };
+    own.items = Skry::Slice<const uint32_t>::from(three);
+    Example::Text text{ Skry::String::from("hi"), 0 };
+    text.s = Skry::String::from(text.s.len == 2 ? "abc" : nullptr);
+    Example::Window window = Example::none;
+    Example::UsesGenerics generics{};
+    generics.ring.items[7] = 1;
+    uint32_t sum = 0;
+    for (uint32_t x : own.items) sum += x;
+    return flags.level() + int(flags.job()) + int(*tagged.as_float()) + (tagged.as_int() != nullptr) + int(own.got.error) + int(Example::count) + int(Example::primes.len) + int(sum) + int(*own.hp) +
+           int(text.s.len) + int(window) + int(Example::origin.y) + int(Example::IID_Example.data4[7]) + int(Example::greeting.view().size()) + generics.ring.items[7];
+}

@@ -1,0 +1,358 @@
+//! Reads and writes values as JSON. Big integers are strings, and bytes are base64.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Stringify = std.json.Stringify;
+
+const Unit = @import("skry_lang").Unit;
+const Value = @import("Value.zig");
+const fill = @import("fill.zig");
+
+pub const Error = fill.Error || error{
+    /// Not valid JSON.
+    Syntax,
+
+    /// A required field is missing.
+    Required,
+};
+
+/// Where reading failed, as a path like `depends[1].id` or a line.
+pub const Problem = struct {
+    path: []const u8 = "",
+    line: u64 = 0,
+};
+
+/// Reads JSON into a new `t`. Use an arena for `a`.
+pub fn read(a: Allocator, u: *const Unit, variant: usize, t: Unit.TypeId, text: []const u8, problem: ?*Problem) Error!Value {
+    const x = try fill.make(a, u, variant, t);
+    try readInto(a, x, text, problem);
+    return x;
+}
+
+/// Reads JSON into `x`, which has to be zeroed.
+pub fn readInto(a: Allocator, x: Value, text: []const u8, problem: ?*Problem) Error!void {
+    var diag: std.json.Diagnostics = .{};
+    var scanner: std.json.Scanner = .initCompleteInput(a, text);
+    defer scanner.deinit();
+    scanner.enableDiagnostics(&diag);
+    const tree = std.json.parseFromTokenSourceLeaky(std.json.Value, a, &scanner, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            if (problem) |p| p.* = .{ .line = diag.getLine() };
+            return error.Syntax;
+        },
+    };
+    var r: Reader = .{ .a = a };
+    r.value(x, tree) catch |err| {
+        if (problem) |p| p.* = .{ .path = r.path.items };
+        return err;
+    };
+}
+
+/// Like `readInto`, from parsed JSON.
+pub fn readValue(a: Allocator, x: Value, j: std.json.Value, problem: ?*Problem) Error!void {
+    var r: Reader = .{ .a = a };
+    r.value(x, j) catch |err| {
+        if (problem) |p| p.* = .{ .path = r.path.items };
+        return err;
+    };
+}
+
+const Reader = struct {
+    a: Allocator,
+
+    /// The path being read, left as it was on failure.
+    path: std.ArrayList(u8) = .empty,
+
+    fn value(r: *Reader, x: Value, j: std.json.Value) Error!void {
+        switch (x.kind()) {
+            .void => if (j != .null) return error.WrongKind,
+            .bool => try x.setBool(switch (j) {
+                .bool => |b| b,
+                else => return error.WrongKind,
+            }),
+            .int => try x.setInt(try integer(j)),
+            .float => try x.setFloat(switch (j) {
+                .integer => |n| @floatFromInt(n),
+                .float => |f| f,
+                .number_string => |s| std.fmt.parseFloat(f64, s) catch return error.WrongKind,
+                else => return error.WrongKind,
+            }),
+            .@"enum", .error_set => switch (j) {
+                .string => |s| try x.setMember(s),
+                else => return error.WrongKind,
+            },
+            .string, .cstring, .osstring => switch (j) {
+                .string => |s| try fill.text(r.a, x, s),
+                .null => try fill.fill(r.a, x, .null),
+                else => return error.WrongKind,
+            },
+            .optional => if (j == .null) try x.setNone() else try r.value(try x.setSome(), j),
+            .thin => try r.value(try x.inner(), j),
+            .array => {
+                const arr = x.unit.resolved(x.type).array;
+                if (arr.count != null) return error.WrongKind;
+                const list = try array(j);
+                if (list.len != arr.len) return error.OutOfRange;
+                try r.elements(x, list);
+            },
+            .slice => {
+                if (isBytes(x) and j == .string) return r.bytes(x, j.string);
+                const list = try array(j);
+                const mem = try fill.items(r.a, x, x.unit.resolved(x.type).slice.child, list.len);
+                try x.setSlice(@intFromPtr(mem), list.len);
+                try r.elements(x, list);
+            },
+            .pointer => {
+                const p = x.unit.resolved(x.type).pointer;
+                if (p.many or x.unit.resolved(p.child) == .void) return error.WrongKind;
+                if (j == .null) return x.setAddress(0);
+                const to = try fill.make(r.a, x.unit, x.variant, p.child);
+                try r.value(to, j);
+                try x.setAddress(@intFromPtr(to.ptr));
+            },
+            .@"struct" => {
+                if (isBlob(x)) return r.bytes(try x.get("bytes"), switch (j) {
+                    .string => |t| t,
+                    else => return error.WrongKind,
+                });
+                const obj = try object(j);
+                var used: usize = 0;
+                try r.members(x, obj, &used);
+                if (used != obj.count()) {
+                    for (obj.keys()) |k| if (try field(x, k) == null) {
+                        try r.enter(".{s}", .{k});
+                        return error.Missing;
+                    };
+                }
+            },
+            .bitfield => {
+                const obj = try object(j);
+                for (obj.keys(), obj.values()) |k, v| {
+                    try r.enter(".{s}", .{k});
+                    const i = (try x.fieldIndex(k)) orelse return error.Missing;
+                    try x.setBits(i, switch (v) {
+                        .bool => |b| @intFromBool(b),
+                        else => try integer(v),
+                    });
+                    r.leave(k.len + 1);
+                }
+            },
+            .@"union" => {
+                const tag = (try x.base()) orelse return error.WrongKind;
+                const name, const inside = switch (j) {
+                    .string => |s| .{ s, null },
+                    .object => |obj| if (obj.count() == 1) .{ obj.keys()[0], obj.values()[0] } else return error.WrongKind,
+                    else => return error.WrongKind,
+                };
+                try r.enter(".{s}", .{name});
+                const i = (try x.fieldIndex(name)) orelse return error.Missing;
+                try tag.setMember(name);
+                if ((try x.fields())[i].type == null) {
+                    if (inside != null and inside.? != .null) return error.WrongKind;
+                } else try r.value(try x.field(i), inside orelse return error.WrongKind);
+                r.leave(name.len + 1);
+            },
+            .error_union, .function, .@"opaque", .trait => return error.WrongKind,
+        }
+    }
+
+    /// Reads base64 into byte slice `x`.
+    fn bytes(r: *Reader, x: Value, text: []const u8) Error!void {
+        const decoder = std.base64.standard.Decoder;
+        const n = decoder.calcSizeForSlice(text) catch return error.WrongKind;
+        const mem = try r.a.alloc(u8, n);
+        decoder.decode(mem, text) catch return error.WrongKind;
+        try x.setSlice(@intFromPtr(mem.ptr), n);
+    }
+
+    fn members(r: *Reader, x: Value, obj: std.json.ObjectMap, used: *usize) Error!void {
+        if (try x.base()) |b| if (b.kind() == .@"struct") try r.members(b, obj, used);
+        for (try x.fields(), 0..) |f, i| {
+            if (!f.only.contains(x.variant)) continue;
+            const t = f.type orelse continue;
+            const v = try x.field(@intCast(i));
+            try r.enter(".{s}", .{f.name});
+            if (obj.get(f.name)) |j| {
+                used.* += 1;
+                try r.value(v, j);
+            } else if (f.default) |d| {
+                try fill.fill(r.a, v, d);
+            } else if (x.unit.resolved(t) != .optional and x.unit.resolved(t) != .void) {
+                return error.Required;
+            }
+            r.leave(f.name.len + 1);
+        }
+    }
+
+    fn elements(r: *Reader, x: Value, list: []const std.json.Value) Error!void {
+        for (list, 0..) |j, i| {
+            const before = r.path.items.len;
+            try r.enter("[{d}]", .{i});
+            try r.value(try x.element(i), j);
+            r.path.shrinkRetainingCapacity(before);
+        }
+    }
+
+    fn enter(r: *Reader, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
+        try r.path.print(r.a, fmt, args);
+    }
+
+    fn leave(r: *Reader, n: usize) void {
+        r.path.shrinkRetainingCapacity(r.path.items.len - n);
+    }
+};
+
+/// The field named `name`, in `x` or its bases.
+fn field(x: Value, name: []const u8) Value.Error!?Value {
+    if (try x.fieldIndex(name)) |i| return try x.field(i);
+    if (try x.base()) |b| if (b.kind() == .@"struct") return field(b, name);
+    return null;
+}
+
+fn integer(j: std.json.Value) Error!i128 {
+    return switch (j) {
+        .integer => |n| n,
+        .number_string => |s| std.fmt.parseInt(i128, s, 10) catch error.OutOfRange,
+        .string => |s| std.fmt.parseInt(i128, s, 10) catch error.WrongKind,
+        else => error.WrongKind,
+    };
+}
+
+fn array(j: std.json.Value) Error![]const std.json.Value {
+    return switch (j) {
+        .array => |list| list.items,
+        else => error.WrongKind,
+    };
+}
+
+fn object(j: std.json.Value) Error!std.json.ObjectMap {
+    return switch (j) {
+        .object => |obj| obj,
+        else => error.WrongKind,
+    };
+}
+
+pub const WriteError = std.Io.Writer.Error || Value.Error;
+
+/// Writes `x` as JSON. Empty optionals are left out, unless their default isn't empty.
+pub fn write(w: *std.Io.Writer, x: Value, options: Stringify.Options) WriteError!void {
+    var s: Stringify = .{ .writer = w, .options = options };
+    try put(&s, x);
+}
+
+fn put(s: *Stringify, x: Value) WriteError!void {
+    switch (x.kind()) {
+        .void => try s.write(null),
+        .bool => try s.write(try x.boolean()),
+        .int => try putInt(s, try x.int()),
+        .float => try s.write(try x.decimal()),
+        .@"enum", .error_set => if (try x.member()) |m| try s.write(m) else try s.write(try x.int()),
+        .string, .cstring => if (try x.text()) |t| try s.write(t) else try s.write(null),
+        .osstring => if (x.unit.variants[x.variant].platform.os() != .windows) {
+            if (try x.text()) |t| try s.write(t) else try s.write(null);
+        } else if (try x.text16()) |t| {
+            try s.beginWriteRaw();
+            try s.writer.writeByte('"');
+            var it = std.unicode.Utf16LeIterator.init(t);
+            while (it.nextCodepoint() catch null) |c| {
+                var buf: [4]u8 = undefined;
+                const n = std.unicode.utf8Encode(c, &buf) catch unreachable;
+                try std.json.Stringify.encodeJsonStringChars(buf[0..n], s.options, s.writer);
+            }
+            try s.writer.writeByte('"');
+            s.endWriteRaw();
+        } else try s.write(null),
+        .optional => if (try x.some()) |v| try put(s, v) else try s.write(null),
+        .thin => try put(s, try x.inner()),
+        .array, .slice => {
+            if (isBytes(x)) return putBytes(s, x);
+            try s.beginArray();
+            for (0..@intCast(try x.len())) |i| try put(s, try x.element(i));
+            try s.endArray();
+        },
+        .pointer => if (try x.deref()) |v| {
+            if (x.unit.resolved(x.type).pointer.many) return error.WrongKind;
+            try put(s, v);
+        } else try s.write(null),
+        .@"struct" => {
+            if (isBlob(x)) return putBytes(s, try x.get("bytes"));
+            try s.beginObject();
+            try members(s, x);
+            try s.endObject();
+        },
+        .bitfield => {
+            try s.beginObject();
+            for (try x.fields(), 0..) |f, i| {
+                if (!f.only.contains(x.variant)) continue;
+                try s.objectField(f.name);
+                const n = try x.bits(@intCast(i));
+                if (f.type != null and x.unit.resolved(f.type.?) == .bool) try s.write(n != 0) else try putInt(s, n);
+            }
+            try s.endObject();
+        },
+        .@"union" => {
+            const tag = (try x.base()) orelse return error.WrongKind;
+            const name = (try tag.member()) orelse return error.Missing;
+            const i = (try x.fieldIndex(name)) orelse return error.Missing;
+            if ((try x.fields())[i].type == null) return s.write(name);
+            try s.beginObject();
+            try s.objectField(name);
+            try put(s, try x.field(i));
+            try s.endObject();
+        },
+        .error_union, .function, .@"opaque", .trait => return error.WrongKind,
+    }
+}
+
+/// The biggest integer a JavaScript number holds exactly.
+const safe: i128 = (1 << 53) - 1;
+
+fn putInt(s: *Stringify, n: i128) WriteError!void {
+    if (n >= -safe and n <= safe) return s.write(n);
+    var buf: [48]u8 = undefined;
+    try s.write(std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable);
+}
+
+/// Whether it's a `[]u8`, written as base64.
+fn isBytes(x: Value) bool {
+    if (x.kind() != .slice) return false;
+    const child = x.unit.resolved(x.unit.resolved(x.type).slice.child);
+    return child == .int and child.int.bits == 8 and !child.int.signed;
+}
+
+fn isBlob(x: Value) bool {
+    const d = x.decl() orelse return false;
+    return std.mem.eql(u8, x.unit.decl(d).name, "Skry.Blob");
+}
+
+/// Writes a byte slice as base64.
+fn putBytes(s: *Stringify, x: Value) WriteError!void {
+    const n: usize = @intCast(try x.len());
+    const all: []const u8 = if (n == 0) &.{} else @as([*]const u8, @ptrCast((try x.element(0)).ptr))[0..n];
+    try s.beginWriteRaw();
+    try s.writer.writeByte('"');
+    var chunk: [64]u8 = undefined;
+    var i: usize = 0;
+    // Groups of three, so the pieces join up
+    while (i < all.len) : (i += 48) {
+        const piece = all[i..@min(i + 48, all.len)];
+        try s.writer.writeAll(std.base64.standard.Encoder.encode(&chunk, piece));
+    }
+    try s.writer.writeByte('"');
+    s.endWriteRaw();
+}
+
+fn members(s: *Stringify, x: Value) WriteError!void {
+    if (try x.base()) |b| if (b.kind() == .@"struct") try members(s, b);
+    for (try x.fields(), 0..) |f, i| {
+        if (!f.only.contains(x.variant)) continue;
+        if (f.type == null) continue;
+        const v = try x.field(@intCast(i));
+        if (v.kind() == .optional and try v.some() == null) {
+            if (f.default == null or f.default.? == .null) continue;
+        }
+        try s.objectField(f.name);
+        try put(s, v);
+    }
+}

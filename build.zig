@@ -1,850 +1,824 @@
+//! Skry's build.
+
 const std = @import("std");
 
-const Import = std.Build.Module.Import;
+/// Windows doesn't need libc. Left unset so a user can still link it.
+fn needsLibc(target: std.Build.ResolvedTarget) ?bool {
+    return if (target.result.os.tag == .windows) null else true;
+}
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const test_step = b.step("test", "Run tests");
-    const build_test_step = b.step("build-test", "Build tests without running");
-    const test_filters = b.option([]const []const u8, "test-filter", "Only run tests whose names contain this (repeatable)") orelse &.{};
-    const ctx: Context = .{ .b = b, .target = target, .optimize = optimize, .test_step = test_step, .build_test_step = build_test_step, .test_filters = test_filters };
-
-    // Each layer only imports the ones below it
-    // Platform pieces, copied in so salamander stands alone
-    const dyn = ctx.addModule("dyn", &.{});
-    // Zig's own x64 backend skips global assembly, so SysV x64's is a file of its own
-    if (target.result.cpu.arch == .x86_64 and target.result.os.tag != .windows) dyn.addAssemblyFile(b.path("src/dyn/sysv64.S"));
-    const sys = ctx.addModule("sys", &.{});
-    const schema = ctx.addModule("schema", &.{});
-    const runtime = ctx.addModule("runtime", &.{});
-    _ = writers(ctx, true, schema, runtime);
-    // The engines, so everything using salamander shares one of each
-    const quickjs_c = quickjs.cApi(b, target, optimize);
-    const lua_c = lua.cApi(b, target, optimize);
-    // Raw, for embedders that use the engine directly
-    b.modules.put(b.graph.arena, "quickjs", quickjs_c) catch @panic("OOM");
-    b.modules.put(b.graph.arena, "lua", lua_c) catch @panic("OOM");
-
-    // Calling and implementing traits from a schema parsed while running, for script hosts
-    const bind = ctx.addModule("bind", &.{
-        .{ .name = "salamander_schema", .module = schema },
-        .{ .name = "salamander_runtime", .module = runtime },
-        .{ .name = "salamander_dyn", .module = dyn },
-    });
-    // What every language host shares, then the hosts
-    const script = ctx.addModule("script", &.{
-        .{ .name = "salamander_sys", .module = sys },
-        .{ .name = "salamander_schema", .module = schema },
-        .{ .name = "salamander_runtime", .module = runtime },
-        .{ .name = "salamander_bind", .module = bind },
-    });
-    const js = ctx.addModule("js", &.{
-        .{ .name = "quickjs", .module = quickjs_c },
-        .{ .name = "salamander_schema", .module = schema },
-        .{ .name = "salamander_runtime", .module = runtime },
-        .{ .name = "salamander_bind", .module = bind },
-        .{ .name = "salamander_script", .module = script },
-    });
-    const lua_host = ctx.addModule("lua", &.{
-        .{ .name = "lua", .module = lua_c },
-        .{ .name = "salamander_schema", .module = schema },
-        .{ .name = "salamander_runtime", .module = runtime },
-        .{ .name = "salamander_bind", .module = bind },
-        .{ .name = "salamander_script", .module = script },
-    });
-    // .NET's CoreCLR, joined or started through hostfxr
-    const clr_imports: []const Import = &.{.{ .name = "salamander_sys", .module = sys }};
-    const clr = b.addModule("salamander_clr", .{ .root_source_file = b.path("src/clr/root.zig"), .target = target, .optimize = optimize, .imports = clr_imports });
-    // Only its tests need the probe, so using it doesn't need the dotnet SDK. They get it once the generator's there.
-    const clr_tests = ctx.module("clr", clr_imports);
-    clr_tests.addImport("salamander_runtime", runtime);
-    // dlopen and getenv
-    if (target.result.os.tag != .windows) {
-        clr.link_libc = true;
-        clr_tests.link_libc = true;
-    }
-    ctx.addTestsWith("clr", clr_tests, noSignalStackRunner(b));
-    const hosts = ctx.addModule("hosts", &.{
-        .{ .name = "salamander_script", .module = script },
-        .{ .name = "salamander_js", .module = js },
-        .{ .name = "salamander_lua", .module = lua_host },
-        .{ .name = "salamander_runtime", .module = runtime },
-    });
-
-    // Runs while building, so it's built for the host
-    const host: Context = .{ .b = b, .target = b.graph.host, .optimize = .ReleaseSafe, .test_step = test_step, .build_test_step = build_test_step, .test_filters = test_filters };
-    const host_schema = host.module("schema", &.{});
-    const hw = writers(host, false, host_schema, host.module("runtime", &.{}));
-    const gen = b.addExecutable(.{
-        .name = "salamander-gen",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/gen.zig"),
-            .target = b.graph.host,
-            .optimize = .ReleaseSafe,
-            .imports = &.{
-                .{ .name = "salamander_schema", .module = host_schema },
-                .{ .name = "salamander_lang", .module = hw.lang },
-                .{ .name = "salamander_zig", .module = hw.zig },
-                .{ .name = "salamander_c", .module = hw.c },
-                .{ .name = "salamander_cpp", .module = hw.cpp },
-                .{ .name = "salamander_rust", .module = hw.rust },
-                .{ .name = "salamander_cs", .module = hw.cs },
-                .{ .name = "salamander_types", .module = hw.types },
-                .{ .name = "salamander_json", .module = hw.json },
-            },
-        }),
-    });
-    b.installArtifact(gen);
-
-    // salamander.h and the core traits' header, for C
-    const base_headers = baseHeaders(b, gen);
-    b.installDirectory(.{ .source_dir = base_headers, .install_dir = .header, .install_subdir = "" });
-    // And C++'s
-    const base_cpp = baseCppHeaders(b, gen);
-    b.installDirectory(.{ .source_dir = base_cpp, .install_dir = .header, .install_subdir = "" });
-
-    // The runtime's own traits are generated too, kept in the repo since the runtime can't use the generator
-    const core_update = b.addRunArtifact(gen);
-    core_update.addArgs(&.{ "zig", "src/runtime/core.zig", "src/runtime/core.sal", "--runtime", "root.zig" });
-    core_update.setCwd(b.path("."));
-    const core_step = b.step("core", "Write src/runtime/core.zig and the Rust crate's sal_core.rs again from core.sal");
-    core_step.dependOn(&core_update.step);
-    const rust_core_update = b.addRunArtifact(gen);
-    rust_core_update.addArgs(&.{ "rust", "src/rust/src/sal_core.rs", "src/runtime/core.sal", "--core" });
-    rust_core_update.setCwd(b.path("."));
-    core_step.dependOn(&rust_core_update.step);
-    const rust_core_check = b.addRunArtifact(gen);
-    rust_core_check.addArgs(&.{ "rust", "src/rust/src/sal_core.rs", "src/runtime/core.sal", "--core", "--check" });
-    rust_core_check.setCwd(b.path("."));
-    rust_core_check.addFileInput(b.path("src/runtime/core.sal"));
-    rust_core_check.addFileInput(b.path("src/rust/src/sal_core.rs"));
-    test_step.dependOn(&rust_core_check.step);
-    build_test_step.dependOn(&rust_core_check.step);
-    const core_check = b.addRunArtifact(gen);
-    core_check.addArgs(&.{ "zig", "src/runtime/core.zig", "src/runtime/core.sal", "--runtime", "root.zig", "--check" });
-    core_check.setCwd(b.path("."));
-    core_check.addFileInput(b.path("src/runtime/core.sal"));
-    core_check.addFileInput(b.path("src/runtime/core.zig"));
-    test_step.dependOn(&core_check.step);
-    build_test_step.dependOn(&core_check.step);
-
-    // Each test's schema as generated Zig, like a project using salamander gets it
-    inline for (.{ .{ bind, "bind" }, .{ js, "js" }, .{ lua_host, "lua" }, .{ hosts, "hosts" }, .{ clr_tests, "clr" } }) |t| {
-        t[0].addImport("test_schema", generate(b, gen, runtime, .{ .source = b.path("src/" ++ t[1] ++ "/test.sal"), .target = target }));
-    }
-    // And as C#, built into the probe
-    clr_tests.addImport("clr_test", clrProbe(b, csFilesWith(b, gen, .{ .source = b.path("src/clr/test.sal"), .target = target, .name = "TestSchema.cs", .namespace = "Probe.Sal" })));
-
-    // The generated Zig, C and the schema have to agree on everything
-    const generated = generate(b, gen, runtime, .{ .source = b.path("src/schema/test.sal"), .target = target });
-    const agree = b.createModule(.{
-        .root_source_file = b.path("src/agree.zig"),
+    const lang = b.addModule("skry_lang", .{ .root_source_file = b.path("lang/root.zig"), .target = target, .optimize = optimize });
+    const dyn = b.addModule("skry_dyn", .{ .root_source_file = b.path("dyn/root.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "skry_lang", .module = lang }} });
+    dyn.addAssemblyFile(b.path("dyn/dyn.S"));
+    const cli = b.addExecutable(.{ .name = "skry", .root_module = b.createModule(.{
+        .root_source_file = b.path("cli/main.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{
-            .{ .name = "salamander_schema", .module = schema },
-            .{ .name = "salamander_runtime", .module = runtime },
-            .{ .name = "generated", .module = generated },
-            .{ .name = "plain", .module = generate(b, gen, runtime, .{ .source = b.path("src/zig/plain.sal"), .target = target }) },
-            .{ .name = "family", .module = generate(b, gen, runtime, .{ .source = b.path("src/zig/family.sal"), .target = target }) },
-            .{ .name = "salamander_sys", .module = sys },
-            // And Rust's, built by cargo into a library the tests load
-            .{ .name = "rust_test", .module = rustProbe(b, gen, target) },
-        },
+        .imports = &.{.{ .name = "skry_lang", .module = lang }},
+    }) });
+    b.installArtifact(cli);
+
+    // skry_rt
+    const zig_skry = skryModule(b, cli);
+    const rt_skry = b.path("rt/rt.skry");
+    const rt_zig = generate(b, cli, .{ .as = .{ .zig = .{} }, .name = "skryrt.zig", .files = &.{rt_skry} });
+    const rt_api = b.createModule(.{
+        .root_source_file = rt_zig,
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "skry", .module = b.createModule(.{ .root_source_file = zig_skry, .target = target, .optimize = optimize }) }},
     });
-    // And C's view of the same schema has to match both
-    agree.addIncludePath(cHeadersWith(b, gen, base_headers, .{ .source = b.path("src/schema/test.sal"), .target = target, .name = "test_schema.h" }));
-    agree.addCSourceFile(.{ .file = b.path("src/c/test.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
-    // And a family's, in both
-    agree.addIncludePath(cHeadersWith(b, gen, base_headers, .{ .source = b.path("src/zig/family.sal"), .target = target, .name = "family_schema.h" }));
-    agree.addCSourceFile(.{ .file = b.path("src/c/family_test.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
-    agree.addIncludePath(cppHeadersWith(b, gen, base_cpp, .{ .source = b.path("src/zig/family.sal"), .target = target, .name = "family_schema.hpp" }));
-    agree.addCSourceFile(.{ .file = b.path("src/cpp/family_test.cpp"), .flags = &.{ "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-command-line-argument" } });
-    // And C++'s
-    agree.addIncludePath(cppHeadersWith(b, gen, base_cpp, .{ .source = b.path("src/schema/test.sal"), .target = target, .name = "test_schema.hpp" }));
-    // Zig says -nostdinc++ without its libc++, which MSVC's headers make unused
-    agree.addCSourceFile(.{ .file = b.path("src/cpp/test.cpp"), .flags = &.{ "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-command-line-argument" } });
-    // Zig's libc++ doesn't build for MSVC, whose own C++ library comes with its C one
-    if (target.result.abi == .msvc) agree.linkSystemLibrary("msvcprt", .{}) else agree.link_libcpp = true;
-    ctx.addTests("agree", agree);
-}
+    // Its Zig library, then skry_rpc
+    const rt_zig_lib = b.addModule("skry_rt_zig", .{ .root_source_file = b.path("rt/zig/root.zig"), .target = target, .optimize = optimize, .imports = &.{
+        .{ .name = "api", .module = rt_api },
+    } });
+    const rpc = b.addModule("skry_rpc", .{ .root_source_file = b.path("rpc/root.zig"), .target = target, .optimize = optimize, .imports = &.{
+        .{ .name = "skry_lang", .module = lang },
+        .{ .name = "skry_dyn", .module = dyn },
+        .{ .name = "skry_rt_zig", .module = rt_zig_lib },
+    } });
 
-/// Zig's test runner without its per-thread signal stack, which .NET's 256KB threads can't fit on Linux.
-fn noSignalStackRunner(b: *std.Build) std.Build.Step.Compile.TestRunner {
-    const files = b.addWriteFiles();
-    _ = files.addCopyFile(std.Build.LazyPath.zig_lib.path(b, "compiler/test_runner.zig"), "zig_test_runner.zig");
-    const root = files.add("runner.zig",
-        \\const std = @import("std");
-        \\const runner = @import("zig_test_runner.zig");
-        \\
-        \\pub const std_options: std.Options = blk: {
-        \\    var o = runner.std_options;
-        \\    o.signal_stack_size = null;
-        \\    break :blk o;
-        \\};
-        \\pub const main = runner.main;
-        \\pub const fuzz = runner.fuzz;
-        \\
-    );
-    return .{ .path = root, .mode = .server };
-}
+    const tests = b.step("test", "Run Skry's tests");
+    tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lang })).step);
+    tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dyn })).step);
+    tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rpc })).step);
 
-/// The Rust the agree tests call, built by cargo from `src/rust/test` with `test.sal`'s Rust. For this machine,
-/// or 32-bit Windows on 64-bit with its target installed (`rustup target add i686-pc-windows-msvc`).
-/// Without cargo or the target, the path's empty and the tests skip. Only looked for in a root build.
-fn rustProbe(b: *std.Build, gen: *std.Build.Step.Compile, target: std.Build.ResolvedTarget) *std.Build.Module {
-    const options = b.addOptions();
-    const host = b.graph.host.result;
-    // Cargo's Linux libraries are glibc's, which a static musl test can't load
-    const loads = target.result.os.tag != .linux or target.result.abi.isGnu();
-    const native = target.result.cpu.arch == host.cpu.arch and target.result.os.tag == host.os.tag and loads;
-    const cargo = (if (b.isRoot()) b.findProgram(.{ .names = &.{"cargo"} }) else null) orelse return noRust(options);
-    // Null builds for this machine
-    const triple: ?[]const u8 = if (native) null else if (host.os.tag == .windows and host.cpu.arch == .x86_64 and target.result.os.tag == .windows and target.result.cpu.arch == .x86)
-        "i686-pc-windows-msvc"
-    else
-        return noRust(options);
-    if (triple) |t| if (!hasRustTarget(b, t)) return noRust(options);
-    const schema = b.addRunArtifact(gen);
-    schema.addArg("rust");
-    const schema_rs = schema.addOutputFileArg("schema.rs");
-    schema.addFileArg(b.path("src/schema/test.sal"));
-    schema.addArgs(&.{ "--pointer-size", b.fmt("{d}", .{target.result.ptrBitWidth() / 8}) });
-    // The test crate, with its schema and the salamander crate beside it
-    const manifest =
-        \\[package]
-        \\name = "salamander_test"
-        \\version = "0.0.0"
-        \\edition = "2024"
-        \\publish = false
-        \\
-        \\[lib]
-        \\path = "src/lib.rs"
-        \\crate-type = ["cdylib"]
-        \\
-        \\[dependencies]
-        \\salamander = { path = "salamander" }
-        \\
-    ;
-    const files = b.addWriteFiles();
-    _ = files.add("Cargo.toml", manifest);
-    _ = files.addCopyFile(b.path("src/rust/test/src/lib.rs"), "src/lib.rs");
-    _ = files.addCopyFile(schema_rs, "schema.rs");
-    _ = files.addCopyFile(b.path("src/rust/Cargo.toml"), "salamander/Cargo.toml");
-    _ = files.addCopyDirectory(b.path("src/rust/src"), "salamander/src", .{});
-    const run = b.addSystemCommand(&.{ cargo, "build", "--release", "--quiet", "--manifest-path" });
-    run.addFileArg(files.getDirectory().path(b, "Cargo.toml"));
-    if (triple) |t| run.addArgs(&.{ "--target", t });
-    run.addArg("--target-dir");
-    const out = run.addOutputDirectoryArg("target");
-    run.stdio = .inherit;
-    const name = switch (host.os.tag) {
-        .windows => "salamander_test.dll",
-        .macos => "libsalamander_test.dylib",
-        else => "libsalamander_test.so",
+    // Round trips the C tests' units through JSON
+    const round = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/json.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "skry_lang", .module = lang }},
+    }) }));
+    round.setCwd(b.path("."));
+    tests.dependOn(&round.step);
+
+    // C: the headers compile and their calls work
+    const types = header(b, cli, "types", false);
+    const loaded = header(b, cli, "calls", false);
+    const linked = header(b, cli, "calls", true);
+    const missing = header(b, cli, "missing", false);
+    const located = header(b, cli, "located", false);
+    const objects = header(b, cli, "objects", false);
+    const games = header(b, cli, "targets", false);
+    const stack = header(b, cli, "stack", true);
+    const clash = header(b, cli, "clash", false);
+
+    // Zig: the files compile
+    const zig_types = zigFile(b, cli, "types", false);
+    const zig_objects = zigFile(b, cli, "objects", false);
+    const zig_loaded = zigFile(b, cli, "calls", false);
+    const zig_linked = zigFile(b, cli, "calls", true);
+    const zig_some = generate(b, cli, .{ .as = .{ .zig = .{ .linked = .{ .only = &.{"kernel32.dll"} } } }, .name = "calls.zig", .files = &.{b.path("tests/units/calls.skry")} });
+    const zig_missing = zigFile(b, cli, "missing", false);
+    const zig_stack = zigFile(b, cli, "stack", true);
+    const zig_located = zigFile(b, cli, "located", false);
+    const zig_targets = zigFile(b, cli, "targets", false);
+    const zig_clash = zigFile(b, cli, "clash", false);
+    const zig_dyn = zigFile(b, cli, "dyn", false);
+    const zig_rpc = zigFile(b, cli, "rpc", false);
+    const zig_before = zigFile(b, cli, "before", false);
+    const zig_after = zigFile(b, cli, "after", false);
+
+    // Slang: every field is where the unit has it, if there's a slangc
+    if (b.findProgram(.{ .names = &.{"slangc"} })) |slangc| {
+        const shared = generate(b, cli, .{ .as = .slang, .name = "shaders.gen.slang", .files = &.{b.path("tests/units/shaders.skry")} });
+        for ([_][2][]const u8{ .{ "dxbc", "ps_5_0" }, .{ "dxil", "ps_6_0" }, .{ "spirv", "ps_6_0" } }) |made| {
+            const compile = b.addSystemCommand(&.{slangc});
+            compile.addFileArg(b.path("tests/slang/shaders.slang"));
+            compile.addArg("-I");
+            compile.addDirectoryArg(shared.dirname());
+            compile.addArgs(&.{ "-entry", "main", "-target", made[0], "-profile", made[1], "-warnings-as-errors", "all", "-o" });
+            _ = compile.addOutputFileArg(b.fmt("shaders.{s}", .{made[0]}));
+            compile.addArg("-reflection-json");
+            const reflection = compile.addOutputFileArg("shaders.json");
+            const checked = b.addRunArtifact(cli);
+            checked.addArg("slang");
+            _ = checked.addOutputFileArg("shaders.slang");
+            checked.addArg("--reflection");
+            checked.addFileArg(reflection);
+            checked.addFileArg(b.path("tests/units/shaders.skry"));
+            tests.dependOn(&checked.step);
+        }
+    }
+
+    // skry.find's dlopen off Windows
+    const rt = b.addModule("skry_rt", .{ .root_source_file = b.path("rt/root.zig"), .target = target, .optimize = optimize, .link_libc = needsLibc(target), .imports = &.{
+        .{ .name = "skry_lang", .module = lang },
+        .{ .name = "skry_dyn", .module = dyn },
+        .{ .name = "api", .module = rt_api },
+        .{ .name = "skry_rt_zig", .module = rt_zig_lib },
+    } });
+    tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rt })).step);
+    // Bindings for the other languages' tests
+    const rt_h = generate(b, cli, .{ .as = .{ .c = .{ .linked = .all } }, .name = "skryrt.h", .files = &.{rt_skry} });
+    const rt_hpp = generate(b, cli, .{ .as = .{ .cpp = .{ .linked = .all } }, .name = "skryrt.hpp", .files = &.{rt_skry} });
+    const rt_rs = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "skryrt.rs", .files = &.{rt_skry} });
+    const rt_cs = generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "skryrt.cs", .files = &.{rt_skry} });
+    // A library and one that uses it
+    var libs: [2][2]std.Build.LazyPath = undefined;
+    for ([_][2][]const u8{ .{ "test_shapes", "shapes" }, .{ "drawing", "drawing" } }, 0..) |lib, i| {
+        libs[0][i] = generate(b, cli, .{ .as = .{ .c = .{} }, .name = b.fmt("{s}.h", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})) });
+        libs[1][i] = generate(b, cli, .{ .as = .{ .zig = .{ .types = if (i == 0) &.{.{ "Shapes.Point", "own.Point" }} else &.{} } }, .name = b.fmt("{s}.zig", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})) });
+    }
+    const dyn_h = header(b, cli, "dyn", false);
+
+    // C++
+    const skry_hpp = skryHeader(b, cli);
+    const hpp = struct {
+        fn of(bb: *std.Build, c: *std.Build.Step.Compile, name: []const u8, link: bool) std.Build.LazyPath {
+            return generate(bb, c, .{ .as = .{ .cpp = .{ .linked = if (link) .all else .none } }, .name = bb.fmt("{s}.hpp", .{name}), .files = &.{bb.path(bb.fmt("tests/units/{s}.skry", .{name}))} });
+        }
     };
-    const dir = if (triple) |t| b.fmt("{s}/release", .{t}) else "release";
-    options.addOptionPath("library", out.path(b, b.fmt("{s}/{s}", .{ dir, name })));
-    return options.createModule();
-}
-
-fn noRust(options: *std.Build.Step.Options) *std.Build.Module {
-    options.addOption([]const u8, "library", "");
-    return options.createModule();
-}
-
-/// Whether rustup has the standard library for `triple`.
-fn hasRustTarget(b: *std.Build, triple: []const u8) bool {
-    var code: u8 = 0;
-    const out = b.runAllowFail(&.{ "rustc", "--print", "target-libdir", "--target", triple }, &code, .ignore) catch return false;
-    const dir = std.mem.trim(u8, out, " \r\n");
-    std.Io.Dir.cwd().access(b.graph.io, dir, .{}) catch return false;
-    return true;
-}
-
-/// The C# the clr tests call, built with the dotnet SDK. Without it the paths are empty and the tests skip.
-/// Only looked for in a root build, since looking reconfigures every build.
-fn clrProbe(b: *std.Build, schema: std.Build.LazyPath) *std.Build.Module {
-    const options = b.addOptions();
-    const dotnet = (if (b.isRoot()) b.findProgram(.{ .names = &.{"dotnet"} }) else null) orelse {
-        options.addOption([]const u8, "dll", "");
-        options.addOption([]const u8, "runtime_config", "");
-        return options.createModule();
+    var libs_hpp: [2]std.Build.LazyPath = undefined;
+    for ([_][2][]const u8{ .{ "test_shapes", "shapes" }, .{ "drawing", "drawing" } }, 0..) |lib, i| {
+        libs_hpp[i] = generate(b, cli, .{ .as = .{ .cpp = .{} }, .name = b.fmt("{s}.hpp", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})) });
+    }
+    // Rust
+    const skry_rs = skryCrate(b, cli);
+    const rs = struct {
+        fn of(bb: *std.Build, c: *std.Build.Step.Compile, name: []const u8, link: bool) std.Build.LazyPath {
+            return generate(bb, c, .{ .as = .{ .rust = .{ .linked = if (link) .all else .none } }, .name = bb.fmt("{s}.rs", .{name}), .files = &.{bb.path(bb.fmt("tests/units/{s}.skry", .{name}))} });
+        }
     };
-    const run = b.addSystemCommand(&.{ dotnet, "build" });
-    run.addFileArg(b.path("src/clr/test/Probe.csproj"));
-    run.addArgs(&.{ "--nologo", "-v", "quiet", "-clp:ErrorsOnly;NoSummary", "-c", "Release", "-o" });
-    const out = run.addOutputDirectoryArg("probe");
-    // Keeps obj out of the source tree
-    run.addArg("--artifacts-path");
-    _ = run.addOutputDirectoryArg("artifacts");
-    run.addPrefixedDirectoryArg("-p:SalamanderDir=", schema);
-    run.addFileInput(b.path("src/clr/test/Probe.cs"));
-    run.addFileInput(b.path("src/clr/test/Traits.cs"));
-    run.setEnvironmentVariable("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
-    run.setEnvironmentVariable("DOTNET_NOLOGO", "1");
-    // dotnet writes its errors to stdout
-    run.stdio = .inherit;
-    options.addOptionPath("dll", out.path(b, "Probe.dll"));
-    options.addOptionPath("runtime_config", out.path(b, "Probe.runtimeconfig.json"));
-    return options.createModule();
+    const rust_units = .{
+        .types = rs.of(b, cli, "types", false),
+        .loaded = rs.of(b, cli, "calls", false),
+        .linked = rs.of(b, cli, "calls", true),
+        .missing = rs.of(b, cli, "missing", false),
+        .located = rs.of(b, cli, "located", false),
+        .objects = rs.of(b, cli, "objects", false),
+        .targets = rs.of(b, cli, "targets", false),
+        .clash = rs.of(b, cli, "clash", false),
+        .shapes = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "test_shapes.rs", .library = b.path("tests/libs/shapes") }),
+        .drawing = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "drawing.rs", .library = b.path("tests/libs/drawing") }),
+    };
+    // C#
+    const skry_cs = skryCs(b, cli);
+    const cs = struct {
+        fn of(bb: *std.Build, c: *std.Build.Step.Compile, name: []const u8, link: bool) std.Build.LazyPath {
+            return generate(bb, c, .{ .as = .{ .cs = .{ .linked = if (link) .all else .none } }, .name = bb.fmt("{s}.cs", .{name}), .files = &.{bb.path(bb.fmt("tests/units/{s}.skry", .{name}))} });
+        }
+    };
+    const cs_tests = [_]CsTest{
+        .{ .source = "Types", .units = &.{cs.of(b, cli, "types", false)} },
+        .{ .source = "Calls", .units = &.{ cs.of(b, cli, "calls", false), cs.of(b, cli, "missing", false) }, .define = "%3BCALLS_LOADED" },
+        .{ .source = "Calls", .units = &.{cs.of(b, cli, "calls", true)} },
+        .{ .source = "Located", .units = &.{cs.of(b, cli, "located", false)} },
+        .{ .source = "Objects", .units = &.{cs.of(b, cli, "objects", false)} },
+        .{ .source = "Targets", .units = &.{cs.of(b, cli, "targets", false)} },
+        .{ .source = "Clash", .units = &.{cs.of(b, cli, "clash", false)} },
+        .{ .source = "Libs", .units = &.{
+            generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "shapes.cs", .library = b.path("tests/libs/shapes") }),
+            generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "drawing.cs", .library = b.path("tests/libs/drawing") }),
+        } },
+    };
+    const dotnet = b.findProgram(.{ .names = &.{"dotnet"} });
+    const cpp_tests = [_]struct { []const u8, []const u8, []const std.Build.LazyPath, []const []const u8, bool }{
+        .{ "cpp-types", "types", &.{hpp.of(b, cli, "types", false)}, &.{}, false },
+        .{ "cpp-calls-loaded", "calls", &.{ hpp.of(b, cli, "calls", false), hpp.of(b, cli, "missing", false) }, &.{"-DCALLS_LOADED"}, true },
+        .{ "cpp-calls-linked", "calls", &.{hpp.of(b, cli, "calls", true)}, &.{}, true },
+        .{ "cpp-located", "located", &.{hpp.of(b, cli, "located", false)}, &.{}, true },
+        .{ "cpp-objects", "objects", &.{hpp.of(b, cli, "objects", false)}, &.{}, true },
+        .{ "cpp-objects-20", "objects", &.{hpp.of(b, cli, "objects", false)}, &.{"-std=c++20"}, true },
+        .{ "cpp-targets", "targets", &.{hpp.of(b, cli, "targets", false)}, &.{}, true },
+        .{ "cpp-stack", "stack", &.{hpp.of(b, cli, "stack", true)}, &.{}, true },
+        .{ "cpp-clash", "clash", &.{hpp.of(b, cli, "clash", false)}, &.{}, true },
+        .{ "cpp-libs", "libs", &libs_hpp, &.{}, true },
+    };
+    // The target, plus 32-bit on 64-bit Windows and Linux
+    const r = target.result;
+    const x86 = r.cpu.arch == .x86_64 and (r.os.tag == .windows or r.os.tag == .linux);
+    const on = [_]std.Build.ResolvedTarget{ target, b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = r.os.tag, .abi = r.abi }) };
+    for (on[0..if (x86) 2 else 1]) |t| {
+        const obj = b.addObject(.{ .name = "types", .root_module = cModule(b, t, optimize, "tests/c/types.c", &.{types}, &.{}) });
+        tests.dependOn(&obj.step);
+        const windows = t.result.os.tag == .windows;
+        const skry_types = b.createModule(.{ .root_source_file = zig_skry, .target = t, .optimize = optimize });
+        const with_skry: []const std.Build.Module.Import = &.{.{ .name = "skry", .module = skry_types }};
+        // Run it if there's a main, else just compile
+        for ([_]struct { []const u8, []const u8, []const struct { []const u8, std.Build.LazyPath }, bool }{
+            .{ "types", "types", &.{.{ "unit", zig_types }}, false },
+            .{ "objects", "objects", &.{.{ "unit", zig_objects }}, true },
+            .{ "calls-loaded", "calls", &.{ .{ "unit", zig_loaded }, .{ "missing", zig_missing } }, true },
+            .{ "calls-linked", "calls", &.{ .{ "unit", zig_linked }, .{ "missing", zig_missing } }, true },
+            .{ "calls-some-linked", "calls", &.{ .{ "unit", zig_some }, .{ "missing", zig_missing } }, true },
+            .{ "stack", "stack", &.{.{ "unit", zig_stack }}, true },
+            .{ "located", "located", &.{.{ "unit", zig_located }}, true },
+            .{ "targets", "targets", &.{.{ "unit", zig_targets }}, true },
+            .{ "clash", "clash", &.{.{ "unit", zig_clash }}, true },
+            .{ "libs", "libs", &.{ .{ "test_shapes", libs[1][0] }, .{ "drawing", libs[1][1] } }, true },
+        }) |mode| {
+            const name, const source, const units, const has_main = mode;
+            const m = b.createModule(.{ .root_source_file = b.path(b.fmt("tests/zig/{s}.zig", .{source})), .target = t, .optimize = optimize, .link_libc = needsLibc(t) });
+            var made: [2]*std.Build.Module = undefined;
+            for (units, 0..) |unit, i| {
+                made[i] = b.createModule(.{ .root_source_file = unit[1], .target = t, .optimize = optimize, .imports = with_skry });
+                m.addImport(unit[0], made[i]);
+            }
+            if (std.mem.eql(u8, name, "libs")) {
+                // Drawing imports Shapes
+                made[1].addImport("test_shapes", made[0]);
+                const own = b.createModule(.{ .root_source_file = b.path("tests/zig/own.zig"), .target = t, .optimize = optimize });
+                made[0].addImport("own", own);
+                m.addImport("own", own);
+            }
+            const zig_name = b.fmt("zig-{s}", .{name});
+            if (!has_main) {
+                tests.dependOn(&b.addObject(.{ .name = zig_name, .root_module = m }).step);
+                continue;
+            }
+            if (windows) for ([_][]const u8{ "kernel32", "user32", "ntdll" }) |lib| m.linkSystemLibrary(lib, .{});
+            // Calls C++ classes built with MSVC's ABI through the traits
+            if (windows and std.mem.eql(u8, source, "calls")) {
+                const msvc = b.resolveTargetQuery(.{ .cpu_arch = t.result.cpu.arch, .os_tag = .windows, .abi = .msvc });
+                const oracle = b.addObject(.{ .name = "oracle", .root_module = b.createModule(.{ .target = msvc, .optimize = optimize }) });
+                oracle.root_module.addCSourceFile(.{ .file = b.path("tests/zig/oracle.cpp"), .flags = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti", "-nostdinc++" } });
+                m.addObject(oracle);
+            }
+            // A library with the exports the generated externs name
+            if (std.mem.eql(u8, name, "stack")) {
+                const lib = b.createModule(.{ .root_source_file = b.path("tests/zig/stack_lib.zig"), .target = t, .optimize = optimize });
+                for (units) |unit| lib.addImport(unit[0], b.createModule(.{ .root_source_file = unit[1], .target = t, .optimize = optimize, .imports = with_skry }));
+                const dll = b.addLibrary(.{ .linkage = .dynamic, .name = "stack", .root_module = lib });
+                m.linkLibrary(dll);
+                // Where `-lstack` finds it
+                m.addLibraryPath(if (windows) dll.getEmittedImplib().dirname() else dll.getEmittedBin().dirname());
+            }
+            const run = b.addRunArtifact(b.addExecutable(.{ .name = zig_name, .root_module = m }));
+            run.expectExitCode(0);
+            tests.dependOn(&run.step);
+        }
+        // dyn against Zig's own calls
+        const lang_on = b.createModule(.{ .root_source_file = b.path("lang/root.zig"), .target = t, .optimize = optimize });
+        const dyn_on = b.createModule(.{ .root_source_file = b.path("dyn/root.zig"), .target = t, .optimize = optimize, .imports = &.{.{ .name = "skry_lang", .module = lang_on }} });
+        dyn_on.addAssemblyFile(b.path("dyn/dyn.S"));
+        const calls = b.createModule(.{ .root_source_file = b.path("tests/dyn/calls.zig"), .target = t, .optimize = optimize, .imports = &.{
+            .{ .name = "skry_dyn", .module = dyn_on },
+            .{ .name = "skry_lang", .module = lang_on },
+            .{ .name = "unit", .module = b.createModule(.{ .root_source_file = zig_dyn, .target = t, .optimize = optimize, .imports = with_skry }) },
+        } });
+        calls.addAnonymousImport("dyn.skry", .{ .root_source_file = b.path("tests/units/dyn.skry") });
+        calls.addIncludePath(dyn_h.dirname());
+        calls.addCSourceFile(.{ .file = b.path("tests/dyn/oracle.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function" } });
+        calls.link_libc = true;
+        tests.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "dyn-calls", .root_module = calls })).step);
+        // skry_rt, its Zig library, and skry_rpc between two peers
+        const api_on = b.createModule(.{ .root_source_file = rt_zig, .target = t, .optimize = optimize, .imports = with_skry });
+        const rt_zig_on = b.createModule(.{ .root_source_file = b.path("rt/zig/root.zig"), .target = t, .optimize = optimize, .imports = &.{.{ .name = "api", .module = api_on }} });
+        const rt_on = b.createModule(.{ .root_source_file = b.path("rt/root.zig"), .target = t, .optimize = optimize, .link_libc = needsLibc(t), .imports = &.{
+            .{ .name = "skry_lang", .module = lang_on },
+            .{ .name = "skry_dyn", .module = dyn_on },
+            .{ .name = "api", .module = api_on },
+            .{ .name = "skry_rt_zig", .module = rt_zig_on },
+        } });
+        const rt_zig_test = b.createModule(.{ .root_source_file = b.path("tests/rt/zig.zig"), .target = t, .optimize = optimize, .imports = &.{
+            .{ .name = "skry_rt", .module = rt_on },
+            .{ .name = "skry_rt_zig", .module = rt_zig_on },
+        } });
+        tests.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "rt-zig", .root_module = rt_zig_test })).step);
+        // Old and new versions of a unit calling each other
+        const bridge_test = b.createModule(.{ .root_source_file = b.path("tests/rt/bridge.zig"), .target = t, .optimize = optimize, .imports = &.{
+            .{ .name = "skry_rt", .module = rt_on },
+            .{ .name = "skry_dyn", .module = dyn_on },
+            .{ .name = "skry_lang", .module = lang_on },
+            .{ .name = "before", .module = b.createModule(.{ .root_source_file = zig_before, .target = t, .optimize = optimize, .imports = with_skry }) },
+            .{ .name = "after", .module = b.createModule(.{ .root_source_file = zig_after, .target = t, .optimize = optimize, .imports = with_skry }) },
+        } });
+        for ([_][]const u8{ "before", "after" }) |name| bridge_test.addAnonymousImport(b.fmt("{s}.skry", .{name}), .{ .root_source_file = b.path(b.fmt("tests/units/{s}.skry", .{name})) });
+        tests.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "rt-bridge", .root_module = bridge_test })).step);
+        const rpc_test = b.createModule(.{ .root_source_file = b.path("tests/rpc/rpc.zig"), .target = t, .optimize = optimize, .imports = &.{
+            .{ .name = "skry_rpc", .module = b.createModule(.{ .root_source_file = b.path("rpc/root.zig"), .target = t, .optimize = optimize, .imports = &.{
+                .{ .name = "skry_lang", .module = lang_on },
+                .{ .name = "skry_dyn", .module = dyn_on },
+                .{ .name = "skry_rt_zig", .module = rt_zig_on },
+            } }) },
+            .{ .name = "skry_dyn", .module = dyn_on },
+            .{ .name = "skry_lang", .module = lang_on },
+            .{ .name = "skry_rt", .module = rt_on },
+            .{ .name = "skry_rt_zig", .module = rt_zig_on },
+            .{ .name = "unit", .module = b.createModule(.{ .root_source_file = zig_rpc, .target = t, .optimize = optimize, .imports = with_skry }) },
+        } });
+        rpc_test.addAnonymousImport("rpc.skry", .{ .root_source_file = b.path("tests/units/rpc.skry") });
+        tests.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "rpc", .root_module = rpc_test })).step);
+        // skry_rt's library, linked from C and C++
+        const rt_lib = b.addLibrary(.{ .linkage = .dynamic, .name = "skry_rt", .root_module = b.createModule(.{ .root_source_file = b.path("rt/root.zig"), .target = t, .optimize = optimize, .link_libc = needsLibc(t), .imports = &.{
+            .{ .name = "skry_lang", .module = lang_on },
+            .{ .name = "skry_dyn", .module = dyn_on },
+            .{ .name = "api", .module = api_on },
+            .{ .name = "skry_rt_zig", .module = rt_zig_on },
+        } }) });
+        for ([_]struct { []const u8, *std.Build.Module }{
+            .{ "c-rt", cModule(b, t, optimize, "tests/c/rt.c", &.{rt_h}, &.{}) },
+            .{ "cpp-rt", cppModule(b, t, optimize, "tests/cpp/rt.cpp", skry_hpp, &.{ rt_hpp, b.path("rt/cpp/skry_rt.hpp") }, &.{"-std=c++20"}) },
+        }) |rt_test| {
+            rt_test[1].linkLibrary(rt_lib);
+            const run = b.addRunArtifact(b.addExecutable(.{ .name = rt_test[0], .root_module = rt_test[1] }));
+            run.expectExitCode(0);
+            tests.dependOn(&run.step);
+        }
+        for (cpp_tests) |mode| {
+            const name, const source, const headers, const flags, const runs = mode;
+            const m = cppModule(b, t, optimize, b.fmt("tests/cpp/{s}.cpp", .{source}), skry_hpp, headers, flags);
+            if (!runs) {
+                tests.dependOn(&b.addObject(.{ .name = name, .root_module = m }).step);
+                continue;
+            }
+            if (windows) for ([_][]const u8{ "kernel32", "user32", "ntdll" }) |lib| m.linkSystemLibrary(lib, .{});
+            // Calls C++ classes built with MSVC's ABI
+            if (windows and std.mem.eql(u8, source, "calls")) {
+                const msvc = b.resolveTargetQuery(.{ .cpu_arch = t.result.cpu.arch, .os_tag = .windows, .abi = .msvc });
+                const oracle = b.addObject(.{ .name = "oracle", .root_module = b.createModule(.{ .target = msvc, .optimize = optimize }) });
+                oracle.root_module.addCSourceFile(.{ .file = b.path("tests/zig/oracle.cpp"), .flags = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti", "-nostdinc++" } });
+                m.addObject(oracle);
+                m.addCMacro("SKRY_ORACLE", "1");
+            }
+            const run = b.addRunArtifact(b.addExecutable(.{ .name = name, .root_module = m }));
+            run.expectExitCode(0);
+            tests.dependOn(&run.step);
+        }
+        // Only if rustc has the target's standard library
+        if (rustTarget(b, t)) |triple| {
+            const rust: Rust = .{ .b = b, .tests = tests, .triple = triple, .optimize = optimize, .runs = rustLinks(b, triple) };
+            const skry_rlib = rust.crate(.{ .name = "skry", .root = skry_rs });
+            const unit = struct {
+                fn of(rc: Rust, name: []const u8, root: std.Build.LazyPath, v: std.Build.LazyPath) std.Build.LazyPath {
+                    return rc.crate(.{ .name = name, .root = root, .deps = &.{.{ "skry", v }} });
+                }
+            };
+            const missing_rlib = unit.of(rust, "missing", rust_units.missing, skry_rlib);
+            // The C++ oracle, if the calls test links
+            const oracle: []const std.Build.LazyPath = if (windows and rust.runs) blk: {
+                const msvc = b.resolveTargetQuery(.{ .cpu_arch = t.result.cpu.arch, .os_tag = .windows, .abi = .msvc });
+                const o = b.addObject(.{ .name = "oracle", .root_module = b.createModule(.{ .target = msvc, .optimize = optimize, .sanitize_c = .off }) });
+                o.root_module.addCSourceFile(.{ .file = b.path("tests/zig/oracle.cpp"), .flags = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti", "-nostdinc++" } });
+                break :blk b.allocator.dupe(std.Build.LazyPath, &.{o.getEmittedBin()}) catch @panic("OOM");
+            } else &.{};
+            const with_oracle: []const []const u8 = if (oracle.len > 0) &.{"skry_oracle"} else &.{};
+            _ = rust.crate(.{ .name = "types_test", .root = b.path("tests/rust/types.rs"), .deps = &.{ .{ "skry", skry_rlib }, .{ "types", unit.of(rust, "types", rust_units.types, skry_rlib) } } });
+            _ = rust.crate(.{ .name = "calls_loaded", .root = b.path("tests/rust/calls.rs"), .main = true, .objects = oracle, .cfgs = if (oracle.len > 0) &.{ "calls_loaded", "skry_oracle" } else &.{"calls_loaded"}, .deps = &.{
+                .{ "skry", skry_rlib }, .{ "calls", unit.of(rust, "calls", rust_units.loaded, skry_rlib) }, .{ "missing", missing_rlib },
+            } });
+            _ = rust.crate(.{ .name = "calls_linked", .root = b.path("tests/rust/calls.rs"), .main = true, .objects = oracle, .cfgs = with_oracle, .deps = &.{
+                .{ "skry", skry_rlib }, .{ "calls", unit.of(rust, "calls", rust_units.linked, skry_rlib) },
+            } });
+            for ([_]struct { []const u8, []const u8, std.Build.LazyPath }{
+                .{ "located", "located", rust_units.located },
+                .{ "objects", "objects", rust_units.objects },
+                .{ "targets", "games", rust_units.targets },
+            }) |test_| {
+                const name, const crate, const generated = test_;
+                _ = rust.crate(.{ .name = b.fmt("{s}_test", .{name}), .root = b.path(b.fmt("tests/rust/{s}.rs", .{name})), .main = true, .deps = &.{
+                    .{ "skry", skry_rlib }, .{ crate, unit.of(rust, crate, generated, skry_rlib) },
+                } });
+            }
+            // Name clashes are avoided
+            _ = unit.of(rust, "clash", rust_units.clash, skry_rlib);
+            // A crate and the one it uses
+            const shapes_rlib = unit.of(rust, "test_shapes", rust_units.shapes, skry_rlib);
+            const drawing_rlib = rust.crate(.{ .name = "drawing", .root = rust_units.drawing, .deps = &.{ .{ "skry", skry_rlib }, .{ "test_shapes", shapes_rlib } } });
+            _ = rust.crate(.{ .name = "libs_test", .root = b.path("tests/rust/libs.rs"), .main = true, .deps = &.{ .{ "skry", skry_rlib }, .{ "test_shapes", shapes_rlib }, .{ "drawing", drawing_rlib } } });
+            // skry_rt, with its library's path as the argument
+            const rt_rlib = unit.of(rust, "skryrt", rt_rs, skry_rlib);
+            const skry_rt_rlib = rust.crate(.{ .name = "skry_rt", .root = b.path("rt/rust/lib.rs"), .deps = &.{ .{ "skry", skry_rlib }, .{ "skryrt", rt_rlib } } });
+            _ = rust.crate(.{ .name = "rt_test", .root = b.path("tests/rust/rt.rs"), .main = true, .args = &.{rt_lib.getEmittedBin()}, .deps = &.{
+                .{ "skry", skry_rlib }, .{ "skryrt", rt_rlib }, .{ "skry_rt", skry_rt_rlib },
+            } });
+        }
+        // Only if there's dotnet. Run if it can, else just build
+        if (dotnet) |exe| {
+            const runs = csRuns(b, t);
+            // The C++ oracle as a library the calls tests load
+            const oracle: ?std.Build.LazyPath = if (windows and runs) blk: {
+                const msvc = b.resolveTargetQuery(.{ .cpu_arch = t.result.cpu.arch, .os_tag = .windows, .abi = .msvc });
+                const dll = b.addLibrary(.{ .linkage = .dynamic, .name = "oracle", .root_module = b.createModule(.{ .target = msvc, .optimize = optimize, .sanitize_c = .off }) });
+                dll.root_module.addCSourceFile(.{ .file = b.path("tests/zig/oracle.cpp"), .flags = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti", "-DSKRY_ORACLE_DLL" } });
+                dll.entry = .disabled;
+                break :blk dll.getEmittedBin();
+            } else null;
+            for (cs_tests) |c| csTest(b, tests, exe, t, optimize, runs, skry_cs, c, if (std.mem.eql(u8, c.source, "Calls")) oracle else null);
+            csTest(b, tests, exe, t, optimize, runs, skry_cs, .{ .source = "Rt", .units = &.{ rt_cs, b.path("rt/cs/SkryRt.cs") } }, rt_lib.getEmittedBin());
+        }
+        for ([_]struct { []const u8, []const u8, []const std.Build.LazyPath, []const []const u8 }{
+            .{ "calls-loaded", "tests/c/calls.c", &.{ loaded, missing }, &.{"-DCALLS_LOADED"} },
+            .{ "calls-linked", "tests/c/calls.c", &.{ linked, missing }, &.{} },
+            .{ "located", "tests/c/located.c", &.{located}, &.{} },
+            .{ "objects", "tests/c/objects.c", &.{objects}, &.{} },
+            .{ "targets", "tests/c/targets.c", &.{games}, &.{} },
+            .{ "stack", "tests/c/stack.c", &.{stack}, &.{} },
+            .{ "clash", "tests/c/clash.c", &.{clash}, &.{} },
+            .{ "libs", "tests/c/libs.c", &libs[0], &.{} },
+        }) |mode| {
+            const name, const source, const headers, const flags = mode;
+            const m = cModule(b, t, optimize, source, headers, flags);
+            if (windows) for ([_][]const u8{ "kernel32", "user32", "ntdll" }) |lib| m.linkSystemLibrary(lib, .{});
+            const run = b.addRunArtifact(b.addExecutable(.{ .name = name, .root_module = m }));
+            run.expectExitCode(0);
+            tests.dependOn(&run.step);
+        }
+    }
 }
 
-pub const CsOptions = struct {
-    /// A `.sal` file.
-    source: std.Build.LazyPath,
-    /// Gives the schema its pointer size. The C# only works in processes with that size.
-    target: std.Build.ResolvedTarget,
-    /// What to call the file.
+/// What `generate` makes.
+pub const Generate = struct {
+    as: union(enum) {
+        json,
+        hash,
+        c: struct { prefix: []const u8 = "", linked: Linked = .none },
+        zig: struct {
+            linked: Linked = .none,
+
+            /// Your own types to use instead, like `lib_math.Vec2` for `Math.Vec2`.
+            types: []const struct { []const u8, []const u8 } = &.{},
+        },
+        cpp: struct { linked: Linked = .none },
+        rust: struct { linked: Linked = .none },
+        cs: struct { linked: Linked = .none },
+        slang,
+    },
+
+    /// The output file, like `win32.h`.
     name: []const u8,
-    /// The file's namespace. None if empty.
-    namespace: []const u8 = "",
-    /// The static class for its constants.
-    class: []const u8 = "Schema",
+
+    /// The unit's own files.
+    files: []const std.Build.LazyPath = &.{},
+
+    /// A library's folder, with its `skry.json`.
+    library: ?std.Build.LazyPath = null,
+
+    /// Where to find the libraries it uses, by name.
+    libraries: []const Library = &.{},
+    defines: []const []const u8 = &.{},
 };
 
-/// A folder with `Salamander.cs`, `SalamanderCore.cs` and C# for `source`, to compile into a C# project.
-/// The project needs `AllowUnsafeBlocks` and .NET 8 or newer.
-pub fn csFiles(dep: *std.Build.Dependency, options: CsOptions) std.Build.LazyPath {
-    return csFilesWith(dep.builder, dep.artifact("salamander-gen"), options);
+/// Which libraries to link. The rest load on first call.
+pub const Linked = union(enum) {
+    none,
+    all,
+
+    /// Only these, like `kernel32.dll`.
+    only: []const []const u8,
+};
+
+pub const Library = struct { name: []const u8, dir: std.Build.LazyPath };
+
+/// Runs `skry` as a build step. `skry` has to be built for the host.
+pub fn generate(b: *std.Build, skry: *std.Build.Step.Compile, g: Generate) std.Build.LazyPath {
+    const run = b.addRunArtifact(skry);
+    run.addArg(@tagName(g.as));
+    const out = run.addOutputFileArg(g.name);
+    // So a change to any file it reads runs it again
+    run.addArg("--depfile");
+    _ = run.addDepFileOutputArg2(b.fmt("{s}.d", .{g.name}), .{});
+    switch (g.as) {
+        .json, .hash, .slang => {},
+        inline else => |options| switch (options.linked) {
+            .none => {},
+            .all => run.addArg("--linked"),
+            .only => |names| run.addArg(b.fmt("--linked={s}", .{std.mem.join(b.allocator, ",", names) catch @panic("OOM")})),
+        },
+    }
+    if (g.as == .zig) for (g.as.zig.types) |t| run.addArgs(&.{ "--type", b.fmt("{s}={s}", .{ t[0], t[1] }) });
+    if (g.as == .c and g.as.c.prefix.len > 0) run.addArgs(&.{ "--prefix", g.as.c.prefix });
+    for (g.defines) |d| run.addArgs(&.{ "-D", d });
+    var tracked: std.hash_map.String(void) = .empty;
+    for (g.libraries) |l| {
+        run.addArg("--library");
+        run.addDirectoryArg2(l.dir, .{ .prefix = b.fmt("{s}=", .{l.name}) });
+        track(b, run, l.dir, g.libraries, &tracked);
+    }
+    if (g.library) |l| {
+        run.addDirectoryArg2(l, .{});
+        track(b, run, l, g.libraries, &tracked);
+    }
+    for (g.files) |f| run.addFileArg(f);
+    return out;
 }
 
-fn csFilesWith(b: *std.Build, gen: *std.Build.Step.Compile, options: CsOptions) std.Build.LazyPath {
-    const pointer_size = b.fmt("{d}", .{options.target.result.ptrBitWidth() / 8});
-    const core = b.addRunArtifact(gen);
-    core.addArg("cs");
-    const core_cs = core.addOutputFileArg("SalamanderCore.cs");
-    core.addFileArg(b.path("src/runtime/core.sal"));
-    core.addArgs(&.{ "--pointer-size", pointer_size, "--core" });
-    const run = b.addRunArtifact(gen);
+/// Opens a library's folder, or null if the build makes it.
+fn openFolder(b: *std.Build, folder: std.Build.LazyPath) ?std.Io.Dir {
+    const io = b.graph.io;
+    const root: std.Build.Cache.Path, const sub = switch (folder) {
+        .src_path => |p| .{ p.owner.package.root, p.sub_path },
+        .dependency => |d| .{ d.dependency.package.root, d.sub_path },
+        .cwd_relative => |p| return std.Io.Dir.cwd().openDir(io, p, .{ .iterate = true }) catch null,
+        else => return null,
+    };
+    const path = if (root.sub_path.len == 0) sub else b.pathJoin(&.{ root.sub_path, sub });
+    return root.root_dir.handle.openDir(io, path, .{ .iterate = true }) catch null;
+}
+
+/// Tracks every file in a library's folder, so new files run `skry` again too.
+fn track(b: *std.Build, run: *std.Build.Step.Run, folder: std.Build.LazyPath, given: []const Library, tracked: *std.hash_map.String(void)) void {
+    const io = b.graph.io;
+    var dir = openFolder(b, folder) orelse return;
+    defer dir.close(io);
+    const key = dir.realPathFileAlloc(io, ".", b.allocator) catch return;
+    if ((tracked.getOrPut(b.allocator, key) catch @panic("OOM")).found_existing) return;
+    trackFiles(b, run, folder, dir);
+    // Libraries it uses by path
+    const manifest = folder.path(b, "skry.json");
+    b.dependOnFileContents(manifest);
+    const text = dir.readFileAlloc(io, "skry.json", b.allocator, .limited(1 << 20)) catch return;
+    const Manifest = struct { libraries: std.json.ArrayHashMap(struct { path: ?[]const u8 = null }) = .{} };
+    const m = std.json.parseFromSliceLeaky(Manifest, b.allocator, text, .{ .ignore_unknown_fields = true }) catch return;
+    for (m.libraries.map.keys(), m.libraries.map.values()) |name, dep| {
+        for (given) |l| if (std.mem.eql(u8, l.name, name)) break else if (dep.path) |p| track(b, run, folder.path(b, p), given, tracked);
+    }
+}
+
+fn trackFiles(b: *std.Build, run: *std.Build.Step.Run, folder: std.Build.LazyPath, dir: std.Io.Dir) void {
+    const io = b.graph.io;
+    b.dependOnDirectoryMetadata(folder);
+    var it = dir.iterate();
+    while (it.next(io) catch return) |e| switch (e.kind) {
+        .file => if (std.mem.endsWith(u8, e.name, ".skry") or std.mem.eql(u8, e.name, "skry.json")) run.addFileInput(folder.path(b, e.name)),
+        .directory => {
+            var inner = dir.openDir(io, e.name, .{ .iterate = true }) catch continue;
+            defer inner.close(io);
+            // A folder with its own `skry.json` is another library
+            if (inner.access(io, "skry.json", .{})) |_| continue else |_| {}
+            trackFiles(b, run, folder.path(b, e.name), inner);
+        },
+        else => {},
+    };
+}
+
+/// skry_rt's modules for Zig. Make one set per binary.
+pub const Runtime = struct { api: *std.Build.Module, rt: *std.Build.Module, zig: *std.Build.Module, rpc: *std.Build.Module };
+
+/// `dep` is built for the target, `skry` for the host, and `types` is your `skry` module.
+pub fn runtime(b: *std.Build, dep: *std.Build.Dependency, skry: *std.Build.Step.Compile, types: *std.Build.Module) Runtime {
+    const target = types.resolved_target.?;
+    const optimize = types.optimize.?;
+    const rt_zig = generate(b, skry, .{ .as = .{ .zig = .{} }, .name = "skryrt.zig", .files = &.{dep.path("rt/rt.skry")} });
+    const api = b.createModule(.{ .root_source_file = rt_zig, .target = target, .optimize = optimize, .imports = &.{.{ .name = "skry", .module = types }} });
+    const lang = dep.module("skry_lang");
+    const dyn = dep.module("skry_dyn");
+    const zig = b.createModule(.{ .root_source_file = dep.path("rt/zig/root.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "api", .module = api }} });
+    return .{
+        .api = api,
+        .rt = b.createModule(.{ .root_source_file = dep.path("rt/root.zig"), .target = target, .optimize = optimize, .link_libc = needsLibc(target), .imports = &.{
+            .{ .name = "skry_lang", .module = lang },
+            .{ .name = "skry_dyn", .module = dyn },
+            .{ .name = "api", .module = api },
+            .{ .name = "skry_rt_zig", .module = zig },
+        } }),
+        .zig = zig,
+        .rpc = b.createModule(.{ .root_source_file = dep.path("rpc/root.zig"), .target = target, .optimize = optimize, .imports = &.{
+            .{ .name = "skry_lang", .module = lang },
+            .{ .name = "skry_dyn", .module = dyn },
+            .{ .name = "skry_rt_zig", .module = zig },
+        } }),
+    };
+}
+
+/// `SkryRt` as a library your unit can use. Its outputs are named `skryrt`.
+pub fn runtimeLibrary(dep: *std.Build.Dependency) Library {
+    return .{ .name = "SkryRt", .dir = dep.path("rt") };
+}
+
+/// Skry's own types for Zig, imported as `skry`.
+pub fn skryModule(b: *std.Build, skry: *std.Build.Step.Compile) std.Build.LazyPath {
+    const run = b.addRunArtifact(skry);
+    run.addArg("zig");
+    const out = run.addOutputFileArg("skry.zig");
+    run.addArg("--skry");
+    return out;
+}
+
+/// Skry's own types for C++, `skry.hpp`.
+pub fn skryHeader(b: *std.Build, skry: *std.Build.Step.Compile) std.Build.LazyPath {
+    const run = b.addRunArtifact(skry);
+    run.addArg("cpp");
+    const out = run.addOutputFileArg("skry.hpp");
+    run.addArg("--skry");
+    return out;
+}
+
+/// Skry's own types for Rust, the `skry` crate.
+pub fn skryCrate(b: *std.Build, skry: *std.Build.Step.Compile) std.Build.LazyPath {
+    const run = b.addRunArtifact(skry);
+    run.addArg("rust");
+    const out = run.addOutputFileArg("skry.rs");
+    run.addArg("--skry");
+    return out;
+}
+
+/// Skry's own types for C#, `Skry.cs`.
+pub fn skryCs(b: *std.Build, skry: *std.Build.Step.Compile) std.Build.LazyPath {
+    const run = b.addRunArtifact(skry);
     run.addArg("cs");
-    const out = run.addOutputFileArg(options.name);
-    run.addFileArg(options.source);
-    run.addArgs(&.{ "--pointer-size", pointer_size, "--class", options.class });
-    if (options.namespace.len > 0) run.addArgs(&.{ "--namespace", options.namespace });
-    const files = b.addWriteFiles();
-    _ = files.addCopyFile(b.path("src/cs/Salamander.cs"), "Salamander.cs");
-    _ = files.addCopyFile(core_cs, "SalamanderCore.cs");
-    _ = files.addCopyFile(out, options.name);
-    return files.getDirectory();
-}
-
-pub const CHeaderOptions = struct {
-    /// A `.sal` file. Or use `folder`.
-    source: ?std.Build.LazyPath = null,
-    /// A folder of `.sal` files that make one schema, like a `schemas` folder.
-    folder: ?std.Build.LazyPath = null,
-    /// Gives the schema its pointer size.
-    target: std.Build.ResolvedTarget,
-    /// What to `#include`.
-    name: []const u8,
-    /// Goes in front of every name, since C has no namespaces.
-    prefix: []const u8 = "",
-    /// Tools' namespaces in scope in every file, like `&.{"wraith"}` so they can say `[Sig]`.
-    uses: []const []const u8 = &.{},
-    /// Where files that don't say a namespace go, like a plugin's own. Empty is the top.
-    namespace: []const u8 = "",
-    /// Annotations that stand for a static, like `wraith.Instance=Sig`, see `ZigOptions.instances`.
-    instances: []const []const u8 = &.{},
-    /// Annotations that stand in for each other, like `wraith=Sig,Str`, so a game's own replaces the default.
-    groups: []const []const u8 = &.{},
-    /// Namespaces every file uses the types of by their short names, like `&.{"Wraith"}`.
-    global_uses: []const []const u8 = &.{},
-    /// Like `freecam/=Freecam`, see `ZigOptions.file_namespaces`.
-    file_namespaces: []const []const u8 = &.{},
-    /// Other folders' `.sal` files, named `name/...`, like a dependency's.
-    with: []const ZigOptions.With = &.{},
-    /// What files starting with `prefix` declare comes from header `include` instead of being written again.
-    aliases: []const Alias = &.{},
-
-    pub const Alias = struct { prefix: []const u8, include: []const u8 };
-};
-
-/// A folder with `salamander.h`, `salamander_core.h` and a header for `source`, for `addIncludePath`, like
-/// `module.addIncludePath(salamander.cHeaders(dep, .{ .source = b.path("game.sal"), .target = target, .name = "game.h" }));`
-pub fn cHeaders(dep: *std.Build.Dependency, options: CHeaderOptions) std.Build.LazyPath {
-    const gen = dep.artifact("salamander-gen");
-    return cHeadersWith(dep.builder, gen, baseHeaders(dep.builder, gen), options);
-}
-
-/// `salamander.h`, and `salamander_core.h` made from `core.sal`.
-fn baseHeaders(b: *std.Build, gen: *std.Build.Step.Compile) std.Build.LazyPath {
-    const run = b.addRunArtifact(gen);
-    run.addArg("c");
-    const core_h = run.addOutputFileArg("salamander_core.h");
-    run.addFileArg(b.path("src/runtime/core.sal"));
-    run.addArgs(&.{ "--prefix", "sal_", "--core" });
-    const files = b.addWriteFiles();
-    _ = files.addCopyFile(b.path("src/c/salamander.h"), "salamander.h");
-    _ = files.addCopyFile(core_h, "salamander_core.h");
-    return files.getDirectory();
-}
-
-fn cHeadersWith(b: *std.Build, gen: *std.Build.Step.Compile, base: std.Build.LazyPath, options: CHeaderOptions) std.Build.LazyPath {
-    const run = b.addRunArtifact(gen);
-    run.addArg("c");
-    const header = run.addOutputFileArg(options.name);
-    if (options.folder) |f| {
-        run.addDirectoryArg(f);
-        trackSal(run, f);
-    } else run.addFileArg(options.source orelse @panic("cHeaders needs a source or a folder"));
-    run.addArgs(&.{ "--pointer-size", b.fmt("{d}", .{options.target.result.ptrBitWidth() / 8}) });
-    if (options.prefix.len > 0) run.addArgs(&.{ "--prefix", options.prefix });
-    for (options.uses) |u| run.addArgs(&.{ "--use", u });
-    for (options.global_uses) |u| run.addArgs(&.{ "--global-use", u });
-    if (options.namespace.len > 0) run.addArgs(&.{ "--default-namespace", options.namespace });
-    for (options.file_namespaces) |f| run.addArgs(&.{ "--file-namespace", f });
-    for (options.instances) |i| run.addArgs(&.{ "--instance", i });
-    for (options.groups) |g| run.addArgs(&.{ "--group", g });
-    for (options.with) |w| {
-        run.addArgs(&.{ "--with", w.name });
-        run.addDirectoryArg(w.folder);
-        trackSal(run, w.folder);
-    }
-    for (options.aliases) |a| run.addArgs(&.{ "--alias", b.fmt("{s}={s}", .{ a.prefix, a.include }) });
-    const files = b.addWriteFiles();
-    _ = files.addCopyDirectory(base, "", .{});
-    _ = files.addCopyFile(header, options.name);
-    return files.getDirectory();
-}
-
-pub const CppHeaderOptions = struct {
-    /// A `.sal` file. Or use `folder`.
-    source: ?std.Build.LazyPath = null,
-    /// A folder of `.sal` files that make one schema, like a `schemas` folder.
-    folder: ?std.Build.LazyPath = null,
-    /// Gives the schema its pointer size.
-    target: std.Build.ResolvedTarget,
-    /// What to `#include`.
-    name: []const u8,
-    /// Where what has no namespace goes in C++, like `Game`. The top if empty.
-    home: []const u8 = "",
-    /// Tools' namespaces in scope in every file, like `&.{"wraith"}` so they can say `[Sig]`.
-    uses: []const []const u8 = &.{},
-    /// Where files that don't say a namespace go, like a plugin's own. Empty is the top.
-    namespace: []const u8 = "",
-    /// Annotations that stand for a static, like `wraith.Instance=Sig`, see `ZigOptions.instances`.
-    instances: []const []const u8 = &.{},
-    /// Annotations that stand in for each other, like `wraith=Sig,Str`, so a game's own replaces the default.
-    groups: []const []const u8 = &.{},
-    /// Namespaces every file uses the types of by their short names, like `&.{"Wraith"}`.
-    global_uses: []const []const u8 = &.{},
-    /// Like `freecam/=Freecam`, see `ZigOptions.file_namespaces`.
-    file_namespaces: []const []const u8 = &.{},
-    /// Other folders' `.sal` files, named `name/...`, like a dependency's.
-    with: []const ZigOptions.With = &.{},
-    /// What files starting with `prefix` declare comes from header `include` instead of being written again.
-    aliases: []const CHeaderOptions.Alias = &.{},
-};
-
-/// A folder with `salamander.hpp`, `salamander_runtime.hpp`, `salamander_core.hpp` and a header for `source`,
-/// for `addIncludePath`. Needs C++20.
-pub fn cppHeaders(dep: *std.Build.Dependency, options: CppHeaderOptions) std.Build.LazyPath {
-    const gen = dep.artifact("salamander-gen");
-    return cppHeadersWith(dep.builder, gen, baseCppHeaders(dep.builder, gen), options);
-}
-
-/// `salamander.hpp`, `salamander_runtime.hpp`, and `salamander_core.hpp` made from `core.sal`.
-fn baseCppHeaders(b: *std.Build, gen: *std.Build.Step.Compile) std.Build.LazyPath {
-    const run = b.addRunArtifact(gen);
-    run.addArg("cpp");
-    const core_h = run.addOutputFileArg("salamander_core.hpp");
-    run.addFileArg(b.path("src/runtime/core.sal"));
-    run.addArg("--core");
-    const files = b.addWriteFiles();
-    _ = files.addCopyFile(b.path("src/cpp/salamander.hpp"), "salamander.hpp");
-    _ = files.addCopyFile(b.path("src/cpp/salamander_runtime.hpp"), "salamander_runtime.hpp");
-    _ = files.addCopyFile(core_h, "salamander_core.hpp");
-    return files.getDirectory();
-}
-
-fn cppHeadersWith(b: *std.Build, gen: *std.Build.Step.Compile, base: std.Build.LazyPath, options: CppHeaderOptions) std.Build.LazyPath {
-    const run = b.addRunArtifact(gen);
-    run.addArg("cpp");
-    const header = run.addOutputFileArg(options.name);
-    if (options.folder) |f| {
-        run.addDirectoryArg(f);
-        trackSal(run, f);
-    } else run.addFileArg(options.source orelse @panic("cppHeaders needs a source or a folder"));
-    run.addArgs(&.{ "--pointer-size", b.fmt("{d}", .{options.target.result.ptrBitWidth() / 8}) });
-    if (options.home.len > 0) run.addArgs(&.{ "--namespace", options.home });
-    for (options.uses) |u| run.addArgs(&.{ "--use", u });
-    for (options.global_uses) |u| run.addArgs(&.{ "--global-use", u });
-    if (options.namespace.len > 0) run.addArgs(&.{ "--default-namespace", options.namespace });
-    for (options.file_namespaces) |f| run.addArgs(&.{ "--file-namespace", f });
-    for (options.instances) |i| run.addArgs(&.{ "--instance", i });
-    for (options.groups) |g| run.addArgs(&.{ "--group", g });
-    for (options.with) |w| {
-        run.addArgs(&.{ "--with", w.name });
-        run.addDirectoryArg(w.folder);
-        trackSal(run, w.folder);
-    }
-    for (options.aliases) |a| run.addArgs(&.{ "--alias", b.fmt("{s}={s}", .{ a.prefix, a.include }) });
-    const files = b.addWriteFiles();
-    _ = files.addCopyDirectory(base, "", .{});
-    _ = files.addCopyFile(header, options.name);
-    return files.getDirectory();
-}
-
-pub const ZigOptions = struct {
-    /// A `.sal` file. Or use `folder`.
-    source: ?std.Build.LazyPath = null,
-    /// A folder of `.sal` files that make one schema, like a `schemas` folder.
-    folder: ?std.Build.LazyPath = null,
-    /// Gives the schema its pointer size.
-    target: std.Build.ResolvedTarget,
-    /// Tools' namespaces in scope in every file, like `&.{"wraith"}` so they can say `[Sig]`.
-    uses: []const []const u8 = &.{},
-    /// Namespaces every file uses the types of by their short names, like `&.{"Wraith"}`.
-    global_uses: []const []const u8 = &.{},
-    /// Where files that don't say a namespace go, like a plugin's own. Empty is the top.
-    namespace: []const u8 = "",
-    /// Files whose names start with a prefix go in its namespace instead, like `freecam/=Freecam`.
-    file_namespaces: []const []const u8 = &.{},
-    /// Other folders of `.sal` files in the same schema, each named, like a dependency's.
-    with: []const With = &.{},
-    /// Tags that make a struct a global, like `wraith.Instance=Sig`. See the parser's `InstanceTag`.
-    instances: []const []const u8 = &.{},
-    /// Annotations that stand in for each other, like `wraith=Sig,Str`, so a game's own replaces the default.
-    groups: []const []const u8 = &.{},
-    /// What files starting with `prefix` declare comes from `module` instead, imported as `name`.
-    aliases: []const Alias = &.{},
-
-    pub const With = struct { name: []const u8, folder: std.Build.LazyPath };
-    pub const Alias = struct { prefix: []const u8, name: []const u8, module: *std.Build.Module };
-};
-
-/// A folder of `.sal` files bundled into one, for `@embedFile` and comptime binding, like
-/// `mod.addAnonymousImport("game.sal", .{ .root_source_file = salamander.bundle(dep, b.path("schemas")) });`
-pub fn bundle(dep: *std.Build.Dependency, folder: std.Build.LazyPath) std.Build.LazyPath {
-    const run = dep.builder.addRunArtifact(dep.artifact("salamander-gen"));
-    run.addArg("bundle");
-    const out = run.addOutputFileArg("schema.sal");
-    run.addDirectoryArg(folder);
-    trackSal(run, folder);
+    const out = run.addOutputFileArg("Skry.cs");
+    run.addArg("--skry");
     return out;
 }
 
-pub const JsonOptions = struct {
-    /// A `.sal` file. Or use `folder`.
-    source: ?std.Build.LazyPath = null,
-    /// A folder of `.sal` files that make one schema, like a `schemas` folder.
-    folder: ?std.Build.LazyPath = null,
-    /// What the file's called.
-    name: []const u8 = "schema.json",
-    /// For layouts. Docs usually want 64-bit's.
-    pointer_size: u8 = 8,
-    /// Tools' namespaces in scope in every file, like `&.{"wraith"}` so they can say `[Sig]`.
-    uses: []const []const u8 = &.{},
-    /// Namespaces every file uses the types of by their short names, like `&.{"Wraith"}`.
-    global_uses: []const []const u8 = &.{},
-    /// Where files that don't say a namespace go, like a plugin's own. Empty is the top.
-    namespace: []const u8 = "",
-    /// Like `freecam/=Freecam`, see `ZigOptions.file_namespaces`.
-    file_namespaces: []const []const u8 = &.{},
-    /// Other folders' `.sal` files, named `name/...`, like a dependency's. Their things are only named.
-    with: []const ZigOptions.With = &.{},
-    /// Annotations that stand for a static, like `wraith.Instance=Sig`, see `ZigOptions.instances`.
-    instances: []const []const u8 = &.{},
-    /// Annotations that stand in for each other, like `wraith=Sig,Str`, so a game's own replaces the default.
-    groups: []const []const u8 = &.{},
-    /// C#'s, C++'s and Rust's home for what has no namespace, like their `--namespace`, for how they're spelled.
-    lang_namespace: []const u8 = "",
-    /// C#'s class with the constants.
-    class: []const u8 = "",
-    /// Goes in front of C's names.
-    prefix: []const u8 = "",
+/// One C# test.
+const CsTest = struct {
+    source: []const u8,
+    units: []const std.Build.LazyPath,
+
+    /// More of `DefineConstants`, each after `%3B`.
+    define: []const u8 = "",
 };
 
-/// A schema as JSON with its docs, layouts and each language's spellings, for docs sites and tools, like
-/// `b.addInstallFile(salamander.jsonFile(dep, .{ .folder = b.path("schemas") }), "schema.json");`
-pub fn jsonFile(dep: *std.Build.Dependency, options: JsonOptions) std.Build.LazyPath {
-    const b = dep.builder;
-    const run = b.addRunArtifact(dep.artifact("salamander-gen"));
-    run.addArg("json");
-    const out = run.addOutputFileArg(options.name);
-    if (options.folder) |f| {
-        run.addDirectoryArg(f);
-        trackSal(run, f);
-    } else run.addFileArg(options.source orelse @panic("jsonFile needs a source or a folder"));
-    run.addArgs(&.{ "--pointer-size", b.fmt("{d}", .{options.pointer_size}) });
-    for (options.uses) |u| run.addArgs(&.{ "--use", u });
-    for (options.global_uses) |u| run.addArgs(&.{ "--global-use", u });
-    if (options.namespace.len > 0) run.addArgs(&.{ "--default-namespace", options.namespace });
-    for (options.file_namespaces) |f| run.addArgs(&.{ "--file-namespace", f });
-    for (options.instances) |i| run.addArgs(&.{ "--instance", i });
-    for (options.groups) |g| run.addArgs(&.{ "--group", g });
-    if (options.lang_namespace.len > 0) run.addArgs(&.{ "--namespace", options.lang_namespace });
-    if (options.class.len > 0) run.addArgs(&.{ "--class", options.class });
-    if (options.prefix.len > 0) run.addArgs(&.{ "--prefix", options.prefix });
-    for (options.with) |w| {
-        run.addArgs(&.{ "--with", w.name });
-        run.addDirectoryArg(w.folder);
-        trackSal(run, w.folder);
-    }
-    return out;
+/// Whether dotnet can run `t` here.
+fn csRuns(b: *std.Build, t: std.Build.ResolvedTarget) bool {
+    const host = b.graph.host.result;
+    const r = t.result;
+    if (r.os.tag != host.os.tag) return false;
+    if (r.cpu.arch == host.cpu.arch) return true;
+    if (host.os.tag != .windows or host.cpu.arch != .x86_64 or r.cpu.arch != .x86) return false;
+    return dotnetX86(b) != null;
 }
 
-/// Each `.sal` is an input too, since a directory argument doesn't rerun when its contents change.
-/// Tracks the folder and every one under it, as a folder's metadata only changes for what's directly in it.
-fn trackSal(run: *std.Build.Step.Run, folder: std.Build.LazyPath) void {
-    if (folder == .cwd_relative) return trackSalAt(run, folder.cwd_relative);
-    const owner, const sub_path = switch (folder) {
-        .src_path => |s| .{ s.owner, s.sub_path },
-        .dependency => |d| .{ d.dependency.builder, d.sub_path },
+/// Where 32-bit .NET is on x64 Windows, if installed.
+fn dotnetX86(b: *std.Build) ?[]const u8 {
+    const programs = b.graph.environ_map.get("ProgramFiles(x86)") orelse return null;
+    const root = b.pathJoin(&.{ programs, "dotnet" });
+    std.Io.Dir.cwd().access(b.graph.io, b.pathJoin(&.{ root, "dotnet.exe" }), .{}) catch return null;
+    return root;
+}
+
+/// Runs or builds a C# test's project.
+fn csTest(b: *std.Build, tests: *std.Build.Step, dotnet: []const u8, t: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, runs: bool, skry_cs: std.Build.LazyPath, c: CsTest, arg: ?std.Build.LazyPath) void {
+    const r = t.result;
+    const os = switch (r.os.tag) {
+        .windows => "WINDOWS",
+        .linux => "LINUX",
+        .macos => "MACOS",
         else => return,
     };
-    const at: std.Build.LazyPath = .{ .src_path = .{ .owner = owner, .sub_path = sub_path } };
-    owner.dependOnDirectoryMetadata(at);
-    const io = owner.graph.io;
-    var dir = owner.root.openDir(io, sub_path, .{ .iterate = true }) catch return;
-    defer dir.close(io);
-    var walker = dir.walk(owner.allocator) catch return;
-    defer walker.deinit(io);
-    while (walker.next(io) catch return) |entry| {
-        const path = owner.pathJoin(&.{ sub_path, entry.path });
-        if (entry.kind == .directory) owner.dependOnDirectoryMetadata(.{ .src_path = .{ .owner = owner, .sub_path = path } });
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".sal")) continue;
-        run.addFileInput(.{ .src_path = .{ .owner = owner, .sub_path = path } });
-    }
+    const arch: []const u8, const platform: []const u8 = switch (r.cpu.arch) {
+        .x86 => .{ "X86", "x86" },
+        .x86_64 => .{ "X64", "x64" },
+        .aarch64 => .{ "ARM64", "arm64" },
+        else => return,
+    };
+    const files = b.addWriteFiles();
+    _ = files.addCopyFile(b.path("tests/cs/Test.csproj"), "Test.csproj");
+    _ = files.addCopyFile(b.path(b.fmt("tests/cs/{s}.cs", .{c.source})), b.fmt("{s}.cs", .{c.source}));
+    _ = files.addCopyFile(skry_cs, "Skry.cs");
+    for (c.units, 0..) |unit, i| _ = files.addCopyFile(unit, b.fmt("unit{d}.g.cs", .{i}));
+    const run = b.addSystemCommand(if (runs) &.{ dotnet, "run", "--project" } else &.{ dotnet, "build" });
+    run.addDirectoryArg(files.getDirectory());
+    run.addArgs(&.{ "-v:q", "-tl:off" });
+    run.addArgs(&.{ b.fmt("-p:DefineConstants=SKRY_{s}%3BSKRY_{s}{s}", .{ os, arch, c.define }), b.fmt("-p:PlatformTarget={s}", .{platform}) });
+    if (optimize != .debug) run.addArgs(&.{ "-c", "Release" });
+    // A host for another platform may not be there
+    if (!runs) run.addArgs(&.{ "-p:UseAppHost=false", "-clp:NoSummary" });
+    _ = run.addPrefixedOutputDirectoryArg("--artifacts-path=", "artifacts");
+    if (runs) if (arg) |a| {
+        run.addArg("--");
+        run.addFileArg(a);
+    };
+    run.setName(b.fmt("cs {s}{s} {s}", .{ c.source, if (c.define.len > 0) " loaded" else "", platform }));
+    run.setEnvironmentVariable("DOTNET_NOLOGO", "1");
+    run.setEnvironmentVariable("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
+    // So a 32-bit program finds 32-bit .NET, whatever DOTNET_ROOT says
+    if (runs and r.cpu.arch == .x86 and b.graph.host.result.cpu.arch == .x86_64) if (dotnetX86(b)) |root| run.setEnvironmentVariable("DOTNET_ROOT(x86)", root);
+    // dotnet writes errors to stdout
+    run.stdio = .inherit;
+    tests.dependOn(&run.step);
 }
 
-fn trackSalAt(run: *std.Build.Step.Run, path: []const u8) void {
-    const b = run.step.owner;
-    b.dependOnDirectoryMetadata(.{ .cwd_relative = path });
-    const io = b.graph.io;
-    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return;
-    defer dir.close(io);
-    var walker = dir.walk(b.allocator) catch return;
-    defer walker.deinit(io);
-    while (walker.next(io) catch return) |entry| {
-        const at = b.pathJoin(&.{ path, entry.path });
-        if (entry.kind == .directory) b.dependOnDirectoryMetadata(.{ .cwd_relative = at });
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".sal")) continue;
-        run.addFileInput(.{ .cwd_relative = at });
-    }
+/// Rust's name for `t`, if rustc has its standard library.
+fn rustTarget(b: *std.Build, t: std.Build.ResolvedTarget) ?[]const u8 {
+    const r = t.result;
+    const arch = switch (r.cpu.arch) {
+        .x86_64 => "x86_64",
+        .x86 => "i686",
+        .aarch64 => "aarch64",
+        else => return null,
+    };
+    const rest = switch (r.os.tag) {
+        .windows => if (r.abi == .msvc) "pc-windows-msvc" else if (r.cpu.arch == .aarch64) "pc-windows-gnullvm" else "pc-windows-gnu",
+        .linux => "unknown-linux-gnu",
+        .macos => "apple-darwin",
+        else => return null,
+    };
+    const triple = b.fmt("{s}-{s}", .{ arch, rest });
+    var code: u8 = 0;
+    const out = b.runAllowFail(&.{ "rustc", "--print", "target-libdir", "--target", triple }, &code, .ignore) catch return null;
+    std.Io.Dir.cwd().access(b.graph.io, std.mem.trim(u8, out, " \r\n"), .{}) catch return null;
+    return triple;
 }
 
-/// A `.sal` file as a Zig module, for a project using salamander, like
-/// `const game = salamander.zigModule(dep, .{ .source = b.path("game.sal"), .target = target });`
-pub fn zigModule(dep: *std.Build.Dependency, options: ZigOptions) *std.Build.Module {
-    return generate(dep.builder, dep.artifact("salamander-gen"), dep.module("salamander_runtime"), options);
+/// Whether rustc can link and run `triple` here.
+fn rustLinks(b: *std.Build, triple: []const u8) bool {
+    var code: u8 = 0;
+    const out = b.runAllowFail(&.{ "rustc", "-vV" }, &code, .ignore) catch return false;
+    var lines = std.mem.tokenizeAny(u8, out, "\r\n");
+    const host = while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "host: ")) break line[6..];
+    } else return false;
+    if (std.mem.eql(u8, host, triple)) return true;
+    const Pair = struct { []const u8, []const u8 };
+    for ([_]Pair{ .{ "x86_64-pc-windows-msvc", "i686-pc-windows-msvc" }, .{ "x86_64-unknown-linux-gnu", "i686-unknown-linux-gnu" }, .{ "aarch64-apple-darwin", "x86_64-apple-darwin" } }) |pair| {
+        if (std.mem.eql(u8, host, pair[0]) and std.mem.eql(u8, triple, pair[1])) return true;
+    }
+    return false;
 }
 
-fn generate(b: *std.Build, gen: *std.Build.Step.Compile, runtime: *std.Build.Module, options: ZigOptions) *std.Build.Module {
-    const run = b.addRunArtifact(gen);
-    run.addArg("zig");
-    const out = run.addOutputFileArg("schema.zig");
-    if (options.folder) |f| {
-        run.addDirectoryArg(f);
-        trackSal(run, f);
-    } else run.addFileArg(options.source.?);
-    run.addArgs(&.{ "--pointer-size", b.fmt("{d}", .{options.target.result.ptrBitWidth() / 8}) });
-    for (options.uses) |u| run.addArgs(&.{ "--use", u });
-    for (options.global_uses) |u| run.addArgs(&.{ "--global-use", u });
-    if (options.namespace.len > 0) run.addArgs(&.{ "--default-namespace", options.namespace });
-    for (options.file_namespaces) |f| run.addArgs(&.{ "--file-namespace", f });
-    for (options.instances) |i| run.addArgs(&.{ "--instance", i });
-    for (options.groups) |g| run.addArgs(&.{ "--group", g });
-    for (options.with) |w| {
-        run.addArgs(&.{ "--with", w.name });
-        run.addDirectoryArg(w.folder);
-        trackSal(run, w.folder);
+/// Rust's tests for one target.
+const Rust = struct {
+    b: *std.Build,
+    tests: *std.Build.Step,
+    triple: []const u8,
+    optimize: std.builtin.OptimizeMode,
+
+    /// Whether programs can link and run here.
+    runs: bool,
+
+    const Crate = struct {
+        name: []const u8,
+        root: std.Build.LazyPath,
+
+        /// Dependencies, by name.
+        deps: []const struct { []const u8, std.Build.LazyPath } = &.{},
+
+        /// A program. Only checked if it can't link.
+        main: bool = false,
+        cfgs: []const []const u8 = &.{},
+
+        /// Objects to link.
+        objects: []const std.Build.LazyPath = &.{},
+
+        /// Files to pass to the program.
+        args: []const std.Build.LazyPath = &.{},
+    };
+
+    /// Builds a crate and gives its library's path.
+    fn crate(r: Rust, c: Crate) std.Build.LazyPath {
+        const b = r.b;
+        const program = c.main and r.runs;
+        const run = b.addSystemCommand(&.{ "rustc", "--edition", "2024", "--crate-type", if (c.main) "bin" else "rlib", "--crate-name", c.name, "--target", r.triple, "-D", "warnings" });
+        if (r.optimize != .debug) run.addArgs(&.{ "-C", "opt-level=3" });
+        if (c.main) run.addArgs(&.{ "--check-cfg", "cfg(calls_loaded, skry_oracle)" });
+        if (c.main and !r.runs) run.addArg("--emit=metadata");
+        if (program) for (c.objects) |o| run.addPrefixedFileArg("-Clink-arg=", o);
+        for (c.cfgs) |cfg| run.addArgs(&.{ "--cfg", cfg });
+        for (c.deps) |dep| {
+            run.addArg("--extern");
+            run.addPrefixedFileArg(b.fmt("{s}=", .{dep[0]}), dep[1]);
+            run.addPrefixedDirectoryArg("-Ldependency=", dep[1].dirname());
+        }
+        run.addFileArg(c.root);
+        run.addArg("-o");
+        const file = if (program) b.fmt("{s}.exe", .{c.name}) else if (c.main) b.fmt("{s}.rmeta", .{c.name}) else b.fmt("lib{s}.rlib", .{c.name});
+        const out = run.addOutputFileArg(file);
+        if (!program) {
+            r.tests.dependOn(&run.step);
+            return out;
+        }
+        const exe = std.Build.Step.Run.create(b, b.fmt("run {s}", .{c.name}));
+        exe.addFileArg(out);
+        for (c.args) |a| exe.addFileArg(a);
+        exe.expectExitCode(0);
+        r.tests.dependOn(&exe.step);
+        return out;
     }
-    var imports: std.ArrayList(std.Build.Module.Import) = .empty;
-    imports.append(b.allocator, .{ .name = "salamander_runtime", .module = runtime }) catch @panic("OOM");
-    for (options.aliases) |a| {
-        run.addArgs(&.{ "--alias", b.fmt("{s}={s}", .{ a.prefix, a.name }) });
-        const listed = for (imports.items) |i| {
-            if (std.mem.eql(u8, i.name, a.name)) break true;
-        } else false;
-        if (!listed) imports.append(b.allocator, .{ .name = a.name, .module = a.module }) catch @panic("OOM");
-    }
-    return b.createModule(.{
-        .root_source_file = out,
-        .imports = imports.items,
+};
+
+/// A test's Zig file.
+fn zigFile(b: *std.Build, cli: *std.Build.Step.Compile, name: []const u8, linked: bool) std.Build.LazyPath {
+    return generate(b, cli, .{
+        .as = .{ .zig = .{ .linked = if (linked) .all else .none } },
+        .name = b.fmt("{s}.zig", .{name}),
+        .files = &.{b.path(b.fmt("tests/units/{s}.skry", .{name}))},
     });
 }
 
-/// The language writers, over what they share in `salamander_lang`.
-const Writers = struct {
-    lang: *std.Build.Module,
-    zig: *std.Build.Module,
-    c: *std.Build.Module,
-    cpp: *std.Build.Module,
-    rust: *std.Build.Module,
-    cs: *std.Build.Module,
-    types: *std.Build.Module,
-    json: *std.Build.Module,
-};
-
-/// Exported and tested for the target, or plain copies for the host's `salamander-gen`.
-fn writers(ctx: Context, exported: bool, schema: *std.Build.Module, runtime: *std.Build.Module) Writers {
-    const add = struct {
-        fn add(c: Context, e: bool, comptime name: []const u8, imports: []const Import) *std.Build.Module {
-            return if (e) c.addModule(name, imports) else c.module(name, imports);
-        }
-    }.add;
-    const lang = add(ctx, exported, "lang", &.{.{ .name = "salamander_schema", .module = schema }});
-    const base: []const Import = &.{ .{ .name = "salamander_schema", .module = schema }, .{ .name = "salamander_lang", .module = lang } };
-    const core = ctx.b.path("src/runtime/core.sal");
-    // C, C++ and C# have the runtime's own core.sal, so tools can write theirs too
-    const c = add(ctx, exported, "c", base);
-    c.addAnonymousImport("core.sal", .{ .root_source_file = core });
-    const cpp = add(ctx, exported, "cpp", base);
-    cpp.addAnonymousImport("core.sal", .{ .root_source_file = core });
-    const cs = add(ctx, exported, "cs", base);
-    cs.addAnonymousImport("core.sal", .{ .root_source_file = core });
-    // Typings for scripts' editors
-    const types = add(ctx, exported, "types", base);
-    return .{
-        .lang = lang,
-        .zig = add(ctx, exported, "zig", with(ctx.b, base, .{ .name = "salamander_runtime", .module = runtime })),
-        .c = c,
-        .cpp = cpp,
-        .rust = add(ctx, exported, "rust", base),
-        .cs = cs,
-        .types = types,
-        // JSON, for docs and tools
-        .json = add(ctx, exported, "json", with(ctx.b, base, .{ .name = "salamander_types", .module = types })),
-    };
+/// A test's C header.
+fn header(b: *std.Build, cli: *std.Build.Step.Compile, name: []const u8, linked: bool) std.Build.LazyPath {
+    return generate(b, cli, .{
+        .as = .{ .c = .{ .linked = if (linked) .all else .none } },
+        .name = b.fmt("{s}.h", .{name}),
+        .files = &.{b.path(b.fmt("tests/units/{s}.skry", .{name}))},
+    });
 }
 
-fn with(b: *std.Build, base: []const Import, extra: Import) []const Import {
-    return std.mem.concat(b.allocator, Import, &.{ base, &.{extra} }) catch @panic("OOM");
+fn cppModule(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, source: []const u8, skry_hpp: std.Build.LazyPath, headers: []const std.Build.LazyPath, flags: []const []const u8) *std.Build.Module {
+    // MSVC's C++ library comes with its C one
+    const msvc = t.result.abi == .msvc;
+    const m = b.createModule(.{ .target = t, .optimize = optimize, .link_libc = true, .link_libcpp = !msvc });
+    m.addIncludePath(skry_hpp.dirname());
+    for (headers) |h| m.addIncludePath(h.dirname());
+    const base: []const []const u8 = &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror" };
+    // Zig passes `-nostdinc++` there, as it has no libc++
+    const own: []const []const u8 = if (msvc) &.{"-Wno-unused-command-line-argument"} else &.{};
+    m.addCSourceFile(.{ .file = b.path(source), .flags = std.mem.concat(b.allocator, []const u8, &.{ base, own, flags }) catch @panic("OOM") });
+    return m;
 }
 
-const Context = struct {
-    b: *std.Build,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
-    test_step: *std.Build.Step,
-    build_test_step: *std.Build.Step,
-    test_filters: []const []const u8,
-
-    /// Adds `salamander_<name>` from `src/<name>/root.zig` with its tests.
-    fn addModule(self: Context, comptime name: []const u8, imports: []const Import) *std.Build.Module {
-        const mod = self.b.addModule("salamander_" ++ name, .{
-            .root_source_file = self.b.path("src/" ++ name ++ "/root.zig"),
-            .target = self.target,
-            .optimize = self.optimize,
-            .imports = imports,
-        });
-        self.addTests(name, mod);
-        return mod;
-    }
-
-    /// One that isn't exported or tested, like the host's copies.
-    fn module(self: Context, comptime name: []const u8, imports: []const Import) *std.Build.Module {
-        return self.b.createModule(.{
-            .root_source_file = self.b.path("src/" ++ name ++ "/root.zig"),
-            .target = self.target,
-            .optimize = self.optimize,
-            .imports = imports,
-        });
-    }
-
-    fn addTests(self: Context, comptime name: []const u8, mod: *std.Build.Module) void {
-        self.addTestsWith(name, mod, null);
-    }
-
-    fn addTestsWith(self: Context, comptime name: []const u8, mod: *std.Build.Module, runner: ?std.Build.Step.Compile.TestRunner) void {
-        const tests = self.b.addTest(.{ .name = "salamander_" ++ name ++ "_tests", .root_module = mod, .filters = self.test_filters, .test_runner = runner });
-        const run_artifact = self.b.addRunArtifact(tests);
-        run_artifact.has_side_effects = true;
-        self.test_step.dependOn(&run_artifact.step);
-        self.build_test_step.dependOn(&self.b.addInstallArtifact(tests, .{}).step);
-    }
-};
-
-/// QuickJS-ng, built without its libc.
-const quickjs = struct {
-    fn flags(target: std.Build.ResolvedTarget) []const []const u8 {
-        const common = .{
-            "-DQUICKJS_NG_BUILD",
-            "-D_GNU_SOURCE",
-            // The engine does stuff UBSan hates, like tagged pointers and unaligned reads
-            "-fno-sanitize=undefined",
-        };
-        const windows = .{ "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601", "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_DEPRECATE" };
-        return if (target.result.os.tag == .windows) &(common ++ windows) else &common;
-    }
-
-    /// Its C API, linked with the library.
-    fn cApi(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-        const src = b.dependency("quickjs", .{});
-        const t = b.addTranslateC(.{
-            .root_source_file = src.path("quickjs.h"),
-            .target = target,
-            .optimize = optimize,
-        });
-        t.addIncludePath(src.path("."));
-        const mod = t.createModule();
-        mod.linkLibrary(library(b, src, target, optimize));
-        return mod;
-    }
-
-    fn library(b: *std.Build, src: *std.Build.Dependency, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
-        const lib = b.addLibrary(.{
-            .name = "quickjs",
-            .linkage = .static,
-            .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
-        });
-        lib.root_module.addIncludePath(src.path("."));
-        lib.root_module.addCSourceFiles(.{ .root = src.path("."), .files = &.{ "quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c" }, .flags = flags(target) });
-        return lib;
-    }
-};
-
-/// Lua 5.5. Just the core and the libraries it opens, no lua.c, luac.c or onelua.c.
-const lua = struct {
-    fn flags(target: std.Build.ResolvedTarget) []const []const u8 {
-        const common = .{
-            "-std=gnu99",
-            // It leans on wrapping integer math in places
-            "-fno-sanitize=undefined",
-        };
-        // POSIX's mkstemp and popen, without dlopen since there's no package library
-        return if (target.result.os.tag == .windows) &(common ++ .{"-D_CRT_SECURE_NO_WARNINGS"}) else &(common ++ .{"-DLUA_USE_POSIX"});
-    }
-
-    const files: []const []const u8 = &.{
-        "lapi.c",     "lcode.c",   "lctype.c",  "ldebug.c",   "ldo.c",      "ldump.c",    "lfunc.c",    "lgc.c",
-        "llex.c",     "lmem.c",    "lobject.c", "lopcodes.c", "lparser.c",  "lstate.c",   "lstring.c",  "ltable.c",
-        "ltm.c",      "lundump.c", "lvm.c",     "lzio.c",     "lauxlib.c",  "lbaselib.c", "lcorolib.c", "ldblib.c",
-        "lmathlib.c", "loslib.c",  "lstrlib.c", "ltablib.c",  "lutf8lib.c",
-    };
-
-    /// Its C API with the aux and standard libraries, linked with the library.
-    fn cApi(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-        const src = b.dependency("lua", .{});
-        const header = b.addWriteFiles().add("lua_api.h",
-            \\#include "lua.h"
-            \\#include "lauxlib.h"
-            \\#include "lualib.h"
-            \\
-        );
-        const t = b.addTranslateC(.{
-            .root_source_file = header,
-            .target = target,
-            .optimize = optimize,
-        });
-        t.addIncludePath(src.path("."));
-        const mod = t.createModule();
-        mod.linkLibrary(library(b, src, target, optimize));
-        return mod;
-    }
-
-    fn library(b: *std.Build, src: *std.Build.Dependency, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
-        const lib = b.addLibrary(.{
-            .name = "lua",
-            .linkage = .static,
-            .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
-        });
-        lib.root_module.addIncludePath(src.path("."));
-        lib.root_module.addCSourceFiles(.{ .root = src.path("."), .files = files, .flags = flags(target) });
-        return lib;
-    }
-};
+fn cModule(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, source: []const u8, headers: []const std.Build.LazyPath, flags: []const []const u8) *std.Build.Module {
+    const m = b.createModule(.{ .target = t, .optimize = optimize, .link_libc = true });
+    for (headers) |h| m.addIncludePath(h.dirname());
+    const base: []const []const u8 = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function" };
+    m.addCSourceFile(.{ .file = b.path(source), .flags = std.mem.concat(b.allocator, []const u8, &.{ base, flags }) catch @panic("OOM") });
+    return m;
+}

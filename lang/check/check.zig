@@ -1,0 +1,1163 @@
+//! Checks a unit's files and turns them into a `Unit`.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+const Ast = @import("../syntax/Ast.zig");
+const lex = @import("../syntax/lex.zig");
+const parser = @import("../syntax/parse.zig");
+const Unit = @import("../Unit.zig");
+const values = @import("values.zig");
+const attributes = @import("attributes.zig");
+const layout = @import("layout.zig");
+const calls = @import("calls.zig");
+const generics = @import("generics.zig");
+const hash = @import("../hash.zig");
+const targets = @import("targets.zig");
+
+/// Skry's own declarations, part of every unit.
+pub const prelude: Input = .{ .path = "prelude.skry", .source = @embedFile("../prelude.skry") };
+
+pub const Error = error{ OutOfMemory, CheckFailed };
+
+pub const Input = struct {
+    path: []const u8,
+    source: []const u8,
+
+    /// Its library's index, or null for the unit's own.
+    library: ?u32 = null,
+
+    /// Everything's private unless marked `public`, instead of the other way round.
+    private: bool = false,
+
+    /// Only its public declarations count, without code or starting values.
+    outside: bool = false,
+};
+
+pub const Diagnostic = struct {
+    file: u32,
+    at: u32,
+    message: []const u8,
+};
+
+/// For problems that aren't in any file.
+pub const no_file = std.math.maxInt(u32);
+
+pub const Options = struct {
+    /// The `define`s that are set.
+    defines: []const []const u8 = &.{},
+
+    /// Library names. Skry's own is added last.
+    libraries: []const []const u8 = &.{},
+
+    /// Skry's own declarations. Only set for a unit from another version of Skry.
+    prelude: Input = prelude,
+};
+
+/// Whether `in` parses and has anything public.
+pub fn hasPublic(a: Allocator, in: Input) error{OutOfMemory}!bool {
+    const ast = parser.parse(a, in.source, null) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
+    return anyPublic(ast.items, in.private);
+}
+
+fn anyPublic(items: []const Ast.Item, around: bool) bool {
+    var private = around;
+    for (items) |item| switch (item.kind) {
+        .namespace => |ns| {
+            const its = item.private orelse private;
+            if (ns.items) |inside| {
+                if (anyPublic(inside, its)) return true;
+            } else private = its;
+        },
+        .use, .define, .targets, .code, .field => {},
+        else => if (!(item.private orelse private)) return true,
+    };
+    return false;
+}
+
+/// The result is in `arena`, or points into the inputs.
+pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnostics: *std.ArrayList(Diagnostic)) Error!Unit {
+    const all = try std.mem.concat(arena, Input, &.{ inputs, &.{options.prelude} });
+    var c: Checker = .{ .a = arena, .inputs = all, .diagnostics = diagnostics };
+    const files = try arena.alloc(Unit.File, all.len);
+    const asts = try arena.alloc(?Ast, all.len);
+    for (all, files, asts, 0..) |in, *f, *ast, i| {
+        f.* = .{ .path = in.path, .source = in.source, .library = if (i == inputs.len) @intCast(options.libraries.len) else in.library };
+        var d: parser.Diagnostic = .{};
+        ast.* = parser.parse(arena, in.source, &d) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.ParseFailed => blk: {
+                try diagnostics.append(arena, .{ .file = @intCast(i), .at = d.at, .message = d.message });
+                break :blk null;
+            },
+        };
+    }
+    if (diagnostics.items.len > 0) return error.CheckFailed;
+    // Variants first, as every `Only` needs them
+    try targets.collect(&c, all, asts, options.defines);
+    if (diagnostics.items.len > 0) return error.CheckFailed;
+    for (asts, 0..) |ast, i| try c.collectFile(@intCast(i), ast.?);
+    if (diagnostics.items.len > 0) return error.CheckFailed;
+    // Inline types get added while this runs
+    var i: usize = 0;
+    while (i < c.pending.items.len) : (i += 1) try c.lower(@fromBackingInt(@intCast(i)));
+    const namespaces = try c.lowerNamespaces();
+    try c.lowerTags();
+    try values.checkNames(&c);
+    if (diagnostics.items.len > 0) return error.CheckFailed;
+    try layout.run(&c);
+    if (diagnostics.items.len > 0) return error.CheckFailed;
+    // So a tool can use types nothing else names
+    for (c.decls.items, 0..) |*d, at| {
+        if (d.generics.len > 0 or (d.instance != null and d.instance.?.open)) continue;
+        switch (d.kind) {
+            .@"struct", .@"union", .bitfield, .@"enum", .error_set, .thin, .alias, .@"opaque", .trait => d.type = try c.intern(.{ .decl = @fromBackingInt(@intCast(at)) }),
+            else => {},
+        }
+    }
+    const unit: Unit = .{
+        .files = files,
+        .decls = c.decls.items,
+        .types = c.types.items,
+        .namespaces = namespaces,
+        .targets = c.targets,
+        .variants = c.variants,
+        .defined = c.defined,
+        .libraries = libraries: {
+            const out = try arena.alloc(Unit.Library, options.libraries.len + 1);
+            for (options.libraries, out[0..options.libraries.len]) |n, *l| l.* = .{ .name = n };
+            out[options.libraries.len] = .{ .name = Unit.skry_library };
+            break :libraries out;
+        },
+    };
+    try hash.fill(arena, &unit, c.decls.items);
+    return unit;
+}
+
+/// A declaration waiting to be lowered.
+pub const Pending = struct {
+    item: Item,
+    file: u32,
+
+    /// The namespaces it's in, with its own name last.
+    scope: Scope,
+    state: enum { waiting, lowering, done } = .waiting,
+
+    const Item = union(enum) {
+        item: *const Ast.Item,
+
+        /// An inline struct or union in a field.
+        inline_container: struct { container: *const Ast.Container, at: u32 },
+
+        /// A namespace's `[Loads(loader)]`.
+        table: Ast.Attribute,
+
+        /// The one instance of a struct that's found.
+        instance: Unit.DeclId,
+    };
+};
+
+const Tagged = struct { item: *const Ast.Item, file: u32, scope: Scope };
+
+/// Where names are looked up: the namespaces around, then each `use`.
+pub const Scope = struct {
+    path: []const []const u8,
+    uses: []const Ast.Path,
+
+    /// From the `Only` of the namespaces around.
+    only: Unit.Variants,
+
+    /// Only this file can see it.
+    private: bool = false,
+
+    /// The table it's in, from `Loads`.
+    table: ?Unit.DeclId = null,
+
+    /// What generic parameters stand for here.
+    env: []const generics.Binding = &.{},
+};
+
+/// A namespace block, or a whole file.
+const Namespace = struct {
+    /// Null for a file.
+    item: ?*const Ast.Item,
+    file: u32,
+
+    /// What's around it.
+    scope: Scope,
+    name: []const u8 = "",
+    parent: ?u32 = null,
+    decls: std.ArrayList(Unit.DeclId) = .empty,
+    code: std.ArrayList(*const Ast.Item) = .empty,
+
+    /// It has attributes or code, or something around it does.
+    used: bool = false,
+};
+
+pub const Checker = struct {
+    a: Allocator,
+    inputs: []const Input,
+    diagnostics: *std.ArrayList(Diagnostic),
+    pending: std.ArrayList(Pending) = .empty,
+    decls: std.ArrayList(Unit.Decl) = .empty,
+    namespaces: std.ArrayList(Namespace) = .empty,
+
+    /// By full name. Private ones have their file first, see `privately`.
+    by_name: std.hash_map.String(Unit.DeclId) = .empty,
+
+    /// Attributes, which can share a name with a type.
+    attributes: std.hash_map.String(Unit.DeclId) = .empty,
+
+    /// Which file each private name is in.
+    private_in: std.hash_map.String(u32) = .empty,
+
+    types: std.ArrayList(Unit.Type) = .empty,
+    interned: std.hash_map.String(Unit.TypeId) = .empty,
+    instances: std.hash_map.String(Unit.DeclId) = .empty,
+    targets: []const Unit.Targets = &.{},
+
+    /// Where each target set is written.
+    tagged: std.ArrayList(Tagged) = .empty,
+    variants: []const Unit.Variant = &.{},
+    defines: []const []const u8 = &.{},
+    defined: []const []const u8 = &.{},
+
+    /// Every variant.
+    everywhere: Unit.Variants = undefined,
+
+    /// Names in attributes with a field to check later.
+    names: std.ArrayList(struct { file: u32, at: u32, name: Unit.Named }) = .empty,
+
+    /// What's being lowered, for errors with no better place.
+    current: Unit.DeclId = undefined,
+
+    /// Reports a problem, but only once.
+    pub fn fail(c: *Checker, file: u32, at: u32, comptime fmt: []const u8, args: anytype) Error!void {
+        const message = try std.fmt.allocPrint(c.a, fmt, args);
+        for (c.diagnostics.items) |d| if (d.file == file and d.at == at and std.mem.eql(u8, d.message, message)) return;
+        try c.diagnostics.append(c.a, .{ .file = file, .at = at, .message = message });
+    }
+
+    // Collecting
+
+    fn collectFile(c: *Checker, file: u32, ast: Ast) Error!void {
+        var uses: std.ArrayList(Ast.Path) = .empty;
+        for (ast.items) |item| if (item.kind == .use) try uses.append(c.a, item.kind.use);
+        // Skry's own are everywhere
+        try uses.append(c.a, &.{"Skry"});
+        var scope: Scope = .{ .path = &.{}, .uses = uses.items, .only = c.everywhere, .private = c.inputs[file].private };
+        const at: u32 = @intCast(c.namespaces.items.len);
+        try c.namespaces.append(c.a, .{ .item = null, .file = file, .scope = scope });
+        try c.collectItems(file, &scope, ast.items, at);
+    }
+
+    fn collectItems(c: *Checker, file: u32, scope: *Scope, items: []const Ast.Item, in: u32) Error!void {
+        var at = in;
+        for (items) |*item| switch (item.kind) {
+            .namespace => |ns| {
+                const inner = try join(c.a, scope.path, ns.name);
+                const own = try attributes.lower(c, file, scope.*, item.attributes, null, scope.only);
+                const private = item.private orelse scope.private;
+                var table = scope.table;
+                for (item.attributes) |a| if (a.name.len == 1 and std.mem.eql(u8, a.name[0], "Loads")) {
+                    if (ns.items == null) try c.fail(file, a.at, "a table needs braces, like namespace Device {{ ... }}", .{});
+                    var at_ns = scope.*;
+                    at_ns.only = own.only;
+                    at_ns.private = private;
+                    table = try c.add(.{ .table = a }, file, at_ns, ns.name, item.at);
+                };
+                const inside_at: u32 = @intCast(c.namespaces.items.len);
+                try c.namespaces.append(c.a, .{ .item = item, .file = file, .scope = scope.*, .name = try std.mem.join(c.a, ".", inner), .parent = at });
+                if (ns.items) |inside| {
+                    var nested: Scope = .{ .path = inner, .uses = scope.uses, .only = own.only, .private = private, .table = table };
+                    try c.collectItems(file, &nested, inside, inside_at);
+                } else {
+                    scope.path = inner;
+                    scope.only = own.only;
+                    scope.private = private;
+                    at = inside_at;
+                }
+            },
+            .targets => try c.tagged.append(c.a, .{ .item = item, .file = file, .scope = scope.* }),
+            .use, .define => {},
+            .code => if (!c.inputs[file].outside) try c.namespaces.items[at].code.append(c.a, item),
+            .field => try c.fail(file, item.at, "fields can only go in a struct, union or bitfield", .{}),
+            else => {
+                const name = itemName(item) orelse continue;
+                var its = scope.*;
+                its.private = item.private orelse scope.private;
+                if (its.private and c.inputs[file].outside) {
+                    try c.private_in.put(c.a, try dotted(c.a, scope.path, name), file);
+                    continue;
+                }
+                try c.namespaces.items[at].decls.append(c.a, try c.add(.{ .item = item }, file, its, name, item.at));
+                // A struct's constants are declarations too
+                if (item.kind == .container) {
+                    const own = try join(c.a, scope.path, name);
+                    for (item.kind.container.members) |*m| if (m.kind == .constant) {
+                        _ = try c.add(.{ .item = m }, file, .{ .path = own, .uses = scope.uses, .only = scope.only, .private = its.private, .table = scope.table }, &.{m.kind.constant.name}, m.at);
+                    } else if (m.kind != .field) try c.fail(file, m.at, "only fields and constants can go in a struct, union or bitfield", .{});
+                }
+            },
+        };
+    }
+
+    fn add(c: *Checker, item: Pending.Item, file: u32, scope: Scope, name: Ast.Path, at: u32) Error!Unit.DeclId {
+        return c.addAs(try std.mem.join(c.a, ".", try join(c.a, scope.path, name)), item, file, scope, name, at);
+    }
+
+    /// Like `add`, with the full name given.
+    fn addAs(c: *Checker, full: []const u8, item: Pending.Item, file: u32, scope: Scope, name: Ast.Path, at: u32) Error!Unit.DeclId {
+        const id: Unit.DeclId = @fromBackingInt(@intCast(c.pending.items.len));
+        if (scope.private) try c.private_in.put(c.a, full, file);
+        const is_attribute = item == .item and item.item.kind == .attribute;
+        const locates = is_attribute and for (item.item.attributes) |a| {
+            if (a.name.len == 1 and std.mem.eql(u8, a.name[0], "Locates")) break true;
+        } else false;
+        for ([_]*std.hash_map.String(Unit.DeclId){ &c.by_name, &c.attributes }, [_]bool{ !is_attribute or locates, is_attribute }) |names, has| if (has) {
+            // In one file, a name can only be used once
+            const other = names.get(if (scope.private) full else try c.privately(file, full));
+            const got = try names.getOrPut(c.a, if (scope.private) try c.privately(file, full) else full);
+            if (got.found_existing or (other != null and c.decls.items[@backingInt(other.?)].source.file == file)) {
+                if (!got.found_existing) got.value_ptr.* = other.?;
+                try c.fail(file, at, "{s} is declared twice", .{full});
+                return got.value_ptr.*;
+            }
+            got.value_ptr.* = id;
+        };
+        // What's inside sees its own name first
+        var inner = scope;
+        inner.path = try join(c.a, scope.path, name);
+        try c.pending.append(c.a, .{ .item = item, .file = file, .scope = inner });
+        try c.decls.append(c.a, .{ .name = full, .source = .{ .file = file, .at = at }, .only = scope.only, .private = scope.private, .kind = .@"opaque" });
+        return id;
+    }
+
+    /// The key for a private name in `file`.
+    fn privately(c: *const Checker, file: u32, full: []const u8) Error![]const u8 {
+        return std.fmt.allocPrint(c.a, "{d}:{s}", .{ file, full });
+    }
+
+    fn itemName(item: *const Ast.Item) ?Ast.Path {
+        return switch (item.kind) {
+            .container => |x| x.name,
+            .enumeration => |x| x.name,
+            .thin => |x| x.name,
+            .alias => |x| x.name,
+            .opaque_ => |x| x,
+            .function => |x| x.name,
+            .interface => |x| x.name,
+            .constant => |*x| (&x.name)[0..1],
+            .static => |*x| (&x.name)[0..1],
+            .attribute => |*x| (&x.name)[0..1],
+            else => null,
+        };
+    }
+
+    // Lowering
+
+    /// Lowers `id` if it isn't done yet.
+    pub fn lower(c: *Checker, id: Unit.DeclId) Error!void {
+        const p = &c.pending.items[@backingInt(id)];
+        switch (p.state) {
+            .done => return,
+            .lowering => {
+                const d = &c.decls.items[@backingInt(id)];
+                return c.fail(p.file, d.source.at, "{s} depends on itself", .{d.name});
+            },
+            .waiting => {},
+        }
+        p.state = .lowering;
+        const saved = c.current;
+        defer c.current = saved;
+        c.current = id;
+        const pending = p.*;
+        // Attributes first, as they say where it is
+        var own: attributes.Lowered = .{ .only = pending.scope.only };
+        switch (pending.item) {
+            .item => |item| {
+                own = try attributes.lower(c, pending.file, pending.scope, item.attributes, place(item), pending.scope.only);
+                c.decls.items[@backingInt(id)].doc = item.doc;
+            },
+            .instance => |of| {
+                const d = c.decls.items[@backingInt(of)];
+                const found = try calls.found(c, d, null, false);
+                own.only = d.only;
+                if (found) |f| own.list = d.attributes[f.located..][0..1];
+                c.decls.items[@backingInt(id)].doc = "The one there is.";
+            },
+            .inline_container, .table => {},
+        }
+        c.decls.items[@backingInt(id)].only = own.only;
+        c.decls.items[@backingInt(id)].attributes = own.list;
+        var kind = try c.lowerKind(pending);
+        if (kind == .attribute) {
+            kind.attribute.on = own.on;
+            kind.attribute.within = own.within;
+            kind.attribute.locates = own.locates;
+            // Finding things takes code, so a name makes no sense here
+            if (own.locates) for (kind.attribute.fields) |f| if (c.isNamed(f.type.?))
+                try c.fail(f.source.file, f.source.at, "an attribute that Locates can't have a name", .{});
+        }
+        c.decls.items[@backingInt(id)].kind = kind;
+        c.pending.items[@backingInt(id)].state = .done;
+        try c.addInstance(id);
+    }
+
+    /// Adds `S.instance` for a struct that's found.
+    fn addInstance(c: *Checker, id: Unit.DeclId) Error!void {
+        const d = c.decls.items[@backingInt(id)];
+        if (d.kind != .@"struct" or d.instance != null) return;
+        const a = for (d.attributes) |a| {
+            if (c.decls.items[@backingInt(a.decl)].kind.attribute.locates) break a;
+        } else return;
+        if (d.generics.len > 0) return c.fail(a.source.file, a.source.at, "{s} is generic, so it needs its arguments", .{d.name});
+        for (d.kind.@"struct".fields) |f| if (std.mem.eql(u8, f.name, "instance")) return c.fail(f.source.file, f.source.at, "{s}.instance is where the one there is is found, so a field can't have its name", .{d.name});
+        const p = c.pending.items[@backingInt(id)];
+        _ = try c.add(.{ .instance = id }, p.file, p.scope, &.{"instance"}, a.source.at);
+    }
+
+    /// Whether `t` is a `name`, an optional one or a list.
+    fn isNamed(c: *Checker, t: Unit.TypeId) bool {
+        return switch (c.resolved(t)) {
+            .name => true,
+            .optional => |child| c.isNamed(child),
+            .slice => |s| c.isNamed(s.child),
+            else => false,
+        };
+    }
+
+    /// Whether a tool has to make anything in `ns`.
+    fn makes(c: *Checker, ns: *const Namespace) bool {
+        for (ns.decls.items) |id| switch (c.pending.items[@backingInt(id)].item) {
+            .item => |item| switch (item.kind) {
+                .function => |f| if (f.code != null) return true,
+                .static => |s| if (s.default != null) return true,
+                else => {},
+            },
+            else => {},
+        };
+        return false;
+    }
+
+    /// Lowers the attributes on target tags.
+    fn lowerTags(c: *Checker) Error!void {
+        const sets = try c.a.dupe(Unit.Targets, c.targets);
+        for (c.tagged.items) |t| for (sets) |*set| {
+            if (set.source.file != t.file or set.source.at != t.item.at) continue;
+            const tags = try c.a.dupe(Unit.Tag, set.tags);
+            for (tags, t.item.kind.targets.tags) |*tag, written| {
+                for (written.attributes) |a| if (a.name.len == 1 and std.mem.eql(u8, a.name[0], "Only")) try c.fail(t.file, a.at, "where a tag runs goes after it, like {s}: x64", .{written.name});
+                tag.attributes = (try attributes.lower(c, t.file, t.scope, written.attributes, .tag, t.scope.only)).list;
+            }
+            set.tags = tags;
+        };
+        c.targets = sets;
+    }
+
+    /// Lowers the namespaces a tool needs to see.
+    fn lowerNamespaces(c: *Checker) Error![]const Unit.Namespace {
+        var out: std.ArrayList(Unit.Namespace) = .empty;
+        // Where each one ended up in `out`
+        const places = try c.a.alloc(?u32, c.namespaces.items.len);
+        for (c.namespaces.items, places) |*ns, *to| {
+            const own: attributes.Lowered = if (ns.item) |item| try attributes.lower(c, ns.file, ns.scope, item.attributes, .namespace, ns.scope.only) else .{ .only = ns.scope.only };
+            const parent = if (ns.parent) |p| places[p] else null;
+            ns.used = !c.inputs[ns.file].outside and (ns.code.items.len > 0 or own.list.len > 0 or c.makes(ns) or if (ns.parent) |p| c.namespaces.items[p].used else false);
+            to.* = null;
+            if (!ns.used) continue;
+            to.* = @intCast(out.items.len);
+            const code = try c.a.alloc(Unit.Code, ns.code.items.len);
+            for (ns.code.items, code) |item, *x| {
+                const its = try attributes.lower(c, ns.file, ns.scope, item.attributes, .code, own.only);
+                x.* = codeOf(item.kind.code, ns.file, its.only);
+                x.doc = item.doc;
+                x.attributes = its.list;
+            }
+            try out.append(c.a, .{
+                .name = ns.name,
+                .doc = if (ns.item) |item| item.doc else null,
+                .source = .{ .file = ns.file, .at = if (ns.item) |item| item.at else 0 },
+                .parent = parent,
+                .only = own.only,
+                .attributes = own.list,
+                .decls = ns.decls.items,
+                .code = code,
+            });
+        }
+        return out.items;
+    }
+
+    fn codeOf(x: Ast.Code, file: u32, only: Unit.Variants) Unit.Code {
+        return .{ .language = x.language, .text = x.text, .source = .{ .file = file, .at = x.at }, .only = only };
+    }
+
+    fn place(item: *const Ast.Item) Unit.Place {
+        return switch (item.kind) {
+            .container => |x| switch (x.keyword) {
+                .struct_ => .@"struct",
+                .union_ => .@"union",
+                .bitfield => .bitfield,
+            },
+            .enumeration => |x| if (x.keyword == .enum_) .@"enum" else .@"error",
+            .thin => .thin,
+            .alias => .alias,
+            .opaque_ => .@"opaque",
+            .constant => .@"const",
+            .function => .@"fn",
+            .static => .static,
+            .interface => .trait,
+            .attribute => .attribute,
+            else => unreachable,
+        };
+    }
+
+    /// Which variants the current declaration is on.
+    fn here(c: *Checker) Unit.Variants {
+        return c.decls.items[@backingInt(c.current)].only;
+    }
+
+    fn lowerKind(c: *Checker, p: Pending) Error!Unit.Decl.Kind {
+        const item = switch (p.item) {
+            .item => |item| item,
+            .inline_container => |x| return c.container(p, x.container),
+            .table => |a| return calls.table(c, p, a),
+            .instance => |of| return .{ .static = .{ .type = try c.intern(.{ .decl = of }), .found = .{ .located = 0 } } },
+        };
+        return switch (item.kind) {
+            .container => |*x| c.container(p, x),
+            .enumeration => |x| c.enumeration(p, x),
+            .thin => |x| .{ .thin = .{ .backing = try c.thinBacking(p, x.backing) } },
+            .alias => |x| .{ .alias = try c.aliased(p, x.type) },
+            .opaque_ => .@"opaque",
+            .constant => |x| blk: {
+                const t = try c.typeOf(p, x.type, null);
+                break :blk .{ .constant = .{ .type = t, .value = try values.of(c, p.file, p.scope, x.value, t) } };
+            },
+            .function => |x| if (x.generics.len > 0) {
+                try c.fail(p.file, x.generics[0].at, "only a trait's functions can be generic", .{});
+                return error.CheckFailed;
+            } else .{ .function = .{
+                .signature = try c.signature(p, x.params, x.variadic, x.ret, try calls.convention(c, c.ownAttributes()) orelse .c),
+                .found = try calls.found(c, c.decls.items[@backingInt(c.current)], p.scope.table, x.code != null) orelse undefined,
+                .code = if (c.inputs[p.file].outside) null else if (x.code) |code| codeOf(code, p.file, c.here()) else null,
+            } },
+            .static => |x| blk: {
+                const found = try calls.found(c, c.decls.items[@backingInt(c.current)], null, x.default != null);
+                if (x.default) |e| if (found != null and found.? != .made) try c.fail(p.file, e.at, "a static with a location can't have a value", .{});
+                const t = if (x.type) |t| try c.typeOf(p, t, null) else try c.intern(.void);
+                break :blk .{ .static = .{
+                    .type = t,
+                    .found = found orelse undefined,
+                    .default = if (c.inputs[p.file].outside) null else if (x.default) |e| try values.of(c, p.file, p.scope, e, t) else null,
+                } };
+            },
+            .interface => |x| c.trait(p, x),
+            .attribute => |x| attributes.declaration(c, p, x),
+            else => unreachable,
+        };
+    }
+
+    /// The current declaration's attributes.
+    fn ownAttributes(c: *Checker) []const Unit.Attribute {
+        return c.decls.items[@backingInt(c.current)].attributes;
+    }
+
+    /// An alias's type, with any calling convention it has.
+    fn aliased(c: *Checker, p: Pending, written: *const Ast.Type) Error!Unit.TypeId {
+        const t = try c.typeOf(p, written, null);
+        const conv = try calls.convention(c, c.ownAttributes()) orelse return t;
+        var sig = switch (c.types.items[@backingInt(t)]) {
+            .function => |s| s,
+            .pointer => |ptr| switch (c.types.items[@backingInt(ptr.child)]) {
+                .function => |s| s,
+                else => null,
+            },
+            .optional => |o| switch (c.types.items[@backingInt(o)]) {
+                .pointer => |ptr| switch (c.types.items[@backingInt(ptr.child)]) {
+                    .function => |s| s,
+                    else => null,
+                },
+                else => null,
+            },
+            else => null,
+        } orelse {
+            try c.fail(p.file, written.at, "conventions can only go on a function type, like *fn() void", .{});
+            return t;
+        };
+        sig.convention = conv;
+        const func = try c.intern(.{ .function = sig });
+        return switch (c.types.items[@backingInt(t)]) {
+            .function => func,
+            .pointer => c.intern(.{ .pointer = .{ .child = func } }),
+            .optional => c.intern(.{ .optional = try c.intern(.{ .pointer = .{ .child = func } }) }),
+            else => unreachable,
+        };
+    }
+
+    fn container(c: *Checker, outer: Pending, x: *const Ast.Container) Error!Unit.Decl.Kind {
+        const p = try generics.enter(c, outer, x.generics);
+        const base = if (x.base) |b| try c.typeOf(p, b, null) else null;
+        var fields: std.ArrayList(Unit.Field) = .empty;
+        for (x.members) |m| {
+            if (m.kind != .field) continue;
+            const f = m.kind.field;
+            // Only a tag can say nothing's held
+            if (f.type == null and (x.keyword != .union_ or base == null)) {
+                try c.fail(p.file, m.at, "{s} needs a type, like {s}: u32", .{ f.name, f.name });
+                continue;
+            }
+            if (f.bits != null) try c.fail(p.file, m.at, "write an inline bitfield like `name: bitfield: u32 {{ ... }}`", .{});
+            const own = try attributes.lower(c, p.file, p.scope, m.attributes, .field, c.here());
+            var only = own.only;
+            // With an offset on only some variants, the field's only on those
+            if (c.attributeNamed(own.list, "Skry.Offset")) |a| {
+                var keyed = try targets.none(c);
+                for (a.args) |arg| keyed = try targets.either(c, keyed, arg.when orelse break) else only = try targets.both(c, only, keyed);
+            }
+            const t = if (f.type) |t| try c.fieldType(p, x, m.at, t, f.name) else null;
+            try fields.append(c.a, .{
+                .name = f.name,
+                .doc = m.doc,
+                .source = .{ .file = p.file, .at = m.at },
+                .type = t,
+                .width = if (f.width) |w| try c.width(p, w) else null,
+                .default = if (f.default) |e| if (t) |ft| try values.of(c, p.file, p.scope, e, ft) else null else null,
+                .only = only,
+                .attributes = own.list,
+            });
+        }
+        for (fields.items) |f| {
+            const t = f.type orelse continue;
+            const n = switch (c.types.items[@backingInt(t)]) {
+                .array => |arr| arr.count orelse continue,
+                else => continue,
+            };
+            for (fields.items) |s| if (std.mem.eql(u8, s.name, n)) switch (c.resolved(s.type orelse continue)) {
+                .int, .usize => {},
+                else => try c.fail(p.file, f.source.at, "{s} uses {s} as its length, but that isn't a whole number", .{ f.name, n }),
+            };
+        }
+        const lowered: Unit.Container = .{ .base = base, .fields = fields.items };
+        return switch (x.keyword) {
+            .struct_ => .{ .@"struct" = lowered },
+            .union_ => .{ .@"union" = lowered },
+            .bitfield => .{ .bitfield = lowered },
+        };
+    }
+
+    /// A field's type. `[count]T` can name a sibling field.
+    fn fieldType(c: *Checker, p: Pending, x: *const Ast.Container, at: u32, t: *const Ast.Type, field: []const u8) Error!Unit.TypeId {
+        if (t.kind == .array and t.kind.array.len.kind == .path and t.kind.array.len.kind.path.len == 1) {
+            const n = t.kind.array.len.kind.path[0];
+            for (x.members) |m| if (m.kind == .field and std.mem.eql(u8, m.kind.field.name, n)) {
+                if (x.keyword != .struct_) try c.fail(p.file, at, "only a struct's array can use a field as its length", .{});
+                return c.intern(.{ .array = .{ .len = 0, .count = n, .child = try c.typeOf(p, t.kind.array.child, field) } });
+            };
+        }
+        return c.typeOf(p, t, field);
+    }
+
+    fn width(c: *Checker, p: Pending, e: *const Ast.Expr) Error!?u16 {
+        const v = try values.int(c, p.file, p.scope, e) orelse return null;
+        if (v < 1 or v > 64) {
+            try c.fail(p.file, e.at, "a field is 1 to 64 bits", .{});
+            return null;
+        }
+        return @intCast(v);
+    }
+
+    fn enumeration(c: *Checker, p: Pending, x: Ast.Enumeration) Error!Unit.Decl.Kind {
+        // Same as C's `int`
+        const backing = if (x.backing) |b| try c.typeOf(p, b, null) else try c.intern(.{ .int = .{ .signed = true, .bits = 32 } });
+        const whole = switch (c.types.items[@backingInt(backing)]) {
+            .int => |i| i,
+            else => blk: {
+                try c.fail(p.file, x.backing.?.at, "an enum needs a whole number type, like u8", .{});
+                break :blk Unit.Type.Int{ .signed = true, .bits = 32 };
+            },
+        };
+        var members: std.ArrayList(Unit.Enum.Member) = .empty;
+        const is_error = x.keyword == .error_;
+        // 0 means no error
+        var next: i128 = if (is_error) 1 else 0;
+        for (x.members) |m| {
+            const v = if (m.value) |e| try values.int(c, p.file, p.scope, e) orelse next else next;
+            if (!fits(v, whole)) try c.fail(p.file, m.at, "{d} doesn't fit {s}{d}", .{ v, if (whole.signed) "i" else "u", whole.bits });
+            if (is_error and v == 0) try c.fail(p.file, m.at, "an error can't be 0, as that means no error", .{});
+            for (members.items) |o| if (std.mem.eql(u8, o.name, m.name)) try c.fail(p.file, m.at, "{s} is in it twice", .{m.name});
+            const own = try attributes.lower(c, p.file, p.scope, m.attributes, .member, c.here());
+            try members.append(c.a, .{ .name = m.name, .doc = m.doc, .source = .{ .file = p.file, .at = m.at }, .value = v, .only = own.only, .attributes = own.list });
+            next = v + 1;
+        }
+        const e: Unit.Enum = .{ .backing = backing, .members = members.items };
+        return if (x.keyword == .enum_) .{ .@"enum" = e } else .{ .error_set = e };
+    }
+
+    fn thinBacking(c: *Checker, p: Pending, t: *const Ast.Type) Error!Unit.TypeId {
+        const id = try c.typeOf(p, t, null);
+        const ok = switch (c.resolved(id)) {
+            .int, .usize, .isize, .float => true,
+            .decl => |d| c.decls.items[@backingInt(d)].kind == .@"struct",
+            else => false,
+        };
+        if (!ok) try c.fail(p.file, t.at, "a thin type has to be a number or a struct", .{});
+        return id;
+    }
+
+    fn trait(c: *Checker, outer: Pending, x: Ast.Interface) Error!Unit.Decl.Kind {
+        const outer_ = try generics.enter(c, outer, x.generics);
+        const own = c.ownAttributes();
+        const at = c.decls.items[@backingInt(c.current)].source;
+        var dispatch: Unit.Trait.Dispatch = .object;
+        var iid: ?Unit.Guid = null;
+        if (c.attributeNamed(own, "Skry.Iid")) |a| {
+            dispatch = .com;
+            iid = Unit.Guid.parse(a.args[0].value.string) orelse blk: {
+                try c.fail(a.source.file, a.source.at, "an Iid should look like \"00000000-0000-0000-C000-000000000046\"", .{});
+                break :blk null;
+            };
+        }
+        if (c.attributeNamed(own, "Skry.Virtual")) |a| {
+            if (dispatch == .com) try c.fail(a.source.file, a.source.at, "a COM interface doesn't need Virtual", .{});
+            dispatch = .virtual;
+        }
+        var p = outer_;
+        if (dispatch == .object) p.scope = try generics.lend(c, p.scope);
+        var bases: std.ArrayList(Unit.TypeId) = .empty;
+        // A table starts with its bases' slots
+        var next: u32 = 0;
+        for (x.bases) |b| {
+            const id = try c.typeOf(p, b, null);
+            const base: ?Unit.Trait = switch (c.types.items[@backingInt(id)]) {
+                .decl => |d| blk: {
+                    try c.lower(d);
+                    break :blk switch (c.decls.items[@backingInt(d)].kind) {
+                        .trait => |t| t,
+                        else => null,
+                    };
+                },
+                else => null,
+            };
+            const t = base orelse {
+                try c.fail(p.file, b.at, "a trait can only extend traits", .{});
+                continue;
+            };
+            if (t.dispatch != dispatch) try c.fail(p.file, b.at, "a trait's bases have to be {t} too", .{dispatch});
+            try bases.append(c.a, id);
+            next += t.slots;
+        }
+        if (dispatch != .object and bases.items.len > 1) try c.fail(at.file, at.at, "a {t} trait can only have one base", .{dispatch});
+        var functions: std.ArrayList(Unit.Trait.Method) = .empty;
+        // The method's convention, else the trait's, else COM's own
+        const conv: Unit.Convention = try calls.convention(c, own) orelse if (dispatch == .com) .system else .c;
+        for (x.members) |m| switch (m.kind) {
+            .function => |f| {
+                if (f.is_static and dispatch != .object) try c.fail(p.file, m.at, "a COM or Virtual trait can't have static functions", .{});
+                const attrs = try attributes.lower(c, p.file, p.scope, m.attributes, .method, c.here());
+                if (c.attributeNamed(attrs.list, "Skry.Slot")) |a| {
+                    const slot = a.args[0].value.int;
+                    if (dispatch == .object) try c.fail(a.source.file, a.source.at, "Slot only works in COM and Virtual traits", .{});
+                    if (slot < next) try c.fail(a.source.file, a.source.at, "slot {d} is taken; the next is {d}", .{ slot, next });
+                    if (slot >= next) next = @intCast(slot);
+                }
+                const in, const params, const asked, const types = if (f.generics.len > 0) try generics.function(c, p, f) else .{ p, f.params, p, &.{} };
+                if (types.len > 0 and dispatch != .object) try c.fail(p.file, m.at, "a COM or Virtual trait can't have generic functions", .{});
+                const convention = try calls.convention(c, attrs.list) orelse conv;
+                const method: Unit.Trait.Method = .{
+                    .name = f.name[f.name.len - 1],
+                    .doc = m.doc,
+                    .source = .{ .file = p.file, .at = m.at },
+                    .signature = try c.signature(in, params, f.variadic, f.ret, convention),
+                    .generics = types,
+                    .asked = if (types.len > 0) try c.signature(asked, params, f.variadic, f.ret, convention) else null,
+                    .only = attrs.only,
+                    .attributes = attrs.list,
+                    .slot = next,
+                    .static = f.is_static,
+                };
+                try functions.append(c.a, method);
+                next += 1;
+                const parks = c.attributeNamed(attrs.list, "Skry.Parks") orelse continue;
+                if (dispatch != .object) try c.fail(parks.source.file, parks.source.at, "Parks doesn't work in COM and Virtual traits", .{});
+                if (c.isPromise(method.signature.ret)) try c.fail(parks.source.file, parks.source.at, "an async function can't have Parks", .{});
+                const at_index: u32 = @intCast(functions.items.len - 1);
+                functions.items[at_index].async_version = at_index + 1;
+                var version = method;
+                version.name = try std.fmt.allocPrint(c.a, "{s}Async", .{method.name});
+                version.signature = try c.promised(in, method.signature, f.ret);
+                if (method.asked) |x_| version.asked = try c.promised(asked, x_, f.ret);
+                version.attributes = if (c.attributeNamed(attrs.list, "Skry.Deprecated")) |d| try c.a.dupe(Unit.Attribute, &.{d}) else &.{};
+                version.slot = next;
+                version.async_of = at_index;
+                for (x.members) |o| if (o.kind == .function and std.mem.eql(u8, o.kind.function.name[o.kind.function.name.len - 1], version.name))
+                    try c.fail(p.file, o.at, "{s} is already the async version of {s}", .{ version.name, method.name });
+                try functions.append(c.a, version);
+                next += 1;
+            },
+            else => try c.fail(p.file, m.at, "a trait holds functions", .{}),
+        };
+        return .{ .trait = .{ .bases = bases.items, .functions = functions.items, .dispatch = dispatch, .iid = iid, .slots = next } };
+    }
+
+    fn isPromise(c: *Checker, t: Unit.TypeId) bool {
+        const d = switch (c.resolved(t)) {
+            .decl => |d| &c.decls.items[@backingInt(d)],
+            else => return false,
+        };
+        const of = if (d.instance) |i| &c.decls.items[@backingInt(i.of)] else d;
+        return std.mem.eql(u8, of.name, "Skry.Promise") or std.mem.eql(u8, of.name, "Skry.Done");
+    }
+
+    /// Finds an attribute by its full name.
+    pub fn attributeNamed(c: *Checker, attrs: []const Unit.Attribute, name: []const u8) ?Unit.Attribute {
+        for (attrs) |a| if (std.mem.eql(u8, c.decls.items[@backingInt(a.decl)].name, name)) return a;
+        return null;
+    }
+
+    fn signature(c: *Checker, p: Pending, params: []const Ast.Param, variadic: bool, ret: *const Ast.Type, convention: Unit.Convention) Error!Unit.Signature {
+        const payload = if (ret.kind == .error_union) ret.kind.error_union.payload else ret;
+        const result = try generics.lent(c, p, payload);
+        const out = try c.a.alloc(Unit.Param, params.len + @intFromBool(result != null));
+        for (params, out[0..params.len]) |param, *o| {
+            o.* = .{
+                .name = param.name,
+                .type = try c.typeOf(p, param.type, null),
+                .attributes = (try attributes.lower(c, p.file, p.scope, param.attributes, .param, c.here())).list,
+            };
+            if (param.default) |e| {
+                const has_code = p.item == .item and p.item.item.kind == .function and p.item.item.kind.function.code != null;
+                if (has_code) o.default = try values.of(c, p.file, p.scope, e, o.type) else try c.fail(p.file, e.at, "only functions with code can have default values", .{});
+            }
+            try c.fnValue(p.file, param.type.at, o.type);
+            // Also for instances, like `fn(value: T)` in `Promise<void>`
+            if (c.throughAliases(o.type) == .void) try c.fail(p.file, param.type.at, "a parameter isn't void", .{});
+            const by = try generics.lent(c, p, param.type) orelse continue;
+            o.lent = true;
+            o.type = try c.pointerTo(if (by == .optional) try c.typeOf(p, param.type.kind.optional, null) else o.type, true);
+            if (by == .optional) o.type = try c.intern(.{ .optional = o.type });
+        }
+        if (result) |by| {
+            if (variadic) try c.fail(p.file, ret.at, "a variadic function can't return this, as it goes by pointer", .{});
+            const t = try c.typeOf(p, if (by == .optional) payload.kind.optional else payload, null);
+            // Nothing to pass, like in `Promise<void>`
+            if (c.throughAliases(t) == .void) try c.fail(p.file, ret.at, "a generic can't take void", .{});
+            var name: []const u8 = "out";
+            for (params) |x| if (std.mem.eql(u8, x.name, name)) {
+                name = "result";
+            };
+            out[params.len] = .{ .name = name, .type = try c.pointerTo(t, false) };
+            var r = try c.intern(if (by == .optional) .bool else .void);
+            if (ret.kind == .error_union) r = try c.intern(.{ .error_union = .{ .set = try c.typeOf(p, ret.kind.error_union.set, null), .payload = r } });
+            return .{ .params = out, .ret = r, .result = by, .variadic = variadic, .convention = convention };
+        }
+        const r = try c.typeOf(p, ret, null);
+        try c.fnValue(p.file, ret.at, r);
+        return .{ .params = out, .ret = r, .variadic = variadic, .convention = convention };
+    }
+
+    fn pointerTo(c: *Checker, child: Unit.TypeId, constant: bool) Error!Unit.TypeId {
+        return c.intern(.{ .pointer = .{ .child = child, .constant = constant } });
+    }
+
+    /// Fn values can't be variadic.
+    fn fnValue(c: *Checker, file: u32, at: u32, t: Unit.TypeId) Error!void {
+        const f = switch (c.throughAliases(t)) {
+            .function => |f| f,
+            .optional => |o| switch (c.throughAliases(o)) {
+                .function => |f| f,
+                else => return,
+            },
+            else => return,
+        };
+        if (f.variadic) try c.fail(file, at, "a fn value can't be variadic", .{});
+    }
+
+    // Types
+
+    /// Lowers type `t`. `field` names any inline struct or union in it.
+    pub fn typeOf(c: *Checker, p: Pending, t: *const Ast.Type, field: ?[]const u8) Error!Unit.TypeId {
+        return switch (t.kind) {
+            .name => |n| c.named(p, t.at, n.path, n.args),
+            .pointer => |ptr| {
+                const child = try c.typeOf(p, ptr.child, field);
+                if (c.types.items[@backingInt(child)] == .function and (ptr.many or ptr.constant or ptr.@"volatile"))
+                    try c.fail(p.file, t.at, "write a function pointer as `*fn`, without `[*]`, `const` or `volatile`", .{});
+                return c.intern(.{ .pointer = .{ .child = child, .many = ptr.many, .constant = ptr.constant, .@"volatile" = ptr.@"volatile" } });
+            },
+            .optional => |inner| {
+                const child = try c.typeOf(p, inner, field);
+                switch (c.throughAliases(child)) {
+                    .optional => try c.fail(p.file, t.at, "it's already optional", .{}),
+                    .void => try c.fail(p.file, t.at, "void can't be optional", .{}),
+                    else => {},
+                }
+                return c.intern(.{ .optional = child });
+            },
+            .array => |arr| {
+                if (arr.len.kind == .path and arr.len.kind.path.len == 1) if (generics.bound(p.scope, arr.len.kind.path[0])) |b| if (b.value == .param and b.value.param.number)
+                    return c.intern(.{ .array = .{ .len = 0, .len_param = b.value.param.index, .child = try c.typeOf(p, arr.child, field) } });
+                const len = try values.int(c, p.file, p.scope, arr.len) orelse 0;
+                if (len < 0) try c.fail(p.file, arr.len.at, "an array's length can't be negative", .{});
+                return c.intern(.{ .array = .{ .len = @intCast(@max(len, 0)), .child = try c.typeOf(p, arr.child, field) } });
+            },
+            .function => |f| c.intern(.{ .function = try c.signature(p, f.params, f.variadic, f.ret, .c) }),
+            .container => |x| {
+                const name = field orelse {
+                    try c.fail(p.file, t.at, "an inline struct or union can only go in a field", .{});
+                    return c.intern(.void);
+                };
+                const full = try std.fmt.allocPrint(c.a, "{s}.{s}", .{ c.decls.items[@backingInt(c.current)].name, name });
+                const id = try c.addAs(full, .{ .inline_container = .{ .container = x, .at = t.at } }, p.file, p.scope, &.{name}, t.at);
+                return c.intern(.{ .decl = id });
+            },
+            .slice => |sl| c.intern(.{ .slice = .{ .child = try c.typeOf(p, sl.child, field), .constant = sl.constant } }),
+            .error_union => |eu| {
+                const set = try c.typeOf(p, eu.set, null);
+                const is_set = switch (c.resolved(set)) {
+                    .decl => |d| c.decls.items[@backingInt(d)].kind == .error_set,
+                    else => false,
+                };
+                if (!is_set) try c.fail(p.file, eu.set.at, "expected an error set before '!'", .{});
+                return c.intern(.{ .error_union = .{ .set = set, .payload = try c.typeOf(p, eu.payload, field) } });
+            },
+        };
+    }
+
+    fn named(c: *Checker, p: Pending, at: u32, path: Ast.Path, args: []const Ast.TypeArg) Error!Unit.TypeId {
+        if (path.len == 1) if (generics.bound(p.scope, path[0])) |b| {
+            if (args.len > 0) try c.fail(p.file, at, "{s} isn't generic", .{path[0]});
+            switch (b.value) {
+                .type => |t| return t,
+                .param => |param| if (!param.number) return c.intern(.{ .param = .{ .decl = param.decl, .index = param.index } }),
+                .number => {},
+            }
+            try c.fail(p.file, at, "{s} is a number", .{path[0]});
+            return c.intern(.void);
+        };
+        if (path.len == 1) if (builtin(path[0])) |b| return c.intern(b);
+        const id = try c.lookup(p.file, p.scope, at, path) orelse return c.intern(.void);
+        const is_type = switch (c.pending.items[@backingInt(id)].item) {
+            .inline_container => true,
+            .table, .instance => false,
+            .item => |item| switch (item.kind) {
+                .constant, .function, .static, .attribute => false,
+                else => true,
+            },
+        };
+        if (!is_type) {
+            try c.fail(p.file, at, "{s} isn't a type", .{c.decls.items[@backingInt(id)].name});
+            return c.intern(.void);
+        }
+        return generics.instance(c, p, at, id, args);
+    }
+
+    pub fn builtin(name: []const u8) ?Unit.Type {
+        const E = struct { []const u8, Unit.Type };
+        const map = std.StaticStringMap(Unit.Type).initComptime([_]E{
+            .{ "void", .void },           .{ "bool", .bool },
+            .{ "u8", int(false, 8) },     .{ "u16", int(false, 16) },
+            .{ "u32", int(false, 32) },   .{ "u64", int(false, 64) },
+            .{ "i8", int(true, 8) },      .{ "i16", int(true, 16) },
+            .{ "i32", int(true, 32) },    .{ "i64", int(true, 64) },
+            .{ "f32", .{ .float = 32 } }, .{ "f64", .{ .float = 64 } },
+            .{ "usize", .usize },         .{ "isize", .isize },
+            .{ "cstring", .cstring },     .{ "osstring", .osstring },
+            .{ "utf8", .utf8 },           .{ "utf16", .utf16 },
+            .{ "string", .string },
+        });
+        return map.get(name);
+    }
+
+    fn int(signed: bool, bits: u8) Unit.Type {
+        return .{ .int = .{ .signed = signed, .bits = bits } };
+    }
+
+    /// Finds what `path` means: innermost namespace first, then each `use`.
+    pub fn lookup(c: *Checker, file: u32, scope: Scope, at: u32, path: Ast.Path) Error!?Unit.DeclId {
+        return c.lookupIn(&c.by_name, "nothing's", file, scope, at, path);
+    }
+
+    pub fn lookupAttribute(c: *Checker, file: u32, scope: Scope, at: u32, path: Ast.Path) Error!?Unit.DeclId {
+        return c.lookupIn(&c.attributes, "no attribute's", file, scope, at, path);
+    }
+
+    /// Doesn't report it if there's none.
+    pub fn lookupAttributeQuietly(c: *Checker, file: u32, scope: Scope, at: u32, path: Ast.Path) Error!?Unit.DeclId {
+        var probe: std.ArrayList(Diagnostic) = .empty;
+        const saved = c.diagnostics;
+        c.diagnostics = &probe;
+        defer c.diagnostics = saved;
+        return c.lookupAttribute(file, scope, at, path);
+    }
+
+    fn lookupIn(c: *Checker, names: *const std.hash_map.String(Unit.DeclId), none: []const u8, file: u32, scope: Scope, at: u32, path: Ast.Path) Error!?Unit.DeclId {
+        var n = scope.path.len + 1;
+        while (n > 0) {
+            n -= 1;
+            const id = try c.inFile(names, file, try dotted(c.a, scope.path[0..n], path)) orelse continue;
+            return try c.allowed(file, scope, at, id);
+        }
+        var found: ?Unit.DeclId = null;
+        for (scope.uses) |u| if (try c.inFile(names, file, try dotted(c.a, u, path))) |id| {
+            if (found != null and found.? != id) {
+                try c.fail(file, at, "{s} is in more than one namespace you use", .{try std.mem.join(c.a, ".", path)});
+                return found;
+            }
+            found = id;
+        };
+        if (found) |id| return try c.allowed(file, scope, at, id);
+        // A name private to one file
+        n = scope.path.len + 1;
+        while (n > 0) {
+            n -= 1;
+            if (try c.isOthers(file, at, try dotted(c.a, scope.path[0..n], path))) return null;
+        }
+        for (scope.uses) |u| if (try c.isOthers(file, at, try dotted(c.a, u, path))) return null;
+        try c.fail(file, at, "{s} named {s}", .{ none, try std.mem.join(c.a, ".", path) });
+        return null;
+    }
+
+    /// What `full` means in `file`. Its own private one wins.
+    fn inFile(c: *Checker, names: *const std.hash_map.String(Unit.DeclId), file: u32, full: []const u8) Error!?Unit.DeclId {
+        if (c.private_in.contains(full)) if (names.get(try c.privately(file, full))) |id| return id;
+        return names.get(full);
+    }
+
+    /// Checks that something public doesn't use something private.
+    fn allowed(c: *Checker, file: u32, scope: Scope, at: u32, id: Unit.DeclId) Error!Unit.DeclId {
+        const d = &c.decls.items[@backingInt(id)];
+        if (d.private and !scope.private) try c.fail(file, at, private_here, .{d.name});
+        return id;
+    }
+
+    const private_here = "{s} is private, but something public uses it";
+
+    fn isOthers(c: *Checker, file: u32, at: u32, full: []const u8) Error!bool {
+        const in = c.private_in.get(full) orelse return false;
+        // Nothing to check if it's left out anyway
+        if (in == file) try c.fail(file, at, private_here, .{full}) else try c.fail(file, at, "{s} is private to {s}", .{ full, c.inputs[in].path });
+        return true;
+    }
+
+    /// What `id` is under its aliases. Lowers nothing else, so traits can refer to each other.
+    fn throughAliases(c: *Checker, id: Unit.TypeId) Unit.Type {
+        var t = c.types.items[@backingInt(id)];
+        while (t == .decl) {
+            const p = c.pending.items[@backingInt(t.decl)];
+            if (!(p.item == .item and p.item.item.kind == .alias)) return t;
+            c.lower(t.decl) catch return t;
+            switch (c.decls.items[@backingInt(t.decl)].kind) {
+                .alias => |a| t = c.types.items[@backingInt(a)],
+                else => return t,
+            }
+        }
+        return t;
+    }
+
+    pub fn resolved(c: *Checker, id: Unit.TypeId) Unit.Type {
+        var t = c.types.items[@backingInt(id)];
+        while (t == .decl) {
+            const d = t.decl;
+            c.lower(d) catch return t;
+            switch (c.decls.items[@backingInt(d)].kind) {
+                .alias => |a| t = c.types.items[@backingInt(a)],
+                else => return t,
+            }
+        }
+        return t;
+    }
+
+    /// The async version of a `[Parks]` signature.
+    fn promised(c: *Checker, p: Pending, sig: Unit.Signature, ret: *Ast.Type) Error!Unit.Signature {
+        var out = sig;
+        if (sig.result != null) {
+            out.params = sig.params[0 .. sig.params.len - 1];
+            out.result = null;
+        }
+        out.ret = try c.typeOf(p, try parser.promiseOf(c.a, ret), null);
+        return out;
+    }
+
+    pub fn mentionsParam(c: *Checker, t: Unit.TypeId) bool {
+        return switch (c.types.items[@backingInt(t)]) {
+            .param, .of => true,
+            .pointer => |ptr| c.mentionsParam(ptr.child),
+            .optional => |child| c.mentionsParam(child),
+            .array => |arr| arr.len_param != null or c.mentionsParam(arr.child),
+            .slice => |sl| c.mentionsParam(sl.child),
+            .error_union => |eu| c.mentionsParam(eu.set) or c.mentionsParam(eu.payload),
+            .function => |f| for (f.params) |param| {
+                if (c.mentionsParam(param.type)) break true;
+            } else c.mentionsParam(f.ret),
+            .decl => |d| if (c.decls.items[@backingInt(d)].instance) |i| i.open else false,
+            else => false,
+        };
+    }
+
+    /// Whether `?T` is just a null `T`.
+    pub fn nullable(c: *Checker, id: Unit.TypeId) bool {
+        return switch (c.resolved(id)) {
+            // A fn value is null if its table is
+            .pointer, .cstring, .osstring, .string, .slice, .function => true,
+            .decl => |d| switch (c.decls.items[@backingInt(d)].kind) {
+                .trait => |t| t.dispatch == .object,
+                else => false,
+            },
+            .of => |x| x.is_trait,
+            else => false,
+        };
+    }
+
+    /// The one `TypeId` for `t`.
+    pub fn intern(c: *Checker, t: Unit.Type) Error!Unit.TypeId {
+        var key: std.Io.Writer.Allocating = .init(c.a);
+        keyOf(&key.writer, t) catch return error.OutOfMemory;
+        const got = try c.interned.getOrPut(c.a, key.written());
+        if (!got.found_existing) {
+            got.value_ptr.* = @fromBackingInt(@intCast(c.types.items.len));
+            try c.types.append(c.a, t);
+        }
+        return got.value_ptr.*;
+    }
+
+    fn keyOf(w: *std.Io.Writer, t: Unit.Type) std.Io.Writer.Error!void {
+        try w.writeByte(@backingInt(std.meta.activeTag(t)));
+        switch (t) {
+            .int => |i| try w.print("{}{d}", .{ i.signed, i.bits }),
+            .float => |bits| try w.print("{d}", .{bits}),
+            .pointer => |ptr| try w.print("{d},{},{},{}", .{ @backingInt(ptr.child), ptr.many, ptr.constant, ptr.@"volatile" }),
+            .optional => |child| try w.print("{d}", .{@backingInt(child)}),
+            .array => |arr| try w.print("{d},{?d},{?s},{d}", .{ arr.len, arr.len_param, arr.count, @backingInt(arr.child) }),
+            .of => |x| try w.print("{d}{}", .{ x.index, x.is_trait }),
+            .param => |param| try w.print("{d},{d}", .{ @backingInt(param.decl), param.index }),
+            .slice => |sl| try w.print("{d},{}", .{ @backingInt(sl.child), sl.constant }),
+            .error_union => |eu| try w.print("{d},{d}", .{ @backingInt(eu.set), @backingInt(eu.payload) }),
+            .function => |s| {
+                try w.print("{d},{},{t},{?t}", .{ @backingInt(s.ret), s.variadic, s.convention, s.result });
+                for (s.params) |param| try w.print(",{s}:{d}{s}", .{ param.name, @backingInt(param.type), if (param.lent) "&" else "" });
+            },
+            .decl => |d| try w.print("{d}", .{@backingInt(d)}),
+            else => {},
+        }
+    }
+};
+
+fn fits(v: i128, int: Unit.Type.Int) bool {
+    if (int.signed) {
+        const half = @as(i128, 1) << @intCast(int.bits - 1);
+        return v >= -half and v < half;
+    }
+    return v >= 0 and v < @as(i128, 1) << @intCast(int.bits);
+}
+
+fn join(a: Allocator, prefix: []const []const u8, more: []const []const u8) Allocator.Error![]const []const u8 {
+    const out = try a.alloc([]const u8, prefix.len + more.len);
+    @memcpy(out[0..prefix.len], prefix);
+    @memcpy(out[prefix.len..], more);
+    return out;
+}
+
+fn dotted(a: Allocator, prefix: []const []const u8, path: Ast.Path) Allocator.Error![]const u8 {
+    return std.mem.join(a, ".", try join(a, prefix, path));
+}
