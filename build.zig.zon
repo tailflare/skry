@@ -10,6 +10,9 @@
         "lang",
         "cli",
         "dyn",
+        "rt",
+        "rpc",
+        "README.md",
         "LICENSE",
     },
 }
