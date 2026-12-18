@@ -5,7 +5,7 @@ const skry = @import("skry_lang");
 
 fn usage() noreturn {
     std.debug.print(
-        \\usage: skry json <out.json> [options] <folder | files.skry...>
+        \\usage: skry json <out.json> [--no-libraries] [options] <folder | files.skry...>
         \\       skry hash <out.txt> [options] <folder | files.skry...>
         \\       skry c <out.h> [--prefix p] [--linked[=a.dll,...]] [options] <folder | files.skry...>
         \\       skry zig <out.zig> [--linked[=a.dll,...]] [--type Name=module.Type]... [options] <folder | files.skry...>
@@ -29,7 +29,7 @@ pub fn main(init: std.process.Init) !void {
     _ = args.skip();
     const what = args.next() orelse usage();
     const path = args.next() orelse usage();
-    var as: skry.As = if (std.mem.eql(u8, what, "c")) .{ .c = .{} } else if (std.mem.eql(u8, what, "zig")) .{ .zig = .{} } else if (std.mem.eql(u8, what, "cpp")) .{ .cpp = .{} } else if (std.mem.eql(u8, what, "rust")) .{ .rust = .{} } else if (std.mem.eql(u8, what, "cs")) .{ .cs = .{} } else if (std.mem.eql(u8, what, "slang")) .{ .slang = .{} } else if (std.mem.eql(u8, what, "json")) .json else if (std.mem.eql(u8, what, "hash")) .hashes else usage();
+    var as: skry.As = if (std.mem.eql(u8, what, "c")) .{ .c = .{} } else if (std.mem.eql(u8, what, "zig")) .{ .zig = .{} } else if (std.mem.eql(u8, what, "cpp")) .{ .cpp = .{} } else if (std.mem.eql(u8, what, "rust")) .{ .rust = .{} } else if (std.mem.eql(u8, what, "cs")) .{ .cs = .{} } else if (std.mem.eql(u8, what, "slang")) .{ .slang = .{} } else if (std.mem.eql(u8, what, "json")) .{ .json = .{} } else if (std.mem.eql(u8, what, "hash")) .hashes else usage();
 
     var inputs: std.ArrayList([]const u8) = .empty;
     var defines: std.ArrayList([]const u8) = .empty;
@@ -64,6 +64,8 @@ pub fn main(init: std.process.Init) !void {
             as.rust.skry = true;
         } else if (as == .cs and std.mem.eql(u8, arg, "--skry")) {
             as.cs.skry = true;
+        } else if (as == .json and std.mem.eql(u8, arg, "--no-libraries")) {
+            as.json.libraries = false;
         } else if (as == .slang and std.mem.eql(u8, arg, "--reflection")) {
             try reflections.append(arena, args.next() orelse usage());
         } else if (std.mem.eql(u8, arg, "-D")) {

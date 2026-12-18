@@ -5,9 +5,37 @@ const Unit = @import("Unit.zig");
 
 const Writer = std.Io.Writer;
 
-pub fn write(u: Unit, w: *Writer) Writer.Error!void {
+pub const Options = struct {
+    /// Other libraries' declarations in full. Without, each is only its name, where it is and its generic's parameters,
+    /// and their files have no source, for a reader that finds them elsewhere. That can't be read back.
+    libraries: bool = true,
+};
+
+pub fn write(u: Unit, w: *Writer, options: Options) Writer.Error!void {
     var s: std.json.Stringify = .{ .writer = w, .options = .{ .whitespace = .indent_2 } };
-    try value(&s, u.variants.len, u);
+    const n = u.variants.len;
+    if (options.libraries) return value(&s, n, u);
+    try s.beginObject();
+    inline for (@typeInfo(Unit).@"struct".field_names) |name| {
+        const field = @field(u, name);
+        if (!empty(n, field)) {
+            try s.objectField(name);
+            if (comptime std.mem.eql(u8, name, "files")) {
+                try s.beginArray();
+                for (field) |f| if (f.library) |l| try value(&s, n, .{ .path = f.path, .library = l }) else try value(&s, n, f);
+                try s.endArray();
+            } else if (comptime std.mem.eql(u8, name, "decls")) {
+                try s.beginArray();
+                // A generic's instance stays whole, as it's made where it's used
+                for (field, 0..) |d, i| if (d.instance == null and u.libraryOf(@fromBackingInt(@intCast(i))) != null)
+                    try value(&s, n, .{ .name = d.name, .source = d.source, .generics = d.generics })
+                else
+                    try value(&s, n, d);
+                try s.endArray();
+            } else try value(&s, n, field);
+        }
+    }
+    try s.endObject();
 }
 
 /// `n` is how many variants the unit has.
@@ -200,7 +228,7 @@ test "a unit as JSON" {
     var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
     const u = try check.check(arena.allocator(), &.{.{ .path = "a.skry", .source = "[Only(windows-x64)] struct Pos { x: f32, y: i64 }" }}, .{}, &diagnostics);
     var out: std.Io.Writer.Allocating = .init(arena.allocator());
-    try write(u, &out.writer);
+    try write(u, &out.writer, .{});
     const text = out.written();
     // Only spot checks, as the whole thing has the prelude in it
     try std.testing.expect(std.mem.indexOf(u8, text, "\"name\": \"Pos\"") != null);
@@ -209,4 +237,27 @@ test "a unit as JSON" {
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{});
     try std.testing.expect(parsed.object.get("decls").?.array.items.len > 0);
     try std.testing.expectEqual(8, parsed.object.get("variants").?.array.items.len);
+}
+
+test "a unit as JSON without other libraries' declarations" {
+    const check = @import("check/check.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+    const u = try check.check(a, &.{.{ .path = "a.skry", .source = "struct Pos { x: f32, next: ?*Pos }" }}, .{}, &diagnostics);
+    var out: std.Io.Writer.Allocating = .init(a);
+    try write(u, &out.writer, .{ .libraries = false });
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, out.written(), .{});
+    const files = parsed.object.get("files").?.array.items;
+    const decls = parsed.object.get("decls").?.array.items;
+    var own: usize = 0;
+    for (decls) |d| {
+        const file = files[@intCast(d.object.get("source").?.object.get("file").?.integer)].object;
+        const theirs = file.get("library") != null and d.object.get("instance") == null;
+        try std.testing.expectEqual(!theirs, d.object.get("kind") != null);
+        if (std.mem.eql(u8, d.object.get("name").?.string, "Pos")) own += @intFromBool(!theirs);
+    }
+    try std.testing.expectEqual(1, own);
+    for (files) |f| try std.testing.expectEqual(f.object.get("library") == null, f.object.get("source") != null);
 }

@@ -47,7 +47,7 @@ pub const Output = struct { path: []const u8, as: As };
 
 /// What to write.
 pub const As = union(enum) {
-    json,
+    json: json.Options,
 
     /// Every declaration's and trait function's hash and name, one per line.
     hashes,
@@ -204,8 +204,8 @@ pub fn unitOf(a: Allocator, inputs: []const check.Input, options: check.Options,
 /// Writes one output of `unit` to `w`.
 pub fn write(a: Allocator, unit: *const Unit, as: As, w: *std.Io.Writer, problems: *std.ArrayList(Problem)) Error!void {
     switch (as) {
-        .json => {
-            try json.write(unit.*, w);
+        .json => |options| {
+            try json.write(unit.*, w, options);
             try w.writeByte('\n');
         },
         .hashes => for (unit.decls, 0..) |d, i| {

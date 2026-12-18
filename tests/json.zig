@@ -34,9 +34,9 @@ test "a unit through JSON and back writes the same JSON and C" {
         var problems: std.ArrayList(skry.Problem) = .empty;
         const unit = try skry.unitOf(a, inputs.items, .{ .defines = case.defines }, &problems);
 
-        const json = try textOf(a, unit, .json);
+        const json = try textOf(a, unit, .{ .json = .{} });
         const back = try skry.json.read(a, json);
-        try std.testing.expectEqualStrings(json, try textOf(a, back, .json));
+        try std.testing.expectEqualStrings(json, try textOf(a, back, .{ .json = .{} }));
         const as: skry.As = .{ .c = case.options };
         try std.testing.expectEqualStrings(try textOf(a, unit, as), try textOf(a, back, as));
         // Only units the Zig generator can write
