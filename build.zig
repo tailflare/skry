@@ -452,6 +452,9 @@ pub const Generate = struct {
     /// Where to find the libraries it uses, by name.
     libraries: []const Library = &.{},
     defines: []const []const u8 = &.{},
+
+    /// For `json`, whether the libraries it uses are written whole, or only their names.
+    json_libraries: bool = true,
 };
 
 /// Which libraries to link. The rest load on first call.
@@ -481,6 +484,7 @@ pub fn generate(b: *std.Build, skry: *std.Build.Step.Compile, g: Generate) std.B
             .only => |names| run.addArg(b.fmt("--linked={s}", .{std.mem.join(b.allocator, ",", names) catch @panic("OOM")})),
         },
     }
+    if (g.as == .json and !g.json_libraries) run.addArg("--no-libraries");
     if (g.as == .zig) for (g.as.zig.types) |t| run.addArgs(&.{ "--type", b.fmt("{s}={s}", .{ t[0], t[1] }) });
     if (g.as == .c and g.as.c.prefix.len > 0) run.addArgs(&.{ "--prefix", g.as.c.prefix });
     for (g.defines) |d| run.addArgs(&.{ "-D", d });
