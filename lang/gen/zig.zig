@@ -2269,7 +2269,8 @@ const Gen = struct {
                 };
                 var inner: std.ArrayList(u8) = .empty;
                 for (items, 0..) |item, i| try inner.print(g.a, "{s}{s}", .{ if (i > 0) ", " else "", try g.value(child, item) });
-                if (r == .slice) return g.print("{s}.from(&[_]{s}{{ {s} }})", .{ try g.typeText(t), try g.typeText(child), inner.items });
+                // A Slice points at mutable items, though a constant's are never written
+                if (r == .slice) return g.print("{s}.from(@constCast(&[_]{s}{{ {s} }}))", .{ try g.typeText(t), try g.typeText(child), inner.items });
                 return g.print(".{{ {s} }}", .{inner.items});
             },
         };

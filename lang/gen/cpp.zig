@@ -715,11 +715,29 @@ const Gen = struct {
     }
 
     /// Writes what a value of `t` needs.
-    fn needValue(g: *Gen, t: Unit.TypeId) Error!void {
+    /// What a field's default needs: its type whole, and a slice's items.
+    fn needDefault(g: *Gen, t: Unit.TypeId) Error!void {
         try g.need(t, true);
         switch (g.resolved(t)) {
             .slice => |sl| try g.need(sl.child, true),
-            .optional => |ch| try g.needValue(ch),
+            .optional => |ch| try g.needDefault(ch),
+            else => {},
+        }
+    }
+
+    /// As `need` by value, with what slices point at whole too, and in its fields, as a constant's value makes them.
+    fn needValue(g: *Gen, t: Unit.TypeId, seen: *std.ArrayList(Unit.TypeId)) Error!void {
+        for (seen.items) |s| if (s == t) return;
+        try seen.append(g.a, t);
+        try g.need(t, true);
+        switch (g.resolved(t)) {
+            .slice => |sl| try g.needValue(sl.child, seen),
+            .optional => |ch| try g.needValue(ch, seen),
+            .array => |arr| try g.needValue(arr.child, seen),
+            .decl => |d| switch (g.decl(d).kind) {
+                .@"struct", .@"union" => |cn| for (cn.fields) |f| if (f.type) |ft| try g.needValue(ft, seen),
+                else => {},
+            },
             else => {},
         }
     }
@@ -802,13 +820,16 @@ const Gen = struct {
                 if (cn.base) |b| try g.need(b, true);
                 for (cn.fields) |f| if (f.type) |t| {
                     try g.need(t, true);
-                    if (f.default != null) try g.needValue(t);
+                    if (f.default != null) try g.needDefault(t);
                 };
             },
             .bitfield => |cn| for (cn.fields) |f| try g.need(f.type.?, true),
             .thin => |t| try g.need(t.backing, true),
             .alias => |t| try g.need(t, false),
-            .constant => |k| try g.needValue(k.type),
+            .constant => |k| {
+                var seen: std.ArrayList(Unit.TypeId) = .empty;
+                try g.needValue(k.type, &seen);
+            },
             .function => |f| switch (f.found) {
                 .table, .made => unreachable,
                 .located => |at| {

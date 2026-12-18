@@ -41,6 +41,7 @@ pub fn example_use() -> i64 {
         + got
         + Example::count as i64
         + Example::primes.len() as i64
+        + Example::shelf.books[1].pages as i64
         + sum as i64
         + own.hp.get().unwrap_or(0) as i64
         + text.s.len() as i64

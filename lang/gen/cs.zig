@@ -214,6 +214,14 @@ const skry_file =
     \\        /// A pointer to `s`, which can't move. Literals and constants are fine.
     \\        public static T* Pin<T>(ReadOnlySpan<T> s) where T : unmanaged => (T*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(s));
     \\
+    \\        /// A copy of `s` that never moves and is never freed, for a constant's items.
+    \\        public static T* Copy<T>(ReadOnlySpan<T> s) where T : unmanaged
+    \\        {
+    \\            T* p = (T*)NativeMemory.Alloc((nuint)s.Length, (nuint)sizeof(T));
+    \\            s.CopyTo(new Span<T>(p, s.Length));
+    \\            return p;
+    \\        }
+    \\
     \\        /// An inline array of `items`.
     \\        public static A Fill<A, T>(ReadOnlySpan<T> items) where A : struct where T : unmanaged
     \\        {
@@ -345,6 +353,9 @@ const Gen = struct {
 
     /// The variant being written.
     v: usize = 0,
+
+    /// Whether a constant's value is being written, which is made once.
+    in_constant: bool = false,
 
     /// The namespace being written.
     ns: []const u8 = "",
@@ -1520,6 +1531,8 @@ const Gen = struct {
     fn constant(g: *Gen, x: Unit.DeclId, k: anytype) Error![]const u8 {
         const n = try g.own(x);
         const t = try g.ty(k.type);
+        g.in_constant = true;
+        defer g.in_constant = false;
         const val = try g.expr(k.type, k.value);
         const simple = switch (g.resolved(k.type)) {
             .bool, .int, .utf8, .utf16 => true,
@@ -1530,7 +1543,8 @@ const Gen = struct {
             else => false,
         };
         if (simple and g.typeOf(k.type) != .optional) return g.print("public const {s} {s} = {s};\n", .{ t, n, val });
-        return g.print("public static {s} {s} => {s};\n", .{ t, n, val });
+        // Made once, so what it points at is too
+        return g.print("public static readonly {s} {s} = {s};\n", .{ t, n, val });
     }
 
     fn expr(g: *Gen, t: Unit.TypeId, val: Unit.Value) Error![]const u8 {
@@ -1602,7 +1616,7 @@ const Gen = struct {
                 .slice => |sl| if (items.len == 0) "default" else switch (g.resolved(sl.child)) {
                     // Constants never move
                     .int, .float, .bool, .usize, .isize, .utf8, .utf16 => g.print("global::Skry.Slice<{s}>.Of({s})", .{ try g.ty(sl.child), try g.list(sl.child, items) }),
-                    else => g.unsupported("C# writes a constant slice only of numbers"),
+                    else => if (!g.in_constant) g.unsupported("C# writes a slice of other than numbers only as a constant's") else g.print("global::Skry.Slice<{s}>.Of(global::Skry.Native.Copy<{s}>({s}), {d})", .{ try g.ty(sl.child), try g.ty(sl.child), try g.list(sl.child, items), items.len }),
                 },
                 else => g.unsupported("C# writes items only as an array or slice"),
             },

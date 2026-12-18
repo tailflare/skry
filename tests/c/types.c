@@ -17,5 +17,5 @@ int example_use(void) {
     own.items = (Skry_Slice_cu32)SKRY_ITEMS(three);
     Example_Text text = { .s = SKRY_TEXT("hi") };
     text.s = Skry_String_from(text.s.len == 2 ? "abc" : NULL);
-    return Example_Flags_level(flags) + (int)*Example_Tagged_as_float(&tagged) + (Example_Tagged_as_int(&tagged) != NULL) + (int)own.got.error + (int)Example_count + (int)Example_primes.len + (int)own.items.len + (int)own.hp.value + (int)text.s.len;
+    return Example_Flags_level(flags) + (int)*Example_Tagged_as_float(&tagged) + (Example_Tagged_as_int(&tagged) != NULL) + (int)own.got.error + (int)Example_count + (int)Example_primes.len + (int)Example_shelf.books.ptr[1].pages + (int)own.items.len + (int)own.hp.value + (int)text.s.len;
 }

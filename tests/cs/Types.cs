@@ -24,6 +24,7 @@ static unsafe class Test
         if (count != 9 || mode != Kind.@float || huge != ulong.MaxValue) return 3;
         if (Example.Globals.origin.y != -2.5f || Example.Globals.corner.Value.x != 1) return 4;
         if (Example.Globals.primes.AsSpan()[2] != 5 || Example.Globals.greeting.ToString() != "hi") return 5;
+        if (Example.Globals.shelf.books.AsSpan()[1].pages != 20) return 12;
         if (new ReadOnlySpan<byte>(Example.Globals.name, 3)[1] != (byte)'\t') return 6;
         if (Example.Globals.IID_Example.data4[7] != 0x46) return 7;
         if (Example.Globals.Flags_busy.Value != 0x101B || !Example.Globals.Flags_enabled.on || Example.Globals.Flags_top.Value != 0xF000) return 8;

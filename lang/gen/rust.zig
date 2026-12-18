@@ -1392,7 +1392,8 @@ const Gen = struct {
                 else if (sl.constant)
                     g.print("{s}::Slice::new(&{s})", .{ g.skryCrate(), try g.list(sl.child, items) })
                 else
-                    g.unsupported("Rust writes a constant slice only read only"),
+                    // A constant's items are never written
+                    g.print("{s}::SliceMut {{ ptr: (&{s}).as_ptr() as *mut {s}, len: {d} }}", .{ g.skryCrate(), try g.list(sl.child, items), try g.ty(sl.child), items.len }),
                 else => g.unsupported("Rust writes items only as an array or slice"),
             },
         };

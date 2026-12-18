@@ -27,6 +27,7 @@ export fn example_use() i32 {
     own.got.@"error" = .busy;
     _ = own.got.get() catch |err| if (err != error.busy) return -2;
     const items = Example.primes.slice();
+    if (Example.shelf.books.slice()[1].pages != 20) return -7;
     // Text as a Zig slice
     var text = std.mem.zeroes(Example.Text);
     text.s = .from("hi");

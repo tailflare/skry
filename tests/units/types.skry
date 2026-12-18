@@ -84,3 +84,15 @@ const primes: []const u32 = { 2, 3, 5 };
 const greeting: string = "hi";
 const huge: u64 = 0xFFFFFFFFFFFFFFFF;
 const IID_Example: Guid = "00021401-0000-0000-C000-000000000046";
+
+// Its types come after it, and its items are made where it is
+const shelf: Shelf = { name: "top", books: { { pages: 10 }, { pages: 20 } } };
+
+struct Shelf {
+    name: string,
+    books: []Book,
+}
+
+struct Book {
+    pages: u32,
+}

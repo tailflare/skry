@@ -703,6 +703,25 @@ const Gen = struct {
         }
     }
 
+    /// As `need` by value, with what slices and pointers point at whole too, as a constant's initializer makes them.
+    fn needWhole(g: *Gen, t: Unit.TypeId, seen: *std.ArrayList(Unit.TypeId)) Error!void {
+        for (seen.items) |s| if (s == t) return;
+        try seen.append(g.a, t);
+        try g.need(t, true);
+        switch (g.typeOf(t)) {
+            .pointer => |p| try g.needWhole(p.child, seen),
+            .optional => |c| try g.needWhole(c, seen),
+            .array => |arr| try g.needWhole(arr.child, seen),
+            .slice => |sl| try g.needWhole(sl.child, seen),
+            .decl => |d| switch (g.decl(d).kind) {
+                .@"struct", .@"union" => |c| for (c.fields) |f| if (f.type) |ft| try g.needWhole(ft, seen),
+                .alias => |a| try g.needWhole(a, seen),
+                else => {},
+            },
+            else => {},
+        }
+    }
+
     // Declarations
 
     fn emit(g: *Gen, d: Unit.DeclId) Error!void {
@@ -733,7 +752,10 @@ const Gen = struct {
             .bitfield => |c| for (c.fields) |f| try g.need(f.type.?, true),
             .thin => |t| try g.need(t.backing, true),
             .alias => |t| try g.need(t, false),
-            .constant => |k| try g.need(k.type, true),
+            .constant => |k| {
+                var seen: std.ArrayList(Unit.TypeId) = .empty;
+                try g.needWhole(k.type, &seen);
+            },
             .function => |f| switch (f.found) {
                 .table, .made => unreachable,
                 .located => |at| {
@@ -1599,7 +1621,9 @@ const Gen = struct {
                         if (i > 0) try inner.appendSlice(g.a, ", ");
                         try inner.appendSlice(g.a, try g.initializer(child, item));
                     }
-                    try out.print(g.a, "{{ ({s}[]){{ {s} }}, {d} }}", .{ try g.declare(child, "", "const "), inner.items, items.len });
+                    // A slice of mutable items still points at a constant's, which are never written
+                    const cast = if (g.resolved(t).slice.constant) "" else try std.fmt.allocPrint(g.a, "({s})", .{try g.declare(child, "*", "")});
+                    try out.print(g.a, "{{ {s}({s}[]){{ {s} }}, {d} }}", .{ cast, try g.declare(child, "", "const "), inner.items, items.len });
                 } else {
                     try out.appendSlice(g.a, "{ ");
                     for (items, 0..) |item, i| {
