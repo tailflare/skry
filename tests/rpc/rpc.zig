@@ -136,7 +136,7 @@ const Store = struct {
     pub fn take(s: *Store, name: skry.String) Skry.Promise(skry.Result(Rpc.Lost, u32)) {
         s.taken.value = if (std.mem.eql(u8, name.slice(), "apple")) .{ .value = 7, .@"error" = @fromBackingInt(@intCast(0)) } else .{ .value = 0, .@"error" = .missing };
         // Its peer replies from this task, so it can read it
-        if (s.taken.value.@"error" == .missing) skry_rt.explain.explain(testing.allocator, "missing", "no such fruit");
+        if (s.taken.value.@"error" == .missing) skry_rt.explain.explain("missing", "no such fruit");
         return .from(&s.taken);
     }
 

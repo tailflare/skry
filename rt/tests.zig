@@ -681,6 +681,16 @@ test "an explanation goes with what settles next, to whoever takes it" {
     rt.letGo();
 }
 
+test "an explanation is the task's, so dropping the runtime that said it frees nothing of it" {
+    const runtime = rt.skry_rt();
+    try testing.expectEqual(error.NotFound, rtz.explain(runtime, error.NotFound, "no {s} here", .{"apple"}));
+    runtime.drop();
+    try testing.expect(rt.explain.holding());
+    try testing.expectEqualStrings("no apple here", rt.explain.explanation("NotFound"));
+    rt.letGo();
+    try testing.expect(!rt.explain.holding());
+}
+
 test "lent values are copied and kept till their handle ends or their lender closes" {
     const l = try loaded();
     defer l.deinit();

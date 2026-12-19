@@ -168,8 +168,8 @@ pub const Runtime = struct {
         return handles.end(handle);
     }
 
-    pub fn explain(rt: *Runtime, name: skry.String, message: skry.String) void {
-        root.explain.explain(rt.pool.allocator(), name.slice(), message.slice());
+    pub fn explain(_: *Runtime, name: skry.String, message: skry.String) void {
+        root.explain.explain(name.slice(), message.slice());
     }
 
     pub fn explanation(_: *Runtime, name: skry.String) skry.String {

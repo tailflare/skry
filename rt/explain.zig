@@ -3,7 +3,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-const TaskLocal = @import("task_local.zig").TaskLocal;
+const task_local = @import("task_local.zig");
+const TaskLocal = task_local.TaskLocal;
 
 /// An error's name and why, in one allocation.
 pub const Told = struct {
@@ -53,11 +54,11 @@ const Slot = struct {
 
 var slots: TaskLocal(Slot) = .{};
 
-/// Says this task's call fails with `name`, and why.
-pub fn explain(gpa: Allocator, name: []const u8, message: []const u8) void {
+/// Says this task's call fails with `name`, and why. It's the task's, not the plugin's.
+pub fn explain(name: []const u8, message: []const u8) void {
     const s = slots.get() orelse return;
     Told.free(s.pending);
-    s.pending = Told.make(gpa, name, message);
+    s.pending = Told.make(task_local.gpa, name, message);
 }
 
 /// Why this task's call failed with `name`, or empty. Lasts until the next call.
