@@ -3,6 +3,7 @@ namespace Located;
 
 [Locates, On(fn, static, struct)] attribute Sig { pattern: string, offset: ?i32 }
 [Locates, On(fn, static)] attribute Rva { at: u64 }
+[Locates, On(fn)] attribute Named { names: []string }
 
 [Sig("twice")] fn twice(n: i32) i32;
 [Sig("counter", 4)] static counter: u32;
@@ -11,3 +12,4 @@ namespace Located;
 [Sig("manager")] struct Manager { id: u32 }
 [Sig("no manager")] struct Missing { id: u32 }
 [Rva(x86: 0x10, 0x20)] fn sum(count: u32, ...) i32;
+[Named("first", "second")] fn named() i32;

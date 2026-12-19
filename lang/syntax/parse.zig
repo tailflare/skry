@@ -278,8 +278,9 @@ const Parser = struct {
         }
         if (is(word, "opaque")) {
             const n = try p.path();
-            _ = try p.expect(.semicolon, "';'");
-            return .{ .opaque_ = n };
+            const base = if (p.eat(.colon)) try p.typeExpr() else null;
+            if (base == null and p.eat(.semicolon)) return .{ .opaque_ = .{ .name = n } };
+            return .{ .opaque_ = .{ .name = n, .base = base, .members = try p.members() } };
         }
         if (is(word, "attribute")) {
             const n = try p.name();
@@ -844,6 +845,6 @@ test "a thin type over a number or a struct, an alias, and an opaque with a size
     try testing.expectEqualStrings("isize", ast.items[0].kind.thin.backing.kind.name.path[0]);
     try testing.expectEqualStrings("Vec2", ast.items[1].kind.thin.backing.kind.name.path[0]);
     try testing.expectEqualStrings("cstring", ast.items[2].kind.alias.type.kind.name.path[0]);
-    try testing.expectEqualStrings("Lock", ast.items[3].kind.opaque_[0]);
+    try testing.expectEqualStrings("Lock", ast.items[3].kind.opaque_.name[0]);
     try testing.expectEqual(2, ast.items[3].attributes.len);
 }

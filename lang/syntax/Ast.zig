@@ -35,8 +35,8 @@ pub const Kind = union(enum) {
     constant: Constant,
     field: Field,
 
-    /// `opaque X;`. A size would be in its attributes.
-    opaque_: Path,
+    /// `opaque X;`, or with a base and functions, `opaque X: Base { ... }`. A size would be in its attributes.
+    opaque_: Opaque,
     function: Function,
     static: Static,
     interface: Interface,
@@ -200,6 +200,12 @@ pub const Static = struct {
     /// Null for `static x;`, which is only a place.
     type: ?*Type,
     default: ?*Expr = null,
+};
+
+pub const Opaque = struct {
+    name: Path,
+    base: ?*Type = null,
+    members: []Item = &.{},
 };
 
 /// A trait.

@@ -237,7 +237,7 @@ pub const Decl = struct {
         error_set: Enum,
         thin: Thin,
         alias: TypeId,
-        @"opaque",
+        @"opaque": Opaque,
         constant: Constant,
         function: Function,
         static: Static,
@@ -245,6 +245,12 @@ pub const Decl = struct {
         attribute: AttributeDecl,
         table: Table,
     };
+};
+
+/// A type known only behind a pointer.
+pub const Opaque = struct {
+    /// What it comes from, like `Component` for Unity's `Transform`. It has its base's functions too.
+    base: ?TypeId = null,
 };
 
 pub const Generic = struct {

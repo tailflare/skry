@@ -103,7 +103,10 @@ const Compare = struct {
             .error_set => |e| try c.members(n, e, y.kind.error_set),
             .thin => |t| if (!c.sameType(t.backing, y.kind.thin.backing)) try c.broke("`{s}` is another type", .{n}),
             .alias => |t| if (!c.sameType(t, y.kind.alias)) try c.broke("`{s}` is another type", .{n}),
-            .@"opaque" => {},
+            .@"opaque" => |o| {
+                const theirs = y.kind.@"opaque".base;
+                if ((o.base == null) != (theirs == null) or (o.base != null and !c.sameType(o.base.?, theirs.?))) try c.broke("`{s}` has another base", .{n});
+            },
             .constant => |k| {
                 if (!c.sameType(k.type, y.kind.constant.type)) return c.broke("`{s}` is another type", .{n});
                 if (!sameValue(k.value, y.kind.constant.value)) try c.broke("`{s}` has another value", .{n});

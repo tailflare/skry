@@ -101,6 +101,7 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
     // Inline types get added while this runs
     var i: usize = 0;
     while (i < c.pending.items.len) : (i += 1) try c.lower(@fromBackingInt(@intCast(i)));
+    try c.inherit();
     const namespaces = try c.lowerNamespaces();
     try c.lowerTags();
     try values.checkNames(&c);
@@ -225,6 +226,12 @@ pub const Checker = struct {
     /// Every variant.
     everywhere: Unit.Variants = undefined,
 
+    /// Each function in a struct or opaque that takes it as `this`, by the type it's in.
+    this_of: std.AutoHashMapUnmanaged(Unit.DeclId, Unit.DeclId) = .empty,
+
+    /// Each struct's or opaque's functions that take `this`, its base's included once `inherit` runs.
+    members: std.AutoHashMapUnmanaged(Unit.DeclId, std.ArrayList(Unit.DeclId)) = .empty,
+
     /// Names in attributes with a field to check later.
     names: std.ArrayList(struct { file: u32, at: u32, name: Unit.Named }) = .empty,
 
@@ -290,16 +297,119 @@ pub const Checker = struct {
                     try c.private_in.put(c.a, try dotted(c.a, scope.path, name), file);
                     continue;
                 }
-                try c.namespaces.items[at].decls.append(c.a, try c.add(.{ .item = item }, file, its, name, item.at));
-                // A struct's constants are declarations too
-                if (item.kind == .container) {
-                    const own = try join(c.a, scope.path, name);
-                    for (item.kind.container.members) |*m| if (m.kind == .constant) {
-                        _ = try c.add(.{ .item = m }, file, .{ .path = own, .uses = scope.uses, .only = scope.only, .private = its.private, .table = scope.table }, &.{m.kind.constant.name}, m.at);
-                    } else if (m.kind != .field) try c.fail(file, m.at, "only fields and constants can go in a struct, union or bitfield", .{});
+                const id = try c.add(.{ .item = item }, file, its, name, item.at);
+                try c.namespaces.items[at].decls.append(c.a, id);
+                switch (item.kind) {
+                    .container => |x| try c.collectMembers(file, its, item, name, id, x.members),
+                    .opaque_ => |x| try c.collectMembers(file, its, item, name, id, x.members),
+                    else => {},
                 }
             },
         };
+    }
+
+    /// A struct's or opaque's constants, statics and functions, as declarations in it. Its functions take it as `this`, unless they're static.
+    fn collectMembers(c: *Checker, file: u32, scope: Scope, item: *const Ast.Item, name: Ast.Path, of: Unit.DeclId, members: []const Ast.Item) Error!void {
+        const inside: Scope = .{ .path = try join(c.a, scope.path, name), .uses = scope.uses, .only = scope.only, .private = scope.private, .table = scope.table };
+        const is_opaque = item.kind == .opaque_;
+        const has_functions = is_opaque or item.kind.container.keyword == .struct_;
+        const generic = !is_opaque and item.kind.container.generics.len > 0;
+        for (members) |*m| switch (m.kind) {
+            .field => if (is_opaque) try c.fail(file, m.at, "an opaque has no fields, only constants, statics and functions", .{}),
+            .constant => _ = try c.add(.{ .item = m }, file, inside, &.{m.kind.constant.name}, m.at),
+            .function, .static => {
+                if (!has_functions) {
+                    try c.fail(file, m.at, "only a struct or opaque can have functions and statics", .{});
+                    continue;
+                }
+                if (generic) {
+                    try c.fail(file, m.at, "a generic struct can't have functions or statics", .{});
+                    continue;
+                }
+                const id = try c.add(.{ .item = m }, file, inside, itemName(m).?, m.at);
+                if (m.kind == .static or m.kind.function.is_static) continue;
+                try c.this_of.put(c.a, id, of);
+                const got = try c.members.getOrPut(c.a, of);
+                if (!got.found_existing) got.value_ptr.* = .empty;
+                try got.value_ptr.append(c.a, id);
+            },
+            else => try c.fail(file, m.at, "only fields, constants, statics and functions can go in a struct", .{}),
+        };
+    }
+
+    /// Gives each struct and opaque its base's functions that take `this`, taking it instead, unless it has one of that name.
+    fn inherit(c: *Checker) Error!void {
+        var done: std.AutoHashMapUnmanaged(Unit.DeclId, void) = .empty;
+        const count = c.decls.items.len;
+        for (0..count) |i| try c.inheritInto(@fromBackingInt(@intCast(i)), &done);
+    }
+
+    fn inheritInto(c: *Checker, id: Unit.DeclId, done: *std.AutoHashMapUnmanaged(Unit.DeclId, void)) Error!void {
+        if ((try done.getOrPut(c.a, id)).found_existing) return;
+        const d = c.decls.items[@backingInt(id)];
+        if (d.generics.len > 0 or d.instance != null) return;
+        const base_type = switch (d.kind) {
+            .@"struct" => |s| s.base,
+            .@"opaque" => |o| o.base,
+            else => null,
+        } orelse return;
+        const base = switch (c.types.items[@backingInt(base_type)]) {
+            .decl => |b| b,
+            else => return,
+        };
+        try c.inheritInto(base, done);
+        const from = c.members.get(base) orelse return;
+        const prefix = c.decls.items[@backingInt(base)].name.len + 1;
+        for (from.items) |m| {
+            const md = c.decls.items[@backingInt(m)];
+            const full = try std.fmt.allocPrint(c.a, "{s}.{s}", .{ d.name, md.name[prefix..] });
+            const p = c.pending.items[@backingInt(id)];
+            const key = if (d.private) try c.privately(p.file, full) else full;
+            if (c.by_name.contains(key)) continue;
+            var f = md.kind.function;
+            const params = try c.a.dupe(Unit.Param, f.signature.params);
+            params[0].type = try c.pointerTo(try c.intern(.{ .decl = id }), false);
+            f.signature.params = params;
+            const copy: Unit.DeclId = @fromBackingInt(@intCast(c.decls.items.len));
+            var made = md;
+            made.name = full;
+            made.private = d.private;
+            made.only = try targets.both(c, md.only, d.only);
+            made.kind = .{ .function = f };
+            try c.by_name.put(c.a, key, copy);
+            if (d.private) try c.private_in.put(c.a, full, p.file);
+            try c.pending.append(c.a, c.pending.items[@backingInt(m)]);
+            try c.decls.append(c.a, made);
+            try c.this_of.put(c.a, copy, id);
+            const got = try c.members.getOrPut(c.a, id);
+            if (!got.found_existing) got.value_ptr.* = .empty;
+            try got.value_ptr.append(c.a, copy);
+        }
+    }
+
+    /// `sig` taking a pointer to `of` first, as `this`.
+    fn withThis(c: *Checker, p: Pending, sig: Unit.Signature, of: Unit.DeclId) Error!Unit.Signature {
+        for (sig.params) |x| if (std.mem.eql(u8, x.name, "this")) try c.fail(p.file, c.decls.items[@backingInt(c.current)].source.at, "a function in a type takes it as `this`, so a parameter can't have that name", .{});
+        const params = try c.a.alloc(Unit.Param, sig.params.len + 1);
+        params[0] = .{ .name = "this", .type = try c.pointerTo(try c.intern(.{ .decl = of }), false) };
+        @memcpy(params[1..], sig.params);
+        var out = sig;
+        out.params = params;
+        return out;
+    }
+
+    /// An opaque's base, which has to be an opaque too.
+    fn opaqueBase(c: *Checker, p: Pending, written: *const Ast.Type) Error!Unit.TypeId {
+        const t = try c.typeOf(p, written, null);
+        const is_opaque = switch (c.types.items[@backingInt(t)]) {
+            .decl => |d| blk: {
+                try c.lower(d);
+                break :blk c.decls.items[@backingInt(d)].kind == .@"opaque";
+            },
+            else => false,
+        };
+        if (!is_opaque) try c.fail(p.file, written.at, "an opaque's base has to be an opaque", .{});
+        return t;
     }
 
     fn add(c: *Checker, item: Pending.Item, file: u32, scope: Scope, name: Ast.Path, at: u32) Error!Unit.DeclId {
@@ -329,7 +439,7 @@ pub const Checker = struct {
         var inner = scope;
         inner.path = try join(c.a, scope.path, name);
         try c.pending.append(c.a, .{ .item = item, .file = file, .scope = inner });
-        try c.decls.append(c.a, .{ .name = full, .source = .{ .file = file, .at = at }, .only = scope.only, .private = scope.private, .kind = .@"opaque" });
+        try c.decls.append(c.a, .{ .name = full, .source = .{ .file = file, .at = at }, .only = scope.only, .private = scope.private, .kind = .{ .@"opaque" = .{} } });
         return id;
     }
 
@@ -344,7 +454,7 @@ pub const Checker = struct {
             .enumeration => |x| x.name,
             .thin => |x| x.name,
             .alias => |x| x.name,
-            .opaque_ => |x| x,
+            .opaque_ => |x| x.name,
             .function => |x| x.name,
             .interface => |x| x.name,
             .constant => |*x| (&x.name)[0..1],
@@ -529,7 +639,7 @@ pub const Checker = struct {
             .enumeration => |x| c.enumeration(p, x),
             .thin => |x| .{ .thin = .{ .backing = try c.thinBacking(p, x.backing) } },
             .alias => |x| .{ .alias = try c.aliased(p, x.type) },
-            .opaque_ => .@"opaque",
+            .opaque_ => |x| .{ .@"opaque" = .{ .base = if (x.base) |b| try c.opaqueBase(p, b) else null } },
             .constant => |x| blk: {
                 const t = try c.typeOf(p, x.type, null);
                 break :blk .{ .constant = .{ .type = t, .value = try values.of(c, p.file, p.scope, x.value, t) } };
@@ -538,7 +648,10 @@ pub const Checker = struct {
                 try c.fail(p.file, x.generics[0].at, "only a trait's functions can be generic", .{});
                 return error.CheckFailed;
             } else .{ .function = .{
-                .signature = try c.signature(p, x.params, x.variadic, x.ret, try calls.convention(c, c.ownAttributes()) orelse .c),
+                .signature = sig: {
+                    const sig = try c.signature(p, x.params, x.variadic, x.ret, try calls.convention(c, c.ownAttributes()) orelse .c);
+                    break :sig if (c.this_of.get(c.current)) |of| try c.withThis(p, sig, of) else sig;
+                },
                 .found = try calls.found(c, c.decls.items[@backingInt(c.current)], p.scope.table, x.code != null) orelse undefined,
                 .code = if (c.inputs[p.file].outside) null else if (x.code) |code| codeOf(code, p.file, c.here()) else null,
             } },

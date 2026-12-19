@@ -54,11 +54,20 @@ static unsafe class Test
         return *slot = (nint)(delegate* unmanaged[Cdecl]<void>)&SumStandIn;
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static nint ByNamed(void* context, byte* name, NamedLocator* where, nint* slot)
+    {
+        var names = where->names.AsSpan();
+        Check(Marshal.PtrToStringUTF8((nint)name) == "Located.named" && names.Length == 2 && names[0].ToString() == "first" && names[1].ToString() == "second", "named's names");
+        return *slot = (nint)(delegate* unmanaged[Cdecl]<int, int>)&Twice;
+    }
+
     static int Main()
     {
         data[1] = 7;
         SigLocator.SetLocator(looked, &BySig);
         RvaLocator.SetLocator(null, &ByRva);
+        NamedLocator.SetLocator(null, &ByNamed);
 
         Check(Located.Globals.twice(21) == 42 && Located.Globals.twice(5) == 10, "twice");
         Check(*looked == 1, "looked once");
@@ -73,6 +82,7 @@ static unsafe class Test
         Check(Located.Globals.Manager_instance()->id == 7 && Located.Globals.Manager_instance_find() == Located.Globals.Manager_instance() && *looked == 7, "the manager");
         Check(Located.Globals.Missing_instance_find() == null, "no manager");
         Check(Located.Globals.sum_find() == (nint)(delegate* unmanaged[Cdecl]<void>)&SumStandIn, "sum");
+        Check((nint)Located.Globals.named_find() == (nint)(delegate* unmanaged[Cdecl]<int, int>)&Twice, "named");
         return 0;
     }
 }

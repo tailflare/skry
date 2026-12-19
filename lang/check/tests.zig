@@ -157,6 +157,38 @@ test "a thin type is over a number or a struct" {
     try fails("type Bad: *u8;", "a thin type has to be a number or a struct");
 }
 
+test "a struct's or opaque's functions take it as this, unless static, and its base's are its own too" {
+    var c = try ok(
+        \\opaque Object { [Export("e.dll")] fn name() u32; [Export("e.dll")] static fn count() u32; }
+        \\opaque Component: Object { [Export("e.dll")] fn owner() *Object; }
+        \\opaque Transform: Component { [Export("e.dll")] fn name() u32; [Export("e.dll")] static instance: u32; }
+        \\struct Box { x: u32, [Export("e.dll")] fn grow(by: u32) void; }
+        \\struct Big: Box { y: u32 }
+    );
+    defer c.deinit();
+    const grow = c.decl("Box.grow").kind.function.signature;
+    try testing.expectEqual(2, grow.params.len);
+    try testing.expectEqualStrings("this", grow.params[0].name);
+    try testing.expectEqual(0, c.decl("Object.count").kind.function.signature.params.len);
+    try testing.expect(c.decl("Transform.instance").kind == .static);
+    // Copied, taking the one it's on
+    const owner = c.decl("Transform.owner").kind.function.signature.params[0].type;
+    const of = c.typeOf(owner).pointer.child;
+    try testing.expectEqual(c.unit.find("Transform").?, c.typeOf(of).decl);
+    try testing.expect(c.unit.find("Component.name") != null);
+    try testing.expect(c.unit.find("Big.grow") != null);
+    try testing.expect(c.unit.find("Component.count") == null);
+    // Its own comes first
+    try testing.expect(c.decl("Transform.name").source.at != c.decl("Component.name").source.at);
+    try testing.expect(c.decl("Transform").kind.@"opaque".base != null);
+
+    try fails("opaque A { x: u32 }", "an opaque has no fields");
+    try fails("struct S { x: u32 }\nopaque A: S {}", "an opaque's base has to be an opaque");
+    try fails("union U { a: u32, [Export(\"e.dll\")] fn f() void; }", "only a struct or opaque can have functions");
+    try fails("struct W<T> { x: T, [Export(\"e.dll\")] fn f() void; }", "a generic struct can't have functions");
+    try fails("opaque A { [Export(\"e.dll\")] fn f(this: u32) void; }", "can't have that name");
+}
+
 test "a field's default, of its type" {
     var c = try ok("enum Kind: u32 { a = 1, b = 2 }\nstruct S { kind: Kind = b, n: u32 = 7, x: u32 }");
     defer c.deinit();

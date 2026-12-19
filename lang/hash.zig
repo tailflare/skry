@@ -147,8 +147,12 @@ const Spelling = struct {
                 try s.spell(t);
                 try s.w.writeAll(";\n");
             },
-            .@"opaque" => {
+            .@"opaque" => |o| {
                 try s.w.print("opaque {s}", .{x.name});
+                if (o.base) |b| {
+                    try s.w.writeAll(": ");
+                    try s.spell(b);
+                }
                 try s.placing(x.attributes);
                 try s.w.writeAll(";\n");
             },

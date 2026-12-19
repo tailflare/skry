@@ -226,7 +226,7 @@ pub fn instance(c: *Checker, p: Pending, at: u32, id: Unit.DeclId, args: []const
         .only = scope.only,
         .private = scope.private,
         .instance = .{ .of = id, .args = lowered, .open = open },
-        .kind = .@"opaque",
+        .kind = .{ .@"opaque" = .{} },
     });
     return c.intern(.{ .decl = made });
 }

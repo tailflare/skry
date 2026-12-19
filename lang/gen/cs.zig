@@ -354,8 +354,8 @@ const Gen = struct {
     /// The variant being written.
     v: usize = 0,
 
-    /// Whether a constant's value is being written, which is made once.
-    in_constant: bool = false,
+    /// Whether the value being written is made once and kept for good, like a constant's or a location's.
+    lasts: bool = false,
 
     /// The namespace being written.
     ns: []const u8 = "",
@@ -1531,8 +1531,8 @@ const Gen = struct {
     fn constant(g: *Gen, x: Unit.DeclId, k: anytype) Error![]const u8 {
         const n = try g.own(x);
         const t = try g.ty(k.type);
-        g.in_constant = true;
-        defer g.in_constant = false;
+        g.lasts = true;
+        defer g.lasts = false;
         const val = try g.expr(k.type, k.value);
         const simple = switch (g.resolved(k.type)) {
             .bool, .int, .utf8, .utf16 => true,
@@ -1616,7 +1616,7 @@ const Gen = struct {
                 .slice => |sl| if (items.len == 0) "default" else switch (g.resolved(sl.child)) {
                     // Constants never move
                     .int, .float, .bool, .usize, .isize, .utf8, .utf16 => g.print("global::Skry.Slice<{s}>.Of({s})", .{ try g.ty(sl.child), try g.list(sl.child, items) }),
-                    else => if (!g.in_constant) g.unsupported("C# writes a slice of other than numbers only as a constant's") else g.print("global::Skry.Slice<{s}>.Of(global::Skry.Native.Copy<{s}>({s}), {d})", .{ try g.ty(sl.child), try g.ty(sl.child), try g.list(sl.child, items), items.len }),
+                    else => if (!g.lasts) g.unsupported("C# writes a slice of other than numbers only as a constant's or a location's") else g.print("global::Skry.Slice<{s}>.Of(global::Skry.Native.Copy<{s}>({s}), {d})", .{ try g.ty(sl.child), try g.ty(sl.child), try g.list(sl.child, items), items.len }),
                 },
                 else => g.unsupported("C# writes items only as an array or slice"),
             },
@@ -1863,6 +1863,10 @@ const Gen = struct {
         const fields = g.d(at.decl).kind.attribute.fields;
         const values = try shared.attributeArgs(g.a, g.u, at, v) orelse return null;
         const owner = try g.own(at.decl);
+        // Kept in a static
+        const was = g.lasts;
+        g.lasts = true;
+        defer g.lasts = was;
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "new {s} {{ ", .{try g.path(at.decl)});
         var first = true;
