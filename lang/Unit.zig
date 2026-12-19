@@ -200,14 +200,15 @@ pub const Code = struct {
     only: Variants,
 };
 
+/// Who can use a declaration: everyone, its own library's files, or only its own file.
+pub const Visibility = enum { public, internal, private };
+
 pub const Decl = struct {
-    /// The full name. Two files can each have a private one with the same name.
+    /// The full name. Two files can each have a private one with the same name, and two libraries an internal one.
     name: []const u8,
     doc: ?[]const u8 = null,
     source: Source,
-
-    /// Only its own file can use it.
-    private: bool = false,
+    visibility: Visibility = .public,
 
     /// Which variants it's on.
     only: Variants,

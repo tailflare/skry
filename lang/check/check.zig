@@ -30,7 +30,8 @@ pub const Input = struct {
     /// Everything's private unless marked `public`, instead of the other way round.
     private: bool = false,
 
-    /// Only its public declarations count, without code or starting values.
+    /// Only what it gives other files counts, without code or starting values: its public declarations, and its
+    /// internal ones if it's the unit's own.
     outside: bool = false,
 };
 
@@ -54,23 +55,23 @@ pub const Options = struct {
     prelude: Input = prelude,
 };
 
-/// Whether `in` parses and has anything public.
-pub fn hasPublic(a: Allocator, in: Input) error{OutOfMemory}!bool {
+/// Whether `in` parses and has anything other files can use.
+pub fn hasShared(a: Allocator, in: Input) error{OutOfMemory}!bool {
     const ast = parser.parse(a, in.source, null) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
-    return anyPublic(ast.items, in.private);
+    return anyShared(ast.items, if (in.private) .private else .public);
 }
 
-fn anyPublic(items: []const Ast.Item, around: bool) bool {
-    var private = around;
+fn anyShared(items: []const Ast.Item, around: Unit.Visibility) bool {
+    var visibility = around;
     for (items) |item| switch (item.kind) {
         .namespace => |ns| {
-            const its = item.private orelse private;
+            const its = item.visibility orelse visibility;
             if (ns.items) |inside| {
-                if (anyPublic(inside, its)) return true;
-            } else private = its;
+                if (anyShared(inside, its)) return true;
+            } else visibility = its;
         },
         .use, .define, .targets, .code, .field => {},
-        else => if (!(item.private orelse private)) return true,
+        else => if ((item.visibility orelse visibility) != .private) return true,
     };
     return false;
 }
@@ -78,7 +79,7 @@ fn anyPublic(items: []const Ast.Item, around: bool) bool {
 /// The result is in `arena`, or points into the inputs.
 pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnostics: *std.ArrayList(Diagnostic)) Error!Unit {
     const all = try std.mem.concat(arena, Input, &.{ inputs, &.{options.prelude} });
-    var c: Checker = .{ .a = arena, .inputs = all, .diagnostics = diagnostics };
+    var c: Checker = .{ .a = arena, .inputs = all, .libraries = options.libraries, .diagnostics = diagnostics };
     const files = try arena.alloc(Unit.File, all.len);
     const asts = try arena.alloc(?Ast, all.len);
     for (all, files, asts, 0..) |in, *f, *ast, i| {
@@ -168,8 +169,7 @@ pub const Scope = struct {
     /// From the `Only` of the namespaces around.
     only: Unit.Variants,
 
-    /// Only this file can see it.
-    private: bool = false,
+    visibility: Unit.Visibility = .public,
 
     /// The table it's in, from `Loads`.
     table: ?Unit.DeclId = null,
@@ -198,12 +198,15 @@ const Namespace = struct {
 pub const Checker = struct {
     a: Allocator,
     inputs: []const Input,
+
+    /// Library names, for errors.
+    libraries: []const []const u8 = &.{},
     diagnostics: *std.ArrayList(Diagnostic),
     pending: std.ArrayList(Pending) = .empty,
     decls: std.ArrayList(Unit.Decl) = .empty,
     namespaces: std.ArrayList(Namespace) = .empty,
 
-    /// By full name. Private ones have their file first, see `privately`.
+    /// By full name. Private and internal ones have their file or library first, see `nameKey`.
     by_name: std.hash_map.String(Unit.DeclId) = .empty,
 
     /// Attributes, which can share a name with a type.
@@ -211,6 +214,9 @@ pub const Checker = struct {
 
     /// Which file each private name is in.
     private_in: std.hash_map.String(u32) = .empty,
+
+    /// Which library each internal name is in.
+    internal_in: std.hash_map.String(?u32) = .empty,
 
     types: std.ArrayList(Unit.Type) = .empty,
     interned: std.hash_map.String(Unit.TypeId) = .empty,
@@ -252,7 +258,7 @@ pub const Checker = struct {
         for (ast.items) |item| if (item.kind == .use) try uses.append(c.a, item.kind.use);
         // Skry's own are everywhere
         try uses.append(c.a, &.{"Skry"});
-        var scope: Scope = .{ .path = &.{}, .uses = uses.items, .only = c.everywhere, .private = c.inputs[file].private };
+        var scope: Scope = .{ .path = &.{}, .uses = uses.items, .only = c.everywhere, .visibility = if (c.inputs[file].private) .private else .public };
         const at: u32 = @intCast(c.namespaces.items.len);
         try c.namespaces.append(c.a, .{ .item = null, .file = file, .scope = scope });
         try c.collectItems(file, &scope, ast.items, at);
@@ -264,24 +270,24 @@ pub const Checker = struct {
             .namespace => |ns| {
                 const inner = try join(c.a, scope.path, ns.name);
                 const own = try attributes.lower(c, file, scope.*, item.attributes, null, scope.only);
-                const private = item.private orelse scope.private;
+                const visibility = item.visibility orelse scope.visibility;
                 var table = scope.table;
                 for (item.attributes) |a| if (a.name.len == 1 and std.mem.eql(u8, a.name[0], "Loads")) {
                     if (ns.items == null) try c.fail(file, a.at, "a table needs braces, like namespace Device {{ ... }}", .{});
                     var at_ns = scope.*;
                     at_ns.only = own.only;
-                    at_ns.private = private;
+                    at_ns.visibility = visibility;
                     table = try c.add(.{ .table = a }, file, at_ns, ns.name, item.at);
                 };
                 const inside_at: u32 = @intCast(c.namespaces.items.len);
                 try c.namespaces.append(c.a, .{ .item = item, .file = file, .scope = scope.*, .name = try std.mem.join(c.a, ".", inner), .parent = at });
                 if (ns.items) |inside| {
-                    var nested: Scope = .{ .path = inner, .uses = scope.uses, .only = own.only, .private = private, .table = table };
+                    var nested: Scope = .{ .path = inner, .uses = scope.uses, .only = own.only, .visibility = visibility, .table = table };
                     try c.collectItems(file, &nested, inside, inside_at);
                 } else {
                     scope.path = inner;
                     scope.only = own.only;
-                    scope.private = private;
+                    scope.visibility = visibility;
                     at = inside_at;
                 }
             },
@@ -292,11 +298,19 @@ pub const Checker = struct {
             else => {
                 const name = itemName(item) orelse continue;
                 var its = scope.*;
-                its.private = item.private orelse scope.private;
-                if (its.private and c.inputs[file].outside) {
-                    try c.private_in.put(c.a, try dotted(c.a, scope.path, name), file);
-                    continue;
-                }
+                its.visibility = item.visibility orelse scope.visibility;
+                // What another library's file keeps to itself isn't given
+                if (c.inputs[file].outside) switch (its.visibility) {
+                    .public => {},
+                    .internal => if (c.inputs[file].library != null) {
+                        try c.internal_in.put(c.a, try dotted(c.a, scope.path, name), c.inputs[file].library);
+                        continue;
+                    },
+                    .private => {
+                        try c.private_in.put(c.a, try dotted(c.a, scope.path, name), file);
+                        continue;
+                    },
+                };
                 const id = try c.add(.{ .item = item }, file, its, name, item.at);
                 try c.namespaces.items[at].decls.append(c.a, id);
                 switch (item.kind) {
@@ -310,7 +324,7 @@ pub const Checker = struct {
 
     /// A struct's or opaque's constants, statics and functions, as declarations in it. Its functions take it as `this`, unless they're static.
     fn collectMembers(c: *Checker, file: u32, scope: Scope, item: *const Ast.Item, name: Ast.Path, of: Unit.DeclId, members: []const Ast.Item) Error!void {
-        const inside: Scope = .{ .path = try join(c.a, scope.path, name), .uses = scope.uses, .only = scope.only, .private = scope.private, .table = scope.table };
+        const inside: Scope = .{ .path = try join(c.a, scope.path, name), .uses = scope.uses, .only = scope.only, .visibility = scope.visibility, .table = scope.table };
         const is_opaque = item.kind == .opaque_;
         const has_functions = is_opaque or item.kind.container.keyword == .struct_;
         const generic = !is_opaque and item.kind.container.generics.len > 0;
@@ -364,7 +378,7 @@ pub const Checker = struct {
             const md = c.decls.items[@backingInt(m)];
             const full = try std.fmt.allocPrint(c.a, "{s}.{s}", .{ d.name, md.name[prefix..] });
             const p = c.pending.items[@backingInt(id)];
-            const key = if (d.private) try c.privately(p.file, full) else full;
+            const key = try c.nameKey(d.visibility, p.file, full);
             if (c.by_name.contains(key)) continue;
             var f = md.kind.function;
             const params = try c.a.dupe(Unit.Param, f.signature.params);
@@ -373,11 +387,11 @@ pub const Checker = struct {
             const copy: Unit.DeclId = @fromBackingInt(@intCast(c.decls.items.len));
             var made = md;
             made.name = full;
-            made.private = d.private;
+            made.visibility = d.visibility;
             made.only = try targets.both(c, md.only, d.only);
             made.kind = .{ .function = f };
             try c.by_name.put(c.a, key, copy);
-            if (d.private) try c.private_in.put(c.a, full, p.file);
+            try c.mark(d.visibility, p.file, full);
             try c.pending.append(c.a, c.pending.items[@backingInt(m)]);
             try c.decls.append(c.a, made);
             try c.this_of.put(c.a, copy, id);
@@ -419,16 +433,16 @@ pub const Checker = struct {
     /// Like `add`, with the full name given.
     fn addAs(c: *Checker, full: []const u8, item: Pending.Item, file: u32, scope: Scope, name: Ast.Path, at: u32) Error!Unit.DeclId {
         const id: Unit.DeclId = @fromBackingInt(@intCast(c.pending.items.len));
-        if (scope.private) try c.private_in.put(c.a, full, file);
+        try c.mark(scope.visibility, file, full);
         const is_attribute = item == .item and item.item.kind == .attribute;
         const locates = is_attribute and for (item.item.attributes) |a| {
             if (a.name.len == 1 and std.mem.eql(u8, a.name[0], "Locates")) break true;
         } else false;
         for ([_]*std.hash_map.String(Unit.DeclId){ &c.by_name, &c.attributes }, [_]bool{ !is_attribute or locates, is_attribute }) |names, has| if (has) {
-            // In one file, a name can only be used once
-            const other = names.get(if (scope.private) full else try c.privately(file, full));
-            const got = try names.getOrPut(c.a, if (scope.private) try c.privately(file, full) else full);
-            if (got.found_existing or (other != null and c.decls.items[@backingInt(other.?)].source.file == file)) {
+            // In one file, a name can only be used once, and in one library, once outside a file
+            const got = try names.getOrPut(c.a, try c.nameKey(scope.visibility, file, full));
+            const other = try c.clash(names, scope.visibility, file, full);
+            if (got.found_existing or other != null) {
                 if (!got.found_existing) got.value_ptr.* = other.?;
                 try c.fail(file, at, "{s} is declared twice", .{full});
                 return got.value_ptr.*;
@@ -439,13 +453,42 @@ pub const Checker = struct {
         var inner = scope;
         inner.path = try join(c.a, scope.path, name);
         try c.pending.append(c.a, .{ .item = item, .file = file, .scope = inner });
-        try c.decls.append(c.a, .{ .name = full, .source = .{ .file = file, .at = at }, .only = scope.only, .private = scope.private, .kind = .{ .@"opaque" = .{} } });
+        try c.decls.append(c.a, .{ .name = full, .source = .{ .file = file, .at = at }, .only = scope.only, .visibility = scope.visibility, .kind = .{ .@"opaque" = .{} } });
         return id;
     }
 
-    /// The key for a private name in `file`.
-    fn privately(c: *const Checker, file: u32, full: []const u8) Error![]const u8 {
-        return std.fmt.allocPrint(c.a, "{d}:{s}", .{ file, full });
+    /// The key for a name in `file`: a private one with its file first, an internal one with its library.
+    fn nameKey(c: *const Checker, visibility: Unit.Visibility, file: u32, full: []const u8) Error![]const u8 {
+        return switch (visibility) {
+            .public => full,
+            .internal => c.internally(c.inputs[file].library, full),
+            .private => std.fmt.allocPrint(c.a, "{d}:{s}", .{ file, full }),
+        };
+    }
+
+    fn internally(c: *const Checker, library: ?u32, full: []const u8) Error![]const u8 {
+        return if (library) |l| std.fmt.allocPrint(c.a, "L{d}:{s}", .{ l, full }) else std.fmt.allocPrint(c.a, "L:{s}", .{full});
+    }
+
+    fn mark(c: *Checker, visibility: Unit.Visibility, file: u32, full: []const u8) Error!void {
+        switch (visibility) {
+            .public => {},
+            .internal => try c.internal_in.put(c.a, full, c.inputs[file].library),
+            .private => try c.private_in.put(c.a, full, file),
+        }
+    }
+
+    /// Another of `full` that `file` would see as well: in its own file, or in its library outside a file.
+    fn clash(c: *const Checker, names: *const std.hash_map.String(Unit.DeclId), visibility: Unit.Visibility, file: u32, full: []const u8) Error!?Unit.DeclId {
+        const library = c.inputs[file].library;
+        for ([_]Unit.Visibility{ .public, .internal, .private }) |v| {
+            if (v == visibility) continue;
+            const id = names.get(try c.nameKey(v, file, full)) orelse continue;
+            const d = c.decls.items[@backingInt(id)];
+            const same = if (v == .private or visibility == .private) d.source.file == file else c.inputs[d.source.file].library == library;
+            if (same) return id;
+        }
+        return null;
     }
 
     fn itemName(item: *const Ast.Item) ?Ast.Path {
@@ -1131,25 +1174,34 @@ pub const Checker = struct {
         return null;
     }
 
-    /// What `full` means in `file`. Its own private one wins.
+    /// What `full` means in `file`. Its own private one wins, then its library's internal one.
     fn inFile(c: *Checker, names: *const std.hash_map.String(Unit.DeclId), file: u32, full: []const u8) Error!?Unit.DeclId {
-        if (c.private_in.contains(full)) if (names.get(try c.privately(file, full))) |id| return id;
+        if (c.private_in.contains(full)) if (names.get(try c.nameKey(.private, file, full))) |id| return id;
+        if (c.internal_in.contains(full)) if (names.get(try c.nameKey(.internal, file, full))) |id| return id;
         return names.get(full);
     }
 
-    /// Checks that something public doesn't use something private.
+    /// Checks that what's used is seen by at least as many as what uses it.
     fn allowed(c: *Checker, file: u32, scope: Scope, at: u32, id: Unit.DeclId) Error!Unit.DeclId {
         const d = &c.decls.items[@backingInt(id)];
-        if (d.private and !scope.private) try c.fail(file, at, private_here, .{d.name});
+        if (@backingInt(d.visibility) > @backingInt(scope.visibility)) try c.fail(file, at, used_by, .{ d.name, @tagName(d.visibility), @tagName(scope.visibility) });
         return id;
     }
 
-    const private_here = "{s} is private, but something public uses it";
+    const used_by = "{s} is {s}, but something {s} uses it";
 
     fn isOthers(c: *Checker, file: u32, at: u32, full: []const u8) Error!bool {
-        const in = c.private_in.get(full) orelse return false;
-        // Nothing to check if it's left out anyway
-        if (in == file) try c.fail(file, at, private_here, .{full}) else try c.fail(file, at, "{s} is private to {s}", .{ full, c.inputs[in].path });
+        if (c.private_in.get(full)) |in| {
+            // Nothing to check if it's left out anyway
+            if (in == file) try c.fail(file, at, used_by, .{ full, "private", "public" }) else try c.fail(file, at, "{s} is private to {s}", .{ full, c.inputs[in].path });
+            return true;
+        }
+        const library = c.internal_in.get(full) orelse return false;
+        if (library == c.inputs[file].library) {
+            try c.fail(file, at, used_by, .{ full, "internal", "public" });
+        } else if (library) |l| {
+            try c.fail(file, at, "{s} is internal to {s}", .{ full, if (l < c.libraries.len) c.libraries[l] else Unit.skry_library });
+        } else try c.fail(file, at, "{s} is internal to the unit's own files", .{full});
         return true;
     }
 

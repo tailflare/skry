@@ -1,5 +1,7 @@
 //! What the parser gives. Nothing's checked yet. Positions are byte offsets into the source.
 
+pub const Visibility = @import("../Unit.zig").Visibility;
+
 items: []Item,
 
 pub const Path = []const []const u8;
@@ -12,8 +14,8 @@ pub const Item = struct {
     doc: ?[]const u8 = null,
     attributes: []Attribute = &.{},
 
-    /// Whether it says `public` or `private`. Null if it says neither.
-    private: ?bool = null,
+    /// Whether it says `public`, `internal` or `private`. Null if it says none.
+    visibility: ?Visibility = null,
     kind: Kind,
 };
 

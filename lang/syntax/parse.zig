@@ -203,13 +203,13 @@ const Parser = struct {
                 break;
             }
             const word = p.tok.start;
-            const private: ?bool = if (p.eatWord("public")) false else if (p.eatWord("private")) true else null;
+            const visibility: ?Ast.Visibility = if (p.eatWord("public")) .public else if (p.eatWord("internal")) .internal else if (p.eatWord("private")) .private else null;
             const kind = try p.item();
-            if (private != null) switch (kind) {
-                .use, .define, .targets, .code => return p.fail(word, "public and private can only go on a declaration or a namespace", .{}),
+            if (visibility != null) switch (kind) {
+                .use, .define, .targets, .code => return p.fail(word, "public, internal and private can only go on a declaration or a namespace", .{}),
                 else => {},
             };
-            try list.append(p.arena, .{ .at = h.at, .end = p.taken, .doc = h.doc, .attributes = h.attributes, .private = private, .kind = kind });
+            try list.append(p.arena, .{ .at = h.at, .end = p.taken, .doc = h.doc, .attributes = h.attributes, .visibility = visibility, .kind = kind });
         }
         return list.toOwnedSlice(p.arena);
     }

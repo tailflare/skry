@@ -1045,9 +1045,15 @@ test "code that's nothing's, or doesn't end" {
 }
 
 /// Checks several files. Gives the first problem with its file's number.
-fn several(arena: std.mem.Allocator, inputs: []const check.Input) !union(enum) { unit: Unit, problem: []const u8 } {
+fn several(arena: std.mem.Allocator, inputs: []const check.Input) !Several {
+    return severalWith(arena, inputs, .{});
+}
+
+const Several = union(enum) { unit: Unit, problem: []const u8 };
+
+fn severalWith(arena: std.mem.Allocator, inputs: []const check.Input, options: check.Options) !Several {
     var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
-    return .{ .unit = check.check(arena, inputs, .{}, &diagnostics) catch |err| {
+    return .{ .unit = check.check(arena, inputs, options, &diagnostics) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         return .{ .problem = try std.fmt.allocPrint(arena, "{d}: {s}", .{ diagnostics.items[0].file, diagnostics.items[0].message }) };
     } };
@@ -1064,7 +1070,7 @@ test "what's private is its file's, and two files can each have one of a name" {
         for (unit.decls) |d| {
             if (std.mem.eql(u8, d.name, "A.Uses")) try testing.expectEqual(2, d.layout[0].?.size);
             if (std.mem.eql(u8, d.name, "A.Uses2")) try testing.expectEqual(16, d.layout[0].?.size);
-            if (std.mem.eql(u8, d.name, "A.S")) try testing.expectEqual(std.mem.eql(u8, unit.files[d.source.file].path, "one.skry"), d.private);
+            if (std.mem.eql(u8, d.name, "A.S")) try testing.expectEqual(std.mem.eql(u8, unit.files[d.source.file].path, "one.skry"), d.visibility == .private);
         }
     }
     const other: check.Input = .{ .path = "other.skry", .source = "use A;\nstruct T { u: *Uses }" };
@@ -1083,13 +1089,50 @@ test "the nearest public or private is what counts, and else the file's" {
         \\struct Last { h: *In.Hidden }
     );
     defer c.deinit();
-    for ([_][]const u8{ "In.Hidden", "In.Out.Id", "Rest.Last" }) |name| try testing.expect(c.decl(name).private);
-    for ([_][]const u8{ "In.Seen", "In.Out.Too", "Plain" }) |name| try testing.expect(!c.decl(name).private);
+    for ([_][]const u8{ "In.Hidden", "In.Out.Id", "Rest.Last" }) |name| try testing.expectEqual(.private, c.decl(name).visibility);
+    for ([_][]const u8{ "In.Seen", "In.Out.Too", "Plain" }) |name| try testing.expectEqual(.public, c.decl(name).visibility);
 
     try fails("private struct S { x: u8 }\nstruct T { s: *S }", "S is private, but something public uses it");
     try fails("private struct S { x: u8 }\nstruct S { y: u8 }", "S is declared twice");
     try fails("struct S { y: u8 }\nprivate struct S { x: u8 }", "S is declared twice");
-    try fails("private use A;", "public and private can only go on a declaration or a namespace");
+    try fails("private use A;", "public, internal and private can only go on a declaration or a namespace");
+}
+
+test "what's internal is its library's" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const options: check.Options = .{ .libraries = &.{"Lib"} };
+    const lib: check.Input = .{ .path = "lib/a.skry", .library = 0, .source = "namespace L;\ninternal struct S { x: u8 }\nstruct Open { x: u32 }" };
+    const also: check.Input = .{ .path = "lib/b.skry", .library = 0, .source = "namespace L;\ninternal struct Uses { s: S }" };
+    const user: check.Input = .{ .path = "user.skry", .source = "namespace U;\nstruct T { o: L.Open }" };
+    const unit = (try severalWith(a, &.{ lib, also, user }, options)).unit;
+    try testing.expectEqual(.internal, unit.decl(unit.find("L.S").?).visibility);
+    try testing.expectEqual(1, unit.decl(unit.find("L.Uses").?).layout[0].?.size);
+
+    // Another library's, or its own given only for what it gives
+    const uses: check.Input = .{ .path = "user.skry", .source = "namespace U;\nstruct T { s: L.S }" };
+    try testing.expectEqualStrings("2: L.S is internal to Lib", (try severalWith(a, &.{ lib, also, uses }, options)).problem);
+    var outside = lib;
+    outside.outside = true;
+    try testing.expectEqual(null, (try severalWith(a, &.{ outside, user }, options)).unit.find("L.S"));
+
+    // The unit's own, given only for what they give, still give it to each other
+    const own: check.Input = .{ .path = "a.skry", .outside = true, .source = "namespace L;\ninternal struct S { x: u8 }" };
+    const own_also: check.Input = .{ .path = "b.skry", .outside = true, .source = "namespace L;\ninternal struct Uses { s: S }" };
+    try testing.expect((try severalWith(a, &.{ own, own_also }, options)).unit.find("L.Uses") != null);
+
+    // Each library can have one of a name
+    const mine: check.Input = .{ .path = "user.skry", .source = "namespace L;\ninternal struct S { y: u64 }\ninternal struct T { s: S }" };
+    const both = (try severalWith(a, &.{ lib, mine }, options)).unit;
+    try testing.expectEqual(8, both.decl(both.find("L.T").?).layout[0].?.size);
+
+    try fails("internal struct S { x: u8 }\nstruct T { s: *S }", "S is internal, but something public uses it");
+    try fails("private struct S { x: u8 }\ninternal struct T { s: *S }", "S is private, but something internal uses it");
+    try fails("internal struct S { x: u8 }\nstruct S { y: u8 }", "S is declared twice");
+    try fails("struct S { x: u8 }\ninternal struct S { y: u8 }", "S is declared twice");
+    var nested = try ok("internal namespace N { struct S { x: u8 } private struct P { s: S } }");
+    nested.deinit();
 }
 
 test "a file that's outside gives what's public, without its code or values" {
@@ -1123,7 +1166,7 @@ test "a file that's outside gives what's public, without its code or values" {
         \\code js { }
     ;
     const outside: check.Input = .{ .path = "a.wrs", .source = file, .private = true, .outside = true };
-    try testing.expect(try check.hasPublic(a, outside));
+    try testing.expect(try check.hasShared(a, outside));
     const unit = (try several(a, &.{ outside, tool })).unit;
     try testing.expectEqual(0, unit.namespaces.len);
     for ([_][]const u8{ "Mine.Inner.Types.Mob", "Mine.Inner.Types.first", "Mine.Inner.Types.made", "Mine.Inner.Types.mine", "Rest.Id" }) |name| try testing.expect(unit.find(name) != null);
@@ -1139,7 +1182,7 @@ test "a file that's outside gives what's public, without its code or values" {
     try testing.expectEqualStrings("tool.skry", unit.files[unit.targets[0].source.file].path);
 
     for ([_][:0]const u8{ "struct S { x: u8 }", "use A; code js { }", "public namespace Mine {", "public namespace A { code js { } }" }) |source|
-        try testing.expect(!try check.hasPublic(a, .{ .path = "b.wrs", .source = source, .private = true }));
+        try testing.expect(!try check.hasShared(a, .{ .path = "b.wrs", .source = source, .private = true }));
 }
 
 test "half typed text is refused, not crashed on" {

@@ -15,7 +15,7 @@ pub const Unit = @import("Unit.zig");
 const checker = @import("check/check.zig");
 pub const check = checker.check;
 pub const CheckInput = checker.Input;
-pub const hasPublic = checker.hasPublic;
+pub const hasShared = checker.hasShared;
 pub const CheckDiagnostic = checker.Diagnostic;
 pub const CheckOptions = checker.Options;
 

@@ -224,7 +224,7 @@ pub fn instance(c: *Checker, p: Pending, at: u32, id: Unit.DeclId, args: []const
         .name = full.written(),
         .source = c.decls.items[@backingInt(id)].source,
         .only = scope.only,
-        .private = scope.private,
+        .visibility = scope.visibility,
         .instance = .{ .of = id, .args = lowered, .open = open },
         .kind = .{ .@"opaque" = .{} },
     });

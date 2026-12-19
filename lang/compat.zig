@@ -31,13 +31,13 @@ pub fn compare(a: Allocator, old: *const Unit, new: *const Unit) Allocator.Error
         const x = &old.decls[i];
         const y = &new.decls[
             news.get(key) orelse {
-                if (!x.private) try c.broke("`{s}` is gone", .{x.name});
+                if (x.visibility == .public) try c.broke("`{s}` is gone", .{x.name});
                 continue;
             }
         ];
         try c.decl(x, y);
     }
-    for (news.keys(), news.values()) |key, i| if (!olds.contains(key) and !new.decls[i].private) try c.add("{s}", .{new.decls[i].name});
+    for (news.keys(), news.values()) |key, i| if (!olds.contains(key) and new.decls[i].visibility == .public) try c.add("{s}", .{new.decls[i].name});
     return .{ .breaks = c.breaks.items, .added = c.added.items };
 }
 
@@ -89,7 +89,7 @@ const Compare = struct {
 
     fn decl(c: *Compare, x: *const Unit.Decl, y: *const Unit.Decl) Allocator.Error!void {
         const n = x.name;
-        if (!x.private and y.private) return c.broke("`{s}` is private", .{n});
+        if (x.visibility == .public and y.visibility != .public) return c.broke("`{s}` is {t}", .{ n, y.visibility });
         if (std.meta.activeTag(x.kind) != std.meta.activeTag(y.kind)) return c.broke("`{s}` is {s}, not {s}", .{ n, kindName(y.kind), kindName(x.kind) });
         if (!same(x.only, y.only)) try c.broke("`{s}` is on other targets", .{n});
         if (!c.sameGenerics(x.generics, y.generics)) return c.broke("`{s}` takes other parameters", .{n});
