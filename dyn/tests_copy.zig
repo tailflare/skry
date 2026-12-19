@@ -100,6 +100,26 @@ test "a copy follows pointers, strings and slices, once each, and keeps what has
     try testing.expectEqual(h.any, h2.any);
 }
 
+test "copyIn copies into an arena used again, with one scratch" {
+    if (platform == null) return error.SkipZigTest;
+    var c = try checked();
+    defer c.arena.deinit();
+    var scratch: copy.Scratch = .{};
+    defer scratch.deinit(testing.allocator);
+    var into: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer into.deinit();
+    var a: Node = .{ .value = 7, .next = null, .name = "a" };
+    var b: Node = .{ .value = 8, .next = &a, .name = "b" };
+    for (0..3) |_| {
+        _ = into.reset(.retain_capacity);
+        const got = try copy.copyIn(testing.allocator, into.allocator(), c.value("C.Node", &b), .{}, &scratch);
+        const b2: *Node = @ptrCast(@alignCast(got.ptr));
+        try testing.expect(b2 != &b and b2.next.? != &a);
+        try testing.expectEqual(7, b2.next.?.value);
+        try testing.expectEqualStrings("a", std.mem.span(b2.next.?.name.?));
+    }
+}
+
 test "a counted array is copied with what it holds" {
     if (platform == null) return error.SkipZigTest;
     var c = try checked();

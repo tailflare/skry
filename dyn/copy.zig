@@ -32,19 +32,38 @@ pub const Copy = struct {
     }
 };
 
+/// What copying works in, kept by whoever copies often so it's allocated once.
+pub const Scratch = struct {
+    seen: std.hash_map.Auto(Key, u64) = .empty,
+    work: std.ArrayList(Work) = .empty,
+
+    pub fn deinit(s: *Scratch, gpa: Allocator) void {
+        s.seen.deinit(gpa);
+        s.work.deinit(gpa);
+    }
+};
+
 /// Copies `x` and everything it points at.
 pub fn copy(gpa: Allocator, x: Value, options: Options) Error!Copy {
+    var scratch: Scratch = .{};
+    defer scratch.deinit(gpa);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer arena.deinit();
-    var c: Copier = .{ .gpa = gpa, .a = arena.allocator(), .options = options, .unit = x.unit, .variant = x.variant };
-    defer c.seen.deinit(gpa);
-    defer c.work.deinit(gpa);
+    const value = try copyIn(gpa, arena.allocator(), x, options, &scratch);
+    return .{ .arena = arena, .value = value };
+}
+
+/// Copies `x` and everything it points at into `a`, like an arena used again. `scratch` is what it works in, from `gpa`.
+pub fn copyIn(gpa: Allocator, a: Allocator, x: Value, options: Options, scratch: *Scratch) Error!Value {
+    scratch.seen.clearRetainingCapacity();
+    scratch.work.clearRetainingCapacity();
+    var c: Copier = .{ .gpa = gpa, .a = a, .options = options, .unit = x.unit, .variant = x.variant, .seen = &scratch.seen, .work = &scratch.work };
     const n = try x.extent();
     const root = try c.bytes(@intFromPtr(x.ptr), n, x.type, 1, x.unit.mem(x.type, x.variant).alignment);
     const to: [*]u8 = @ptrFromInt(@as(usize, @intCast(root)));
     try c.work.append(gpa, .{ .to = to, .from = x.ptr, .type = x.type, .count = x.count });
     while (c.work.pop()) |w| try c.walk(c.at(w.to, w.type, w.count), c.at(w.from, w.type, w.count));
-    return .{ .arena = arena, .value = c.at(to, x.type, x.count) };
+    return c.at(to, x.type, x.count);
 }
 
 const Key = struct { address: u64, type: Unit.TypeId, len: u64 };
@@ -58,8 +77,8 @@ const Copier = struct {
     options: Options,
     unit: *const Unit,
     variant: usize,
-    seen: std.hash_map.Auto(Key, u64) = .empty,
-    work: std.ArrayList(Work) = .empty,
+    seen: *std.hash_map.Auto(Key, u64),
+    work: *std.ArrayList(Work),
 
     fn at(c: *Copier, ptr: [*]u8, t: Unit.TypeId, count: ?u64) Value {
         return .{ .unit = c.unit, .variant = c.variant, .type = t, .ptr = ptr, .count = count };
