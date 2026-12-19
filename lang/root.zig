@@ -40,6 +40,9 @@ pub const c = @import("gen/c.zig");
 /// Zig files.
 pub const zig = @import("gen/zig.zig");
 
+/// A Zig program that writes a program's own types as Skry.
+pub const reflect = @import("gen/reflect.zig");
+
 /// C++ headers.
 pub const cpp = @import("gen/cpp.zig");
 

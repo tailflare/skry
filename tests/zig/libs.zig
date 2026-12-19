@@ -12,6 +12,9 @@ comptime {
     std.debug.assert(@FieldType(drawing.Drawing.Index, "names") == @FieldType(shapes.Shapes.Names, "all"));
     std.debug.assert(drawing.Skry.Guid == shapes.Skry.Guid);
     std.debug.assert(shapes.Shapes.Point == own.Point);
+    // Reflected from the program's own, which it is
+    std.debug.assert(shapes.Shapes.Shade == own.Shade);
+    std.debug.assert(@FieldType(shapes.Shapes.Shaded, "shade") == own.Shade);
     // A generic's instances are the same type in every library
     std.debug.assert(@FieldType(drawing.Drawing.Box, "span") == @FieldType(shapes.Shapes.Span, "ends"));
     std.debug.assert(@FieldType(drawing.Drawing.Box, "corners") == shapes.Shapes.Pair(shapes.Shapes.Point));

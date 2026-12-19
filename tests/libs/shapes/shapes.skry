@@ -3,6 +3,10 @@ namespace Shapes;
 
 struct Point { x: i32, y: i32 }
 enum Fill: u8 { none, solid }
+
+/// How dark it's drawn. Its members are the program's own, reflected.
+extern enum Shade;
+struct Shaded { at: Point, shade: Shade }
 struct Names { all: Map<cstring, u32> }
 
 [Iid("6b0e3f4a-5c1d-4e2f-9a8b-7c6d5e4f3a2b")]

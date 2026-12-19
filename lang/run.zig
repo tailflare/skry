@@ -23,6 +23,9 @@ pub const Run = struct {
     /// A library's folder, to load with everything it uses.
     library: ?[]const u8 = null,
 
+    /// Files of the unit's own that give what its extern declarations are, like `skry zig reflect`'s.
+    imported: []const []const u8 = &.{},
+
     /// Where to find libraries, by name. Wins over the paths in `skry.json`.
     libraries: []const library.Given = &.{},
 
@@ -127,8 +130,19 @@ fn made(a: Allocator, unit: *const Unit, as: As, embed: ?[]const u8, problems: *
     return out.written();
 }
 
-/// Loads `r`'s files.
+/// Loads `r`'s files, with what's imported.
 fn load(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Error!library.Loaded {
+    var loaded = try loadOwn(a, io, r, problems);
+    if (r.imported.len == 0) return loaded;
+    const dir = r.dir orelse std.Io.Dir.cwd();
+    const inputs = try a.alloc(check.Input, loaded.inputs.len + r.imported.len);
+    @memcpy(inputs[0..loaded.inputs.len], loaded.inputs);
+    for (r.imported, inputs[loaded.inputs.len..]) |path, *in| in.* = .{ .path = path, .source = try dir.readFileAlloc(io, path, a, .limited(64 << 20)), .imported = true };
+    loaded.inputs = inputs;
+    return loaded;
+}
+
+fn loadOwn(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Error!library.Loaded {
     const dir = r.dir orelse std.Io.Dir.cwd();
     if (r.library) |folder| {
         var problem: []const u8 = "";

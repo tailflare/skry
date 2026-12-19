@@ -58,7 +58,7 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     if (g.hidden_tops.count() > 0) try w.writeAll("const @\"skry.root\" = @This();\n\n");
     try g.imports(root);
     try g.namespace(root, 0);
-    for (options.types, g.used) |own, used| if (!used) return g.unsupported(try g.print("there's no struct or union '{s}' here to use '{s}' for", .{ own.name, own.is }));
+    for (options.types, g.used) |own, used| if (!used) return g.unsupported(try g.print("there's no struct, union or enum '{s}' here to use '{s}' for", .{ own.name, own.is }));
     const checks = try g.instanceChecks();
     if (checks.len > 0) try w.print("comptime {{\n{s}}}\n", .{try indent(a, checks, 4, true)});
     for (g.fns.values()) |text| try w.writeAll(text);
@@ -440,6 +440,14 @@ const helpers =
     \\        @setEvalBranchQuota(1000 + 100 * offsets.len);
     \\        inline for (offsets) |o| if (@offsetOf(T, o[0]) != o[1])
     \\            @compileError(std.fmt.comptimePrint("{s}.{s} is at {d}, not {d}", .{ @typeName(T), o[0], @offsetOf(T, o[0]), o[1] }));
+    \\    }
+    \\
+    \\    /// Doesn't compile if enum `T` isn't backed by `Backing`, or a member's value is wrong.
+    \\    pub fn valued(comptime T: type, comptime Backing: type, comptime members: []const struct { []const u8, comptime_int }) void {
+    \\        if (@typeInfo(T).@"enum".tag_type != Backing) @compileError(@typeName(T) ++ " is backed by " ++ @typeName(@typeInfo(T).@"enum".tag_type) ++ ", not " ++ @typeName(Backing));
+    \\        @setEvalBranchQuota(1000 + 100 * members.len);
+    \\        inline for (members) |m| if (@intFromEnum(@field(T, m[0])) != m[1])
+    \\            @compileError(std.fmt.comptimePrint("{s}.{s} is {d}, not {d}", .{ @typeName(T), m[0], @intFromEnum(@field(T, m[0])), m[1] }));
     \\    }
     \\
     \\    pub fn typed(comptime T: type, comptime field: []const u8, comptime Field: type) void {
@@ -931,7 +939,7 @@ const Gen = struct {
     /// The program's own type for it, if there's one.
     fn ownOf(g: *Gen, d: Unit.DeclId) Error!?[]const u8 {
         const x = g.decl(d);
-        if (x.kind != .@"struct" and x.kind != .@"union") return null;
+        if (x.kind != .@"struct" and x.kind != .@"union" and x.kind != .@"enum") return null;
         for (g.options.types, g.used) |own, *used| {
             const rest = std.mem.cutPrefix(u8, x.name, own.name) orelse continue;
             if (rest.len > 0 and rest[0] != '.') continue;
@@ -1475,6 +1483,13 @@ const Gen = struct {
     /// The `skry.laidOut` calls for it on `v`, or null if it has no layout.
     fn checkOn(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
         const x = g.decl(d);
+        if (x.kind == .@"enum") {
+            if (try g.ownOf(d) == null) return null;
+            var members: std.ArrayList(u8) = .empty;
+            for (x.kind.@"enum".members) |m| try members.print(g.a, " .{{ \"{f}\", {d} }},", .{ std.zig.fmtString(m.name), m.value });
+            if (members.items.len > 0) members.items.len -= 1;
+            return try g.print("skry.valued({s}, {s}, &.{{{s} }});\n", .{ try g.path(d), try g.typeText(x.kind.@"enum".backing), members.items });
+        }
         const lay = switch (x.kind) {
             // Only a generic's instances have one
             .@"struct", .@"union" => if (x.layout.len > 0) x.layout[v] orelse return null else return null,
@@ -2089,6 +2104,10 @@ const Gen = struct {
                 // Every field has a default
                 .@"struct" => ".{}",
                 .trait => "undefined",
+                // The program's own enum may have no member that's zero
+                .@"enum" => |e| if (try g.ownOf(d) != null and for (e.members) |m| {
+                    if (m.value == 0) break false;
+                } else true) "undefined" else g.print("std.mem.zeroes({s})", .{try g.typeText(t)}),
                 else => g.print("std.mem.zeroes({s})", .{try g.typeText(t)}),
             },
             else => g.print("std.mem.zeroes({s})", .{try g.typeText(t)}),

@@ -33,6 +33,9 @@ pub const Input = struct {
     /// Only what it gives other files counts, without code or starting values: its public declarations, and its
     /// internal ones if it's the unit's own.
     outside: bool = false,
+
+    /// What it declares fills extern declarations in any library, not only its own.
+    imported: bool = false,
 };
 
 pub const Diagnostic = struct {
@@ -98,6 +101,7 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
     try targets.collect(&c, all, asts, options.defines);
     if (diagnostics.items.len > 0) return error.CheckFailed;
     for (asts, 0..) |ast, i| try c.collectFile(@intCast(i), ast.?);
+    for (c.pending.items, c.decls.items) |p, d| if (Checker.isExtern(p.item)) try c.fail(p.file, d.source.at, "{s} is extern, and no declaration of its name fills it", .{d.name});
     if (diagnostics.items.len > 0) return error.CheckFailed;
     // Inline types get added while this runs
     var i: usize = 0;
@@ -311,8 +315,10 @@ pub const Checker = struct {
                         continue;
                     },
                 };
-                const id = try c.add(.{ .item = item }, file, its, name, item.at);
-                try c.namespaces.items[at].decls.append(c.a, id);
+                var filled: Filled = .fresh;
+                const id = try c.addFilling(.{ .item = item }, file, its, name, item.at, &filled);
+                if (filled == .fresh) try c.namespaces.items[at].decls.append(c.a, id);
+                if (filled == .kept) continue;
                 switch (item.kind) {
                     .container => |x| try c.collectMembers(file, its, item, name, id, x.members),
                     .opaque_ => |x| try c.collectMembers(file, its, item, name, id, x.members),
@@ -427,11 +433,45 @@ pub const Checker = struct {
     }
 
     fn add(c: *Checker, item: Pending.Item, file: u32, scope: Scope, name: Ast.Path, at: u32) Error!Unit.DeclId {
-        return c.addAs(try std.mem.join(c.a, ".", try join(c.a, scope.path, name)), item, file, scope, name, at);
+        return c.addAs(try std.mem.join(c.a, ".", try join(c.a, scope.path, name)), item, file, scope, name, at, null);
     }
 
-    /// Like `add`, with the full name given.
-    fn addAs(c: *Checker, full: []const u8, item: Pending.Item, file: u32, scope: Scope, name: Ast.Path, at: u32) Error!Unit.DeclId {
+    /// What `addFilling` did with a declaration whose name was taken.
+    const Filled = enum {
+        fresh,
+
+        /// It filled an imported one, which is now it, so its members are collected.
+        filled,
+
+        /// It was imported and is filled by the one there, or it was declared twice.
+        kept,
+    };
+
+    /// Like `add`, where an extern declaration and one with a body, in one library, are one.
+    fn addFilling(c: *Checker, item: Pending.Item, file: u32, scope: Scope, name: Ast.Path, at: u32, filled: *Filled) Error!Unit.DeclId {
+        return c.addAs(try std.mem.join(c.a, ".", try join(c.a, scope.path, name)), item, file, scope, name, at, filled);
+    }
+
+    fn isExtern(item: Pending.Item) bool {
+        if (item != .item) return false;
+        return switch (item.item.kind) {
+            .container => |x| x.external,
+            .enumeration => |x| x.external,
+            else => false,
+        };
+    }
+
+    /// One item of `external`'s doc and attributes and `full`'s body.
+    fn joined(c: *Checker, external: *const Ast.Item, full: *const Ast.Item) Error!*const Ast.Item {
+        const out = try c.a.create(Ast.Item);
+        out.* = full.*;
+        if (out.doc == null) out.doc = external.doc;
+        out.attributes = try std.mem.concat(c.a, Ast.Attribute, &.{ external.attributes, full.attributes });
+        return out;
+    }
+
+    /// Like `add`, with the full name given. With `filled`, an extern one and one with a body are one.
+    fn addAs(c: *Checker, full: []const u8, item: Pending.Item, file: u32, scope: Scope, name: Ast.Path, at: u32, filled: ?*Filled) Error!Unit.DeclId {
         const id: Unit.DeclId = @fromBackingInt(@intCast(c.pending.items.len));
         try c.mark(scope.visibility, file, full);
         const is_attribute = item == .item and item.item.kind == .attribute;
@@ -444,8 +484,33 @@ pub const Checker = struct {
             const other = try c.clash(names, scope.visibility, file, full);
             if (got.found_existing or other != null) {
                 if (!got.found_existing) got.value_ptr.* = other.?;
+                const was = got.value_ptr.*;
+                if (filled) |f| {
+                    f.* = .kept;
+                    const p = &c.pending.items[@backingInt(was)];
+                    const now_extern = isExtern(item);
+                    const full_file = if (now_extern) p.file else file;
+                    const reaches = c.inputs[full_file].imported or c.inputs[p.file].library == c.inputs[file].library;
+                    if (isExtern(p.item) != now_extern and p.item == .item and reaches) {
+                        // It's where the extern one is, so it's that library's, with the full one's body
+                        const d = &c.decls.items[@backingInt(was)];
+                        if (now_extern) {
+                            p.item = .{ .item = try c.joined(item.item, p.item.item) };
+                            d.source = .{ .file = file, .at = at };
+                            d.visibility = scope.visibility;
+                            p.scope.visibility = scope.visibility;
+                        } else {
+                            var inner = scope;
+                            inner.path = try join(c.a, scope.path, name);
+                            inner.visibility = p.scope.visibility;
+                            p.* = .{ .item = .{ .item = try c.joined(p.item.item, item.item) }, .file = file, .scope = inner };
+                            f.* = .filled;
+                        }
+                        return was;
+                    }
+                }
                 try c.fail(file, at, "{s} is declared twice", .{full});
-                return got.value_ptr.*;
+                return was;
             }
             got.value_ptr.* = id;
         };
@@ -1064,7 +1129,7 @@ pub const Checker = struct {
                     return c.intern(.void);
                 };
                 const full = try std.fmt.allocPrint(c.a, "{s}.{s}", .{ c.decls.items[@backingInt(c.current)].name, name });
-                const id = try c.addAs(full, .{ .inline_container = .{ .container = x, .at = t.at } }, p.file, p.scope, &.{name}, t.at);
+                const id = try c.addAs(full, .{ .inline_container = .{ .container = x, .at = t.at } }, p.file, p.scope, &.{name}, t.at, null);
                 return c.intern(.{ .decl = id });
             },
             .slice => |sl| c.intern(.{ .slice = .{ .child = try c.typeOf(p, sl.child, field), .constant = sl.constant } }),

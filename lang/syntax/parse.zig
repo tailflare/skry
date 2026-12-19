@@ -252,6 +252,7 @@ const Parser = struct {
             return .{ .use = used };
         }
         if (is(word, "targets")) return p.targets();
+        if (is(word, "extern")) return p.external();
         if (is(word, "define")) {
             const n = try p.name();
             _ = try p.expect(.semicolon, "';'");
@@ -329,6 +330,8 @@ const Parser = struct {
         const n = try p.path();
         const generics = try p.genericParams();
         const base = if (p.eat(.colon)) try p.typeExpr() else null;
+        // `struct X;` is `struct X {}`
+        if (keyword == .struct_ and p.eat(.semicolon)) return .{ .container = .{ .keyword = keyword, .name = n, .generics = generics, .base = base, .members = &.{} } };
         return .{ .container = .{ .keyword = keyword, .name = n, .generics = generics, .base = base, .members = try p.members() } };
     }
 
@@ -499,6 +502,20 @@ const Parser = struct {
         var n = try p.name();
         if (isOs(n) and p.eat(.minus)) n = try std.fmt.allocPrint(p.arena, "{s}-{s}", .{ n, try p.name() });
         return .{ .at = at, .name = n };
+    }
+
+    /// `extern struct X;`, `extern union X;` or `extern enum X;`.
+    fn external(p: *Parser) Error!Ast.Kind {
+        const at = p.tok.start;
+        const word = try p.name();
+        const kind: enum { struct_, union_, enum_ } = if (std.mem.eql(u8, word, "struct")) .struct_ else if (std.mem.eql(u8, word, "union")) .union_ else if (std.mem.eql(u8, word, "enum")) .enum_ else return p.fail(at, "extern goes before struct, union or enum, not '{s}'", .{word});
+        const n = try p.path();
+        _ = try p.expect(.semicolon, "';', as an extern declaration has no body");
+        return switch (kind) {
+            .struct_ => .{ .container = .{ .keyword = .struct_, .name = n, .members = &.{}, .external = true } },
+            .union_ => .{ .container = .{ .keyword = .union_, .name = n, .members = &.{}, .external = true } },
+            .enum_ => .{ .enumeration = .{ .keyword = .enum_, .name = n, .members = &.{}, .external = true } },
+        };
     }
 
     fn enumeration(p: *Parser, keyword: @FieldType(Ast.Enumeration, "keyword")) Error!Ast.Kind {
@@ -847,4 +864,14 @@ test "a thin type over a number or a struct, an alias, and an opaque with a size
     try testing.expectEqualStrings("cstring", ast.items[2].kind.alias.type.kind.name.path[0]);
     try testing.expectEqualStrings("Lock", ast.items[3].kind.opaque_.name[0]);
     try testing.expectEqual(2, ast.items[3].attributes.len);
+}
+
+test "a struct without a body is an empty one, and an extern one is filled by another" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ast = try parseText(&arena, "struct Marker;\nextern struct Vec2;\nextern enum Format;");
+    try testing.expectEqual(0, ast.items[0].kind.container.members.len);
+    try testing.expect(!ast.items[0].kind.container.external);
+    try testing.expect(ast.items[1].kind.container.external);
+    try testing.expect(ast.items[2].kind.enumeration.external);
 }

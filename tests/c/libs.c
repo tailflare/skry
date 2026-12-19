@@ -9,6 +9,9 @@ int main(void) {
     Shapes_Span span = {.ends = box.span};
     Shapes_Extra_Arrow arrow = {.at = box.corners.first, .size = (uint8_t)span.ends.second};
     if (arrow.size != 2) return 1;
+    /* Reflected from the program's own Zig */
+    Shapes_Shaded shaded = {.shade = Shapes_Shade_dark};
+    if (shaded.shade != 4 || sizeof shaded.shade != 1) return 3;
     /* Drawing's text, by its embed */
     size_t len = 0;
     const uint8_t *bytes = drawing_unit(&len);

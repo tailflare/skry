@@ -90,6 +90,38 @@ test "names that clash or don't exist" {
     try fails("const n: u32 = 1;\nstruct A { x: n }", "n isn't a type");
 }
 
+/// Checks `files`, each `.{ path, source }`, as one unit.
+fn okFiles(files: []const [2][]const u8) !Checked {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    errdefer arena.deinit();
+    const inputs = try arena.allocator().alloc(check.Input, files.len);
+    for (files, inputs) |f, *in| in.* = .{ .path = f[0], .source = f[1] };
+    var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+    const unit = check.check(arena.allocator(), inputs, .{}, &diagnostics) catch |err| {
+        for (diagnostics.items) |d| std.debug.print("{d}: {s}\n", .{ d.at, d.message });
+        return err;
+    };
+    return .{ .arena = arena, .unit = unit };
+}
+
+test "an extern declaration is filled by one of its name, in either order, keeping its doc and attributes" {
+    const imported = "namespace Example;\nenum Format: u32 { rgba8 = 28, a8 = 65 }\nstruct Vec2 { x: f32, y: f32 }\n";
+    const declared = "namespace Example;\nattribute Note {}\n/// A pixel's format.\n[Note] extern enum Format;\nextern struct Vec2;\nstruct Line { a: Vec2, format: Format }\n";
+    for ([_][2][2][]const u8{ .{ .{ "a.skry", declared }, .{ "b.skry", imported } }, .{ .{ "b.skry", imported }, .{ "a.skry", declared } } }) |files| {
+        var c = try okFiles(&files);
+        defer c.deinit();
+        const format = c.decl("Example.Format");
+        try testing.expectEqualStrings("A pixel's format.", format.doc.?);
+        try testing.expectEqual(1, format.attributes.len);
+        try testing.expectEqual(65, format.kind.@"enum".members[1].value);
+        try testing.expectEqual(2, c.decl("Example.Vec2").kind.@"struct".fields.len);
+    }
+    try fails("extern struct Vec2;\nstruct Line { a: Vec2 }", "Vec2 is extern, and no declaration of its name fills it");
+    try fails("extern enum E;\nextern enum E;", "E is declared twice");
+    try fails("extern fn f();", "extern goes before struct, union or enum, not 'fn'");
+    try fails("enum E;", "expected '{'");
+}
+
 test "types are interned, and pointers keep what they are" {
     var c = try ok("struct P { a: *const u8, b: *const u8, c: [*]u8, d: ?*volatile u8, e: ?*fn(x: i32, ...) void }");
     defer c.deinit();

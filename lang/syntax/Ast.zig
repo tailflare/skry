@@ -98,6 +98,9 @@ pub const Container = struct {
     base: ?*Type = null,
     members: []Item,
 
+    /// `extern struct X;`, filled by another declaration of its name, like one a program's types are reflected into.
+    external: bool = false,
+
     pub const Keyword = enum { struct_, bitfield, union_ };
 };
 
@@ -129,6 +132,9 @@ pub const Enumeration = struct {
     name: Path,
     backing: ?*Type = null,
     members: []Member,
+
+    /// `extern enum X;`, filled by another declaration of its name.
+    external: bool = false,
 
     pub const Member = struct {
         at: u32,

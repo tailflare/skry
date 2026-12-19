@@ -118,11 +118,13 @@ pub fn build(b: *std.Build) void {
     const rt_hpp = generate(b, cli, .{ .as = .{ .cpp = .{ .linked = .all } }, .name = "skryrt.hpp", .files = &.{rt_skry} });
     const rt_rs = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "skryrt.rs", .files = &.{rt_skry} });
     const rt_cs = generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "skryrt.cs", .files = &.{rt_skry} });
-    // A library and one that uses it
+    // A library and one that uses it. `Shapes.Shade` has no body: it's reflected from the program's own
+    const own_host = b.createModule(.{ .root_source_file = b.path("tests/zig/own.zig"), .target = b.graph.host });
+    const shade = reflect(b, cli, .{ .types = &.{.{ "Shapes.Shade", "own.Shade" }}, .modules = &.{.{ "own", own_host }} });
     var libs: [2][2]std.Build.LazyPath = undefined;
     for ([_][2][]const u8{ .{ "test_shapes", "shapes" }, .{ "drawing", "drawing" } }, 0..) |lib, i| {
-        libs[0][i] = generate(b, cli, .{ .as = .{ .c = .{} }, .name = b.fmt("{s}.h", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})) });
-        libs[1][i] = generate(b, cli, .{ .as = .{ .zig = .{ .types = if (i == 0) &.{.{ "Shapes.Point", "own.Point" }} else &.{} } }, .name = b.fmt("{s}.zig", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})) });
+        libs[0][i] = generate(b, cli, .{ .as = .{ .c = .{} }, .name = b.fmt("{s}.h", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})), .imported = &.{shade} });
+        libs[1][i] = generate(b, cli, .{ .as = .{ .zig = .{ .types = if (i == 0) &.{ .{ "Shapes.Point", "own.Point" }, .{ "Shapes.Shade", "own.Shade" } } else &.{} } }, .name = b.fmt("{s}.zig", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})), .imported = &.{shade} });
     }
     const dyn_h = header(b, cli, "dyn", false);
 
@@ -135,7 +137,7 @@ pub fn build(b: *std.Build) void {
     };
     var libs_hpp: [2]std.Build.LazyPath = undefined;
     for ([_][2][]const u8{ .{ "test_shapes", "shapes" }, .{ "drawing", "drawing" } }, 0..) |lib, i| {
-        libs_hpp[i] = generate(b, cli, .{ .as = .{ .cpp = .{} }, .name = b.fmt("{s}.hpp", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})) });
+        libs_hpp[i] = generate(b, cli, .{ .as = .{ .cpp = .{} }, .name = b.fmt("{s}.hpp", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})), .imported = &.{shade} });
     }
     // Rust
     const skry_rs = skryCrate(b, cli);
@@ -153,8 +155,8 @@ pub fn build(b: *std.Build) void {
         .objects = rs.of(b, cli, "objects", false),
         .targets = rs.of(b, cli, "targets", false),
         .clash = rs.of(b, cli, "clash", false),
-        .shapes = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "test_shapes.rs", .library = b.path("tests/libs/shapes") }),
-        .drawing = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "drawing.rs", .library = b.path("tests/libs/drawing") }),
+        .shapes = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "test_shapes.rs", .library = b.path("tests/libs/shapes"), .imported = &.{shade} }),
+        .drawing = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "drawing.rs", .library = b.path("tests/libs/drawing"), .imported = &.{shade} }),
     };
     // C#
     const skry_cs = skryCs(b, cli);
@@ -172,8 +174,8 @@ pub fn build(b: *std.Build) void {
         .{ .source = "Targets", .units = &.{cs.of(b, cli, "targets", false)} },
         .{ .source = "Clash", .units = &.{cs.of(b, cli, "clash", false)} },
         .{ .source = "Libs", .units = &.{
-            generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "shapes.cs", .library = b.path("tests/libs/shapes") }),
-            generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "drawing.cs", .library = b.path("tests/libs/drawing") }),
+            generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "shapes.cs", .library = b.path("tests/libs/shapes"), .imported = &.{shade} }),
+            generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "drawing.cs", .library = b.path("tests/libs/drawing"), .imported = &.{shade} }),
         } },
     };
     const dotnet = b.findProgram(.{ .names = &.{"dotnet"} });
@@ -453,6 +455,9 @@ pub const Generate = struct {
     libraries: []const Library = &.{},
     defines: []const []const u8 = &.{},
 
+    /// What fills extern declarations, like `reflect`'s.
+    imported: []const std.Build.LazyPath = &.{},
+
     /// For `json`, whether the libraries it uses are written whole, or only their names.
     json_libraries: bool = true,
 };
@@ -498,8 +503,37 @@ pub fn generate(b: *std.Build, skry: *std.Build.Step.Compile, g: Generate) std.B
         run.addDirectoryArg2(l, .{});
         track(b, run, l, g.libraries, &tracked);
     }
+    for (g.imported) |f| {
+        run.addArg("--imported");
+        run.addFileArg(f);
+    }
     for (g.files) |f| run.addFileArg(f);
     return out;
+}
+
+/// What `reflect` writes as Skry.
+pub const Reflect = struct {
+    /// Each Skry name and the Zig type it's given by, like `Wraith.PixelFormat` and `texzel.dxgi.Format`.
+    types: []const struct { []const u8, []const u8 },
+
+    /// The modules those types are in, made for the host, by the names they use.
+    modules: []const struct { []const u8, *std.Build.Module } = &.{},
+
+    /// The output file.
+    name: []const u8 = "imported.skry",
+};
+
+/// Writes a program's own Zig types as Skry, for `Generate.imported`: `skry zig reflect`'s program, built for the host
+/// with `r.modules` and run. `skry` has to be built for the host.
+pub fn reflect(b: *std.Build, skry: *std.Build.Step.Compile, r: Reflect) std.Build.LazyPath {
+    const gen = b.addRunArtifact(skry);
+    gen.addArgs(&.{ "zig", "reflect" });
+    const source = gen.addOutputFileArg("reflect.zig");
+    for (r.types) |t| gen.addArgs(&.{ "--type", b.fmt("{s}={s}", .{ t[0], t[1] }) });
+    const m = b.createModule(.{ .root_source_file = source, .target = b.graph.host });
+    for (r.modules) |x| m.addImport(x[0], x[1]);
+    const run = b.addRunArtifact(b.addExecutable(.{ .name = "skry-reflect", .root_module = m }));
+    return run.addOutputFileArg(r.name);
 }
 
 /// Opens a library's folder, or null if the build makes it.
