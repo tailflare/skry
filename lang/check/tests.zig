@@ -379,6 +379,24 @@ test "a target set's tags have attributes, whose lists can be just one" {
     try fails("attribute A { n: []i32 }\n[A(\"x\")] struct S {}", "expected a whole number");
 }
 
+test "a list followed by optional fields takes the rest, and those are given by name" {
+    var c = try ok(
+        \\attribute Names { names: []string, exact: ?bool, why: ?string }
+        \\[Names("a", "b", exact: true)] struct S {}
+        \\[Names("c")] struct T {}
+    );
+    defer c.deinit();
+    const s = c.unit.attribute(c.decl("S").attributes, "Names").?;
+    try testing.expectEqual(2, s.args.len);
+    try testing.expectEqualStrings("b", s.args[1].value.items[1].string);
+    try testing.expect(s.args[0].value.bool);
+    const t = c.unit.attribute(c.decl("T").attributes, "Names").?;
+    try testing.expectEqual(1, t.args.len);
+    try testing.expectEqualStrings("c", t.args[0].value.items[0].string);
+    // Before one that isn't optional, a list's only one argument
+    try fails("attribute A { n: []u32, more: u32 }\n[A(1, 2, 3)] struct S {}", "A takes 2 arguments");
+}
+
 test "Only picks platforms, a namespace's covering what's in it" {
     var c = try ok(
         \\[Only(windows)] namespace Win {

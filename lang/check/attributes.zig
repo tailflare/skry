@@ -89,8 +89,16 @@ pub fn use(c: *Checker, file: u32, scope: Scope, a: Ast.Attribute, where: Use) E
     var args: std.ArrayList(Unit.Attribute.Arg) = .empty;
     var whole = true;
     var next: u32 = 0;
-    // A list as the last field takes the rest
-    const last: ?u32 = if (decl.fields.len > 0 and c.resolved(decl.fields[decl.fields.len - 1].type.?) == .slice) @intCast(decl.fields.len - 1) else null;
+    // A list takes the rest, if it's the last field or those after it are optional, so they're only given by name
+    const last: ?u32 = last: {
+        var i = decl.fields.len;
+        while (i > 0) : (i -= 1) {
+            const t = c.resolved(decl.fields[i - 1].type.?);
+            if (t == .slice) break :last @intCast(i - 1);
+            if (t != .optional) break;
+        }
+        break :last null;
+    };
     var rest: std.ArrayList(*const Ast.Expr) = .empty;
     for (a.args orelse &.{}) |arg| {
         var field: u32 = 0;
