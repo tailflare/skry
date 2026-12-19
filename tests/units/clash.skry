@@ -48,3 +48,10 @@ trait Slots { fn put(table: u32, vtable: u32, T: u32, self: u32) void; }
 /// Traits with names a trait uses inside itself.
 trait Table { fn of(impl: Impl) void; }
 trait Impl { fn get() u32; }
+
+/// Named like its namespace, so the namespace is hidden inside it.
+[Locates, On(fn)]
+attribute Clash { name: string }
+
+[Clash("found")]
+fn found(holder: *Holder) u32;

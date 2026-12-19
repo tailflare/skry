@@ -48,12 +48,14 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     @memset(g.inline_of, null);
     @memset(g.paths, null);
     g.rel = try shared.relevance(a, u) orelse return g.unsupported("Zig writes at most 64 target sets");
+    try g.findHidden();
     try g.findInline();
     try g.reserve();
     try g.findSkryFns();
     try w.writeAll(head);
     if (options.skry) try w.writeAll(helpers) else try w.writeAll("pub const skry = @import(\"skry\").skry;\n\n");
     const root = try g.tree();
+    if (g.hidden_tops.count() > 0) try w.writeAll("const @\"skry.root\" = @This();\n\n");
     try g.imports(root);
     try g.namespace(root, 0);
     for (options.types, g.used) |own, used| if (!used) return g.unsupported(try g.print("there's no struct or union '{s}' here to use '{s}' for", .{ own.name, own.is }));
@@ -500,6 +502,9 @@ const Gen = struct {
     /// Top namespaces that two libraries share, so they're named through their modules.
     shared_tops: std.hash_map.String(void) = .empty,
 
+    /// Top namespaces that something inside one is also named, like attribute `Unity.Unity`, so they're named from the root.
+    hidden_tops: std.hash_map.String(void) = .empty,
+
     /// Set when a call needs a type's id.
     asks_type: bool = false,
 
@@ -604,6 +609,14 @@ const Gen = struct {
         };
     }
 
+    fn findHidden(g: *Gen) Error!void {
+        var tops: std.hash_map.String(void) = .empty;
+        for (0..g.u.decls.len) |i| try tops.put(g.a, (try g.parts(@fromBackingInt(@intCast(i))))[0], {});
+        for (0..g.u.decls.len) |i| for ((try g.parts(@fromBackingInt(@intCast(i))))[1..]) |p| {
+            if (tops.contains(p)) try g.hidden_tops.put(g.a, p, {});
+        };
+    }
+
     /// The parts of its path. An instance uses its generic's.
     fn parts(g: *Gen, d: Unit.DeclId) Error![]const []const u8 {
         const x = g.decl(d);
@@ -644,7 +657,10 @@ const Gen = struct {
         if (g.paths[@backingInt(d)]) |p| return p;
         var out: std.ArrayList(u8) = .empty;
         const file = g.decl(d).source.file;
-        if (!g.owns(file) and g.shared_tops.contains((try g.parts(d))[0])) try out.print(g.a, "{s}.", .{try g.moduleAlias(g.u.files[file].library.?)});
+        const top = (try g.parts(d))[0];
+        if (!g.owns(file) and g.shared_tops.contains(top)) {
+            try out.print(g.a, "{s}.", .{try g.moduleAlias(g.u.files[file].library.?)});
+        } else if (g.hidden_tops.contains(top)) try out.appendSlice(g.a, "@\"skry.root\".");
         for (try g.parts(d), 0..) |p, i| {
             if (i > 0) try out.append(g.a, '.');
             try out.appendSlice(g.a, try g.id(p));
