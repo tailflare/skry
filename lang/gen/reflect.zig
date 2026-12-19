@@ -56,7 +56,11 @@ const body =
     \\        .@"struct" => |s| {
     \\            if (s.layout != .@"extern") @compileError(@typeName(T) ++ " isn't an extern struct, so it has no layout to give");
     \\            try w.print("    struct {s} {{\n", .{name});
-    \\            inline for (s.field_names, s.field_types) |n, F| try w.print("        {s}: {s},\n", .{ n, comptime skryOf(F) });
+    \\            inline for (s.field_names, s.field_types, s.field_attrs) |n, F, x| {
+    \\                try w.print("        {s}: {s}", .{ n, comptime skryOf(F) });
+    \\                if (comptime x.defaultValue(F)) |v| try w.print(" = {s}", .{comptime valueOf(F, v)});
+    \\                try w.writeAll(",\n");
+    \\            }
     \\        },
     \\        .@"union" => |u| {
     \\            if (u.layout != .@"extern") @compileError(@typeName(T) ++ " isn't an extern union, so it has no layout to give");
@@ -82,6 +86,27 @@ const body =
     \\        },
     \\        .optional => |o| if (@typeInfo(o.child) == .pointer) "?" ++ skryOf(o.child) else @compileError(@typeName(T) ++ " is optional, which only a pointer can be in a laid out type"),
     \\        else => @compileError(@typeName(T) ++ " isn't a type Skry has, or one given with --type"),
+    \\    };
+    \\}
+    \\
+    \\/// A field's default as Skry writes it.
+    \\fn valueOf(comptime T: type, comptime v: T) []const u8 {
+    \\    return switch (@typeInfo(T)) {
+    \\        .int, .float => std.fmt.comptimePrint("{d}", .{v}),
+    \\        .bool => if (v) "true" else "false",
+    \\        .@"enum" => std.enums.tagName(T, v) orelse @compileError(@typeName(T) ++ " has a default with no name"),
+    \\        .array => |x| blk: {
+    \\            var out: []const u8 = "{";
+    \\            for (v, 0..) |e, i| out = out ++ (if (i == 0) " " else ", ") ++ valueOf(x.child, e);
+    \\            break :blk out ++ " }";
+    \\        },
+    \\        .@"struct" => |s| blk: {
+    \\            var out: []const u8 = "{";
+    \\            inline for (s.field_names, s.field_types, 0..) |n, F, i| out = out ++ (if (i == 0) " " else ", ") ++ n ++ ": " ++ valueOf(F, @field(v, n));
+    \\            break :blk out ++ " }";
+    \\        },
+    \\        .optional => if (v == null) "null" else @compileError(@typeName(T) ++ " has a default that isn't null"),
+    \\        else => @compileError(@typeName(T) ++ " has a default Skry can't write"),
     \\    };
     \\}
     \\

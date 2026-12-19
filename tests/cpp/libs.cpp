@@ -21,5 +21,7 @@ int main() {
     size_t len = 0;
     const uint8_t *bytes = drawing_unit(&len);
     if (len < 100 || bytes[0] != 1) return 2;
+    Shapes::Tint tint;
+    if (tint.level != 3 || tint.mix[1] != 1 || tint.shade != Shapes::Shade::dark) return 3;
     return arrow.size == 2 && line.from.y == 2 ? 0 : 1;
 }

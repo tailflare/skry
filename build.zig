@@ -118,9 +118,9 @@ pub fn build(b: *std.Build) void {
     const rt_hpp = generate(b, cli, .{ .as = .{ .cpp = .{ .linked = .all } }, .name = "skryrt.hpp", .files = &.{rt_skry} });
     const rt_rs = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "skryrt.rs", .files = &.{rt_skry} });
     const rt_cs = generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "skryrt.cs", .files = &.{rt_skry} });
-    // A library and one that uses it. `Shapes.Shade` has no body: it's reflected from the program's own
+    // A library and one that uses it. `Shapes.Shade` and `Shapes.Tint` are extern: they're reflected from the program's own
     const own_host = b.createModule(.{ .root_source_file = b.path("tests/zig/own.zig"), .target = b.graph.host });
-    const shade = reflect(b, cli, .{ .types = &.{.{ "Shapes.Shade", "own.Shade" }}, .modules = &.{.{ "own", own_host }} });
+    const shade = reflect(b, cli, .{ .types = &.{ .{ "Shapes.Shade", "own.Shade" }, .{ "Shapes.Tint", "own.Tint" } }, .modules = &.{.{ "own", own_host }} });
     var libs: [2][2]std.Build.LazyPath = undefined;
     for ([_][2][]const u8{ .{ "test_shapes", "shapes" }, .{ "drawing", "drawing" } }, 0..) |lib, i| {
         libs[0][i] = generate(b, cli, .{ .as = .{ .c = .{} }, .name = b.fmt("{s}.h", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})), .imported = &.{shade} });
