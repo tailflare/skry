@@ -119,12 +119,12 @@ pub fn build(b: *std.Build) void {
     const rt_rs = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "skryrt.rs", .files = &.{rt_skry} });
     const rt_cs = generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "skryrt.cs", .files = &.{rt_skry} });
     // A library and one that uses it. `Shapes.Shade` and `Shapes.Tint` are extern: they're reflected from the program's own
-    const own_host = b.createModule(.{ .root_source_file = b.path("tests/zig/own.zig"), .target = b.graph.host });
-    const shade = reflect(b, cli, .{ .types = &.{ .{ "Shapes.Shade", "own.Shade" }, .{ "Shapes.Tint", "own.Tint" } }, .modules = &.{.{ "own", own_host }} });
+    const given_host = b.createModule(.{ .root_source_file = b.path("tests/zig/given.zig"), .target = b.graph.host });
+    const shade = reflect(b, cli, .{ .types = &.{ .{ "Shapes.Shade", "given.Shade" }, .{ "Shapes.Tint", "given.Tint" } }, .modules = &.{.{ "given", given_host }} });
     var libs: [2][2]std.Build.LazyPath = undefined;
     for ([_][2][]const u8{ .{ "test_shapes", "shapes" }, .{ "drawing", "drawing" } }, 0..) |lib, i| {
         libs[0][i] = generate(b, cli, .{ .as = .{ .c = .{} }, .name = b.fmt("{s}.h", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})), .imported = &.{shade} });
-        libs[1][i] = generate(b, cli, .{ .as = .{ .zig = .{ .types = if (i == 0) &.{ .{ "Shapes.Point", "own.Point" }, .{ "Shapes.Shade", "own.Shade" } } else &.{} } }, .name = b.fmt("{s}.zig", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})), .imported = &.{shade} });
+        libs[1][i] = generate(b, cli, .{ .as = .{ .zig = .{ .types = if (i == 0) &.{ .{ "Shapes.Point", "given.Point" }, .{ "Shapes.Shade", "given.Shade" } } else &.{} } }, .name = b.fmt("{s}.zig", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})), .imported = &.{shade} });
     }
     const dyn_h = header(b, cli, "dyn", false);
 
@@ -224,9 +224,9 @@ pub fn build(b: *std.Build) void {
             if (std.mem.eql(u8, name, "libs")) {
                 // Drawing imports Shapes
                 made[1].addImport("test_shapes", made[0]);
-                const own = b.createModule(.{ .root_source_file = b.path("tests/zig/own.zig"), .target = t, .optimize = optimize });
-                made[0].addImport("own", own);
-                m.addImport("own", own);
+                const given = b.createModule(.{ .root_source_file = b.path("tests/zig/given.zig"), .target = t, .optimize = optimize });
+                made[0].addImport("given", given);
+                m.addImport("given", given);
             }
             const zig_name = b.fmt("zig-{s}", .{name});
             if (!has_main) {
@@ -848,8 +848,8 @@ fn cppModule(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.O
     for (headers) |h| m.addIncludePath(h.dirname());
     const base: []const []const u8 = &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror" };
     // Zig passes `-nostdinc++` there, as it has no libc++
-    const own: []const []const u8 = if (msvc) &.{"-Wno-unused-command-line-argument"} else &.{};
-    m.addCSourceFile(.{ .file = b.path(source), .flags = std.mem.concat(b.allocator, []const u8, &.{ base, own, flags }) catch @panic("OOM") });
+    const extra: []const []const u8 = if (msvc) &.{"-Wno-unused-command-line-argument"} else &.{};
+    m.addCSourceFile(.{ .file = b.path(source), .flags = std.mem.concat(b.allocator, []const u8, &.{ base, extra, flags }) catch @panic("OOM") });
     return m;
 }
 

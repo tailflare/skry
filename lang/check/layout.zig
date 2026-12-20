@@ -271,9 +271,9 @@ const Layouter = struct {
                 ok = false;
                 continue;
             }
-            var own = if (pack) |n| @min(fm.alignment, n) else fm.alignment;
-            if (try l.power(f.attributes, l.attrs.alignment, p, f.source)) |n| own = @max(own, n);
-            const off = given orelse std.mem.alignForward(u64, cursor, own);
+            var field_align = if (pack) |n| @min(fm.alignment, n) else fm.alignment;
+            if (try l.power(f.attributes, l.attrs.alignment, p, f.source)) |n| field_align = @max(field_align, n);
+            const off = given orelse std.mem.alignForward(u64, cursor, field_align);
             if (given != null) for (placed.items) |o| {
                 if (fm.size == 0 or o.size == 0 or off >= o.offset + o.size or o.offset >= off + fm.size) continue;
                 try l.fail(f.source, "{s} at 0x{x} overlaps {s} at 0x{x}", .{ f.name, off, x.fields[o.field].name, o.offset });
@@ -286,7 +286,7 @@ const Layouter = struct {
                 continue;
             }
             // A field at an odd offset gets a lower alignment
-            const fitted = fitAlign(own, off, 0);
+            const fitted = fitAlign(field_align, off, 0);
             try placed.append(l.c.a, .{ .field = @intCast(i), .offset = off, .size = fm.size, .alignment = fitted, .natural = fm.alignment });
             // An empty array with an Offset doesn't move the next field
             if (fm.size > 0 or given == null) cursor = off + fm.size;
@@ -352,11 +352,11 @@ const Layouter = struct {
                 ok = false;
                 continue;
             } else .{ .size = 0, .alignment = 1 };
-            var own = if (pack) |n| @min(fm.alignment, n) else fm.alignment;
-            if (try l.power(f.attributes, l.attrs.alignment, p, f.source)) |n| own = @max(own, n);
-            try placed.append(l.c.a, .{ .field = @intCast(i), .offset = 0, .size = fm.size, .alignment = own, .natural = fm.alignment });
+            var field_align = if (pack) |n| @min(fm.alignment, n) else fm.alignment;
+            if (try l.power(f.attributes, l.attrs.alignment, p, f.source)) |n| field_align = @max(field_align, n);
+            try placed.append(l.c.a, .{ .field = @intCast(i), .offset = 0, .size = fm.size, .alignment = field_align, .natural = fm.alignment });
             size = @max(size, fm.size);
-            alignment = @max(alignment, own);
+            alignment = @max(alignment, field_align);
         }
         if (!ok) return null;
         const payload = std.mem.alignForward(u64, tag.size, alignment);

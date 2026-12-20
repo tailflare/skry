@@ -1150,9 +1150,9 @@ test "what's internal is its library's" {
     try testing.expectEqual(null, (try severalWith(a, &.{ outside, user }, options)).unit.find("L.S"));
 
     // The unit's own, given only for what they give, still give it to each other
-    const own: check.Input = .{ .path = "a.skry", .outside = true, .source = "namespace L;\ninternal struct S { x: u8 }" };
-    const own_also: check.Input = .{ .path = "b.skry", .outside = true, .source = "namespace L;\ninternal struct Uses { s: S }" };
-    try testing.expect((try severalWith(a, &.{ own, own_also }, options)).unit.find("L.Uses") != null);
+    const first: check.Input = .{ .path = "a.skry", .outside = true, .source = "namespace L;\ninternal struct S { x: u8 }" };
+    const second: check.Input = .{ .path = "b.skry", .outside = true, .source = "namespace L;\ninternal struct Uses { s: S }" };
+    try testing.expect((try severalWith(a, &.{ first, second }, options)).unit.find("L.Uses") != null);
 
     // Each library can have one of a name
     const mine: check.Input = .{ .path = "user.skry", .source = "namespace L;\ninternal struct S { y: u64 }\ninternal struct T { s: S }" };

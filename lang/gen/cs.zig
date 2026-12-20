@@ -601,12 +601,12 @@ const Gen = struct {
         g: *Gen,
 
         pub fn name(n: Named, x: Unit.DeclId) Error![]const u8 {
-            return n.g.own(x);
+            return n.g.shortName(x);
         }
     };
 
     /// Its name where it's declared, with its tags, like `Status_Kai`.
-    fn own(g: *Gen, x: Unit.DeclId) Error![]const u8 {
+    fn shortName(g: *Gen, x: Unit.DeclId) Error![]const u8 {
         const plain = (try g.place(x)).name;
         const b = if (g.d(x).kind == .attribute) try g.print("{s}Locator", .{std.mem.trimStart(u8, plain, "@")}) else plain;
         const rel = g.rel[@backingInt(x)];
@@ -644,15 +644,15 @@ const Gen = struct {
     fn pathAs(g: *Gen, x: Unit.DeclId, suffix: []const u8) Error![]const u8 {
         if (shared.isOpenTrait(g.u, x)) {
             const of = if (g.d(x).instance) |i| i.of else x;
-            return g.print("{s}{s}{s}{s}", .{ try g.nsPath((try g.place(of)).ns), try g.own(of), suffix, try g.typeArgs(x) });
+            return g.print("{s}{s}{s}{s}", .{ try g.nsPath((try g.place(of)).ns), try g.shortName(of), suffix, try g.typeArgs(x) });
         }
-        return g.print("{s}{s}{s}", .{ try g.nsPath((try g.place(x)).ns), try g.own(x), suffix });
+        return g.print("{s}{s}{s}", .{ try g.nsPath((try g.place(x)).ns), try g.shortName(x), suffix });
     }
 
     /// A trait's table or thunks, shared by every instance.
     fn sharedPath(g: *Gen, x: Unit.DeclId, suffix: []const u8) Error![]const u8 {
         const of = if (shared.isOpenTrait(g.u, x)) (if (g.d(x).instance) |i| i.of else x) else x;
-        return g.print("{s}{s}{s}", .{ try g.nsPath((try g.place(of)).ns), try g.own(of), suffix });
+        return g.print("{s}{s}{s}", .{ try g.nsPath((try g.place(of)).ns), try g.shortName(of), suffix });
     }
 
     /// `<T>` for a generic trait, `<uint>` for an instance, else nothing.
@@ -821,9 +821,9 @@ const Gen = struct {
                 continue;
             }
             const lowered = try g.ty(p.type);
-            const own_ = try g.ty(o.type);
-            try decls.print(g.a, "{s}{s} {s}{s}", .{ comma, own_, n, if (asked == null) try g.default(sig, i) else "" });
-            try passed.print(g.a, ", {s}", .{if (casts) try g.bitCast(n, own_, lowered) else try g.untyped(n, p.type)});
+            const as_type = try g.ty(o.type);
+            try decls.print(g.a, "{s}{s} {s}{s}", .{ comma, as_type, n, if (asked == null) try g.default(sig, i) else "" });
+            try passed.print(g.a, ", {s}", .{if (casts) try g.bitCast(n, as_type, lowered) else try g.untyped(n, p.type)});
             try unpacked.print(g.a, "{s}{s}", .{ comma, try g.typed(n, p.type) });
         }
         var ret = try g.ty(its.ret);
@@ -1015,7 +1015,7 @@ const Gen = struct {
     fn openFn(g: *Gen, t: Unit.TypeId, f: Unit.Signature) Error![]const u8 {
         const of = g.generic orelse return g.unsupported("a generic's function outside the generic");
         var name: std.ArrayList(u8) = .empty;
-        try name.print(g.a, "{s}_", .{try g.own(of)});
+        try name.print(g.a, "{s}_", .{try g.shortName(of)});
         shared.mangle(g.a, g.u, &name, t, Named{ .g = g }) catch |err| switch (err) {
             error.Unsupported => return g.unsupported("C# names a fn value only of plain types"),
             else => |e| return e,
@@ -1362,7 +1362,7 @@ const Gen = struct {
 
     fn body(g: *Gen, x: Unit.DeclId, lay: Unit.Layout, v: usize) Error![]const u8 {
         const decl_ = g.d(x);
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         var out: std.ArrayList(u8) = .empty;
         var nested: std.ArrayList(u8) = .empty;
         var members: std.ArrayList(u8) = .empty;
@@ -1423,7 +1423,7 @@ const Gen = struct {
                             },
                         };
                         try members.print(g.a, "\n    /// Null if it's another.\n    public readonly {s} as_{s}() => tag == {s}.{s} ? payload.{s} : null;\n", .{
-                            held, f.name, try g.ty(b), try g.member(f.name, try g.own(g.resolved(b).decl)), m,
+                            held, f.name, try g.ty(b), try g.member(f.name, try g.shortName(g.resolved(b).decl)), m,
                         });
                     }
                 } else try members.appendSlice(g.a, fields.items);
@@ -1449,7 +1449,7 @@ const Gen = struct {
 
     /// Without a size it's only used through pointers. With one it's bytes.
     fn opaque_(g: *Gen, x: Unit.DeclId, v: usize) Error!?[]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         if (g.d(x).layout.len == 0) return try g.print("public struct {s}\n{{\n}}\n", .{n});
         const lay = g.d(x).layout[v] orelse return null;
         return try g.print("{s}public struct {s}\n{{\n}}\n", .{ try g.layoutAttr(lay), n });
@@ -1458,7 +1458,7 @@ const Gen = struct {
     /// Writes a bitfield as a number, with a property per field.
     fn bitfield(g: *Gen, x: Unit.DeclId, c: Unit.Container, v: usize) Error!?[]const u8 {
         const lay = g.d(x).layout[v] orelse return null;
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         const b = try g.ty(c.base.?);
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "public struct {s}\n{{\n    public {s} Value;\n", .{ n, b });
@@ -1507,7 +1507,7 @@ const Gen = struct {
 
     /// Writes a C# enum.
     fn enumOn(g: *Gen, x: Unit.DeclId, e: Unit.Enum, v: usize) Error![]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "public enum {s} : {s}\n{{\n", .{ n, try g.ty(e.backing) });
         const int = g.typeOf(e.backing).int;
@@ -1521,7 +1521,7 @@ const Gen = struct {
 
     /// A struct around its real type, in `Value`.
     fn thin(g: *Gen, x: Unit.DeclId, t: Unit.Thin) Error![]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         const b = try g.ty(t.backing);
         return g.print("public unsafe struct {s}\n{{\n    public {s} Value;\n\n    public {s}({s} value) => Value = value;\n\n    public static explicit operator {s}({s} x) => new {s}(x);\n\n    public static explicit operator {s}({s} x) => x.Value;\n}}\n", .{ n, b, n, b, n, b, n, b, n });
     }
@@ -1529,7 +1529,7 @@ const Gen = struct {
     // Values
 
     fn constant(g: *Gen, x: Unit.DeclId, k: anytype) Error![]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         const t = try g.ty(k.type);
         g.lasts = true;
         defer g.lasts = false;
@@ -1604,7 +1604,7 @@ const Gen = struct {
                 else => quoted(g.a, s),
             },
             .member => |m| switch (r) {
-                .decl => |e| g.print("{s}.{s}", .{ try g.path(e), try g.member(g.d(e).kind.@"enum".members[m].name, try g.own(e)) }),
+                .decl => |e| g.print("{s}.{s}", .{ try g.path(e), try g.member(g.d(e).kind.@"enum".members[m].name, try g.shortName(e)) }),
                 else => g.unsupported("C# writes an enum's member only as that enum"),
             },
             .fields => |fields| g.structExpr(t, fields),
@@ -1662,7 +1662,7 @@ const Gen = struct {
             else => return g.unsupported("C# writes a value with fields only of a struct"),
         };
         const all = g.d(owner).kind.@"struct".fields;
-        const on = try g.own(owner);
+        const on = try g.shortName(owner);
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "new {s} {{ ", .{try g.path(owner)});
         for (fields, 0..) |f, i| {
@@ -1690,7 +1690,7 @@ const Gen = struct {
     /// Writes a Skry trait, with a call for each function, and an interface and `From` to implement it.
     fn object(g: *Gen, x: Unit.DeclId, v: usize) Error![]const u8 {
         const t = g.d(x).kind.trait;
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         const can = g.implementable(x);
         const saved = g.generic;
         defer g.generic = saved;
@@ -1839,7 +1839,7 @@ const Gen = struct {
     const Lookup = struct { before: []const u8 = "", call: []const u8 };
 
     fn lookup(g: *Gen, x: Unit.DeclId, found: Unit.Found, v: usize) Error!?Lookup {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         switch (found) {
             .@"export" => |e| {
                 const at = shared.exportOn(e, v) orelse return null;
@@ -1862,7 +1862,7 @@ const Gen = struct {
     fn where(g: *Gen, at: Unit.Attribute, v: usize) Error!?[]const u8 {
         const fields = g.d(at.decl).kind.attribute.fields;
         const values = try shared.attributeArgs(g.a, g.u, at, v) orelse return null;
-        const owner = try g.own(at.decl);
+        const owner = try g.shortName(at.decl);
         // Kept in a static
         const was = g.lasts;
         g.lasts = true;
@@ -1889,7 +1889,7 @@ const Gen = struct {
 
     /// Writes `X_find` and `X`, or a `DllImport` if it's linked. C# can't call variadics, so they only get `X_find`.
     fn function(g: *Gen, x: Unit.DeclId, sig: Unit.Signature, found: Unit.Found, v: usize) Error!?[]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         var out: std.ArrayList(u8) = .empty;
         const linked = g.options.linked.has(g.u, found) and !sig.variadic;
         if (linked) {
@@ -1938,7 +1938,7 @@ const Gen = struct {
 
     /// Writes `X_find` and `X` for a static. C# can't link data, so it's always looked up.
     fn static(g: *Gen, x: Unit.DeclId, t: Unit.TypeId, found: Unit.Found, v: usize) Error!?[]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         const tt = try g.staticType(t);
         const l = try g.lookup(x, found, v) orelse return null;
         return try g.print(
@@ -1964,14 +1964,14 @@ const Gen = struct {
 
     /// Writes a `[Loads]` table: a struct of pointers, `Load`, `has_X`, and a call for each.
     fn table(g: *Gen, x: Unit.DeclId, t: Unit.Table, v: usize) Error![]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         var fields: std.ArrayList(u8) = .empty;
         var loads: std.ArrayList(u8) = .empty;
         var calls: std.ArrayList(u8) = .empty;
         const loader = g.d(t.loader).kind.function.signature;
         // Takes what the loader does, apart from the name
         const lead = try g.paramList(.{ .params = loader.params[0 .. loader.params.len - 1], .ret = loader.ret });
-        const loader_path = try g.print("{s}.{s}", .{ try g.globals((try g.place(t.loader)).ns), try g.own(t.loader) });
+        const loader_path = try g.print("{s}.{s}", .{ try g.globals((try g.place(t.loader)).ns), try g.shortName(t.loader) });
         for (t.functions) |f| if (g.d(f).only.contains(v)) {
             const sig = g.d(f).kind.function.signature;
             const field = try g.member(shared.lastName(g.d(f).name), n);
@@ -1997,7 +1997,7 @@ const Gen = struct {
     /// Writes a COM or Virtual trait: its table, its calls, and `Make` to implement it.
     fn interface(g: *Gen, x: Unit.DeclId, v: usize) Error![]const u8 {
         const t = g.d(x).kind.trait;
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         const slots = try shared.slots(g.a, g.u, x, v);
         const base_trait = shared.baseTrait(g.u, x);
         const first: u32 = if (base_trait) |b| g.d(b).kind.trait.slots else 0;
@@ -2012,7 +2012,7 @@ const Gen = struct {
             try fills.print(g.a, "        {s}_Thunks.Fill(&t->@base);\n", .{try g.path(b)});
         }
         const self = try g.print("(({s}*)" ++ unsafe_ ++ ".AsPointer(ref this))", .{n});
-        var own_names: std.hash_map.String(void) = .empty;
+        var named: std.hash_map.String(void) = .empty;
         for (slots[first..], first..) |maybe, i| {
             const m = maybe orelse {
                 try fields.print(g.a, "    public nint _slot{d};\n", .{i});
@@ -2021,7 +2021,7 @@ const Gen = struct {
             if (m.signature.variadic) return g.unsupported("a trait's function can't be variadic");
             const mn = try g.member(m.name, vt);
             const cn = try g.member(m.name, n);
-            try own_names.put(g.a, cn, {});
+            try named.put(g.a, cn, {});
             const params = try g.paramList(m.signature);
             const after = g.u.resultAfterSelf(m.signature.ret, v);
             const rt = try g.ty(m.signature.ret);
@@ -2053,7 +2053,7 @@ const Gen = struct {
         if (base_trait) |b| for (slots[0..first]) |maybe| {
             const m = maybe orelse continue;
             const cn = try g.member(m.name, n);
-            if ((try own_names.getOrPut(g.a, cn)).found_existing) continue;
+            if ((try named.getOrPut(g.a, cn)).found_existing) continue;
             const params = try g.paramList(m.signature);
             try calls.print(g.a, "\n    public {s} {s}({s}) => (({s}*)" ++ unsafe_ ++ ".AsPointer(ref this))->{s}({s});\n", .{
                 try g.ty(m.signature.ret), cn, params.decls, try g.path(b), cn, params.names,
@@ -2083,7 +2083,7 @@ const Gen = struct {
     /// Writes a tool's `[Locates]` attribute: its struct, `SetLocator` and `Find`. `At` becomes `AtLocator`, so names don't clash.
     fn scheme(g: *Gen, x: Unit.DeclId, at: Unit.AttributeDecl) Error!?[]const u8 {
         if (!at.isLocator()) return null;
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         var fields: std.ArrayList(u8) = .empty;
         for (at.fields) |f| if (f.type) |t| try fields.print(g.a, "    public {s} {s};\n", .{ try g.ty(t), try g.member(f.name, n) });
         return try g.print(

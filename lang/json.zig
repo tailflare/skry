@@ -251,13 +251,13 @@ test "a unit as JSON without other libraries' declarations" {
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, out.written(), .{});
     const files = parsed.object.get("files").?.array.items;
     const decls = parsed.object.get("decls").?.array.items;
-    var own: usize = 0;
+    var ours: usize = 0;
     for (decls) |d| {
         const file = files[@intCast(d.object.get("source").?.object.get("file").?.integer)].object;
         const theirs = file.get("library") != null and d.object.get("instance") == null;
         try std.testing.expectEqual(!theirs, d.object.get("kind") != null);
-        if (std.mem.eql(u8, d.object.get("name").?.string, "Pos")) own += @intFromBool(!theirs);
+        if (std.mem.eql(u8, d.object.get("name").?.string, "Pos")) ours += @intFromBool(!theirs);
     }
-    try std.testing.expectEqual(1, own);
+    try std.testing.expectEqual(1, ours);
     for (files) |f| try std.testing.expectEqual(f.object.get("library") == null, f.object.get("source") != null);
 }

@@ -10,12 +10,12 @@ int example_use(void) {
     Example_Flags flags = 0;
     flags = Example_Flags_set_level(flags, 5);
     Example_Tagged tagged = { Example_Kind_float, { .float_ = 1.0 } };
-    Example_Own own = { 0 };
-    own.got.error = Example_Fail_busy;
-    own.hp = (Skry_Opt_u32)SKRY_SOME(3);
+    Example_Builtins builtins = { 0 };
+    builtins.got.error = Example_Fail_busy;
+    builtins.hp = (Skry_Opt_u32)SKRY_SOME(3);
     static const uint32_t three[] = { 1, 2, 3 };
-    own.items = (Skry_Slice_cu32)SKRY_ITEMS(three);
+    builtins.items = (Skry_Slice_cu32)SKRY_ITEMS(three);
     Example_Text text = { .s = SKRY_TEXT("hi") };
     text.s = Skry_String_from(text.s.len == 2 ? "abc" : NULL);
-    return Example_Flags_level(flags) + (int)*Example_Tagged_as_float(&tagged) + (Example_Tagged_as_int(&tagged) != NULL) + (int)own.got.error + (int)Example_count + (int)Example_primes.len + (int)Example_shelf.books.ptr[1].pages + (int)own.items.len + (int)own.hp.value + (int)text.s.len;
+    return Example_Flags_level(flags) + (int)*Example_Tagged_as_float(&tagged) + (Example_Tagged_as_int(&tagged) != NULL) + (int)builtins.got.error + (int)Example_count + (int)Example_primes.len + (int)Example_shelf.books.ptr[1].pages + (int)builtins.items.len + (int)builtins.hp.value + (int)text.s.len;
 }

@@ -293,8 +293,8 @@ fn dropped(data: ?*anyopaque) void {
         defer rtz.leave(g.owner);
         g.into(it, struct {
             fn run(each: *Guard) void {
-                const own: [*]const usize = @ptrFromInt(each.original[1]);
-                const drop_fn: *const fn (?*anyopaque) callconv(.c) void = @ptrFromInt(own[0]);
+                const drop_table: [*]const usize = @ptrFromInt(each.original[1]);
+                const drop_fn: *const fn (?*anyopaque) callconv(.c) void = @ptrFromInt(drop_table[0]);
                 drop_fn(@ptrFromInt(each.original[0]));
             }
         }.run);

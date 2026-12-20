@@ -54,7 +54,7 @@ static Calls_Span SKRY_SYSTEM counter_range(Calls_ICounter *self) {
 }
 #endif
 
-static Calls_Span *SKRY_SYSTEM counter_kept(Calls_ICounter *self) { return (Calls_Span *)&((Counter *)self)->refs; }
+static Calls_Span *SKRY_SYSTEM counter_span(Calls_ICounter *self) { return (Calls_Span *)&((Counter *)self)->refs; }
 
 static const Calls_ICounter_Vtbl counter_vtbl = {
     .QueryInterface = counter_query,
@@ -63,7 +63,7 @@ static const Calls_ICounter_Vtbl counter_vtbl = {
     .add = counter_add,
     .total = counter_total,
     .range = counter_range,
-    .kept = counter_kept,
+    .span = counter_span,
 };
 
 /* A C++ class's table, thiscall on 32-bit Windows. */
@@ -115,7 +115,7 @@ int main(void) {
     CHECK(Calls_ICounter_total(c) == 5);
     Calls_Span span = Calls_ICounter_range(c);
     CHECK(span.lo == 1 && span.hi == 5);
-    CHECK(Calls_ICounter_kept(c)->hi == 5);
+    CHECK(Calls_ICounter_span(c)->hi == 5);
     uint8_t *again = NULL;
     CHECK(Calls_ICounter_QueryInterface(c, &Calls_IUnknown_IID, &again) == 0 && again == (uint8_t *)c);
     CHECK(Calls_ICounter_Release(c) == 1);

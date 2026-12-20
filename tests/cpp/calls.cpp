@@ -37,7 +37,7 @@ struct Counter final : Calls::ICounter {
 #else
     Calls::Span SKRY_SYSTEM range() override { return { refs, sum }; }
 #endif
-    Calls::Span *SKRY_SYSTEM kept() override { return reinterpret_cast<Calls::Span *>(&refs); }
+    Calls::Span *SKRY_SYSTEM span() override { return reinterpret_cast<Calls::Span *>(&refs); }
 };
 
 struct Square final : Calls::Shape {
@@ -67,7 +67,7 @@ static void against_msvc() {
     CHECK(c->add(3) == 5 && c->total() == 5);
     Calls::Span span = c->range();
     CHECK(span.lo == 1 && span.hi == 5);
-    CHECK(c->kept()->hi == 5);
+    CHECK(c->span()->hi == 5);
     alignas(16) uintptr_t square_at[4];
     Calls::Shape *s = skry_oracle_square(square_at, 3);
     CHECK(s->area(2) == 18 && s->bounds().hi == 3);
@@ -101,7 +101,7 @@ int main() {
     CHECK(c->add(3) == 5 && c->total() == 5);
     Calls::Span span = c->range();
     CHECK(span.lo == 1 && span.hi == 5);
-    CHECK(c->kept()->hi == 5);
+    CHECK(c->span()->hi == 5);
     uint8_t *again = nullptr;
     CHECK(c->QueryInterface(&Calls::IUnknown::IID, &again) == 0 && again == reinterpret_cast<uint8_t *>(c));
     CHECK(c->Release() == 1);

@@ -273,24 +273,24 @@ pub const Checker = struct {
         for (items) |*item| switch (item.kind) {
             .namespace => |ns| {
                 const inner = try join(c.a, scope.path, ns.name);
-                const own = try attributes.lower(c, file, scope.*, item.attributes, null, scope.only);
+                const lowered = try attributes.lower(c, file, scope.*, item.attributes, null, scope.only);
                 const visibility = item.visibility orelse scope.visibility;
                 var table = scope.table;
                 for (item.attributes) |a| if (a.name.len == 1 and std.mem.eql(u8, a.name[0], "Loads")) {
                     if (ns.items == null) try c.fail(file, a.at, "a table needs braces, like namespace Device {{ ... }}", .{});
                     var at_ns = scope.*;
-                    at_ns.only = own.only;
+                    at_ns.only = lowered.only;
                     at_ns.visibility = visibility;
                     table = try c.add(.{ .table = a }, file, at_ns, ns.name, item.at);
                 };
                 const inside_at: u32 = @intCast(c.namespaces.items.len);
                 try c.namespaces.append(c.a, .{ .item = item, .file = file, .scope = scope.*, .name = try std.mem.join(c.a, ".", inner), .parent = at });
                 if (ns.items) |inside| {
-                    var nested: Scope = .{ .path = inner, .uses = scope.uses, .only = own.only, .visibility = visibility, .table = table };
+                    var nested: Scope = .{ .path = inner, .uses = scope.uses, .only = lowered.only, .visibility = visibility, .table = table };
                     try c.collectItems(file, &nested, inside, inside_at);
                 } else {
                     scope.path = inner;
-                    scope.only = own.only;
+                    scope.only = lowered.only;
                     scope.visibility = visibility;
                     at = inside_at;
                 }
@@ -318,7 +318,7 @@ pub const Checker = struct {
                 var filled: Filled = .fresh;
                 const id = try c.addFilling(.{ .item = item }, file, its, name, item.at, &filled);
                 if (filled == .fresh) try c.namespaces.items[at].decls.append(c.a, id);
-                if (filled == .kept) continue;
+                if (filled == .absorbed) continue;
                 switch (item.kind) {
                     .container => |x| try c.collectMembers(file, its, item, name, id, x.members),
                     .opaque_ => |x| try c.collectMembers(file, its, item, name, id, x.members),
@@ -444,7 +444,7 @@ pub const Checker = struct {
         filled,
 
         /// It was imported and is filled by the one there, or it was declared twice.
-        kept,
+        absorbed,
     };
 
     /// Like `add`, where an extern declaration and one with a body, in one library, are one.
@@ -486,7 +486,7 @@ pub const Checker = struct {
                 if (!got.found_existing) got.value_ptr.* = other.?;
                 const was = got.value_ptr.*;
                 if (filled) |f| {
-                    f.* = .kept;
+                    f.* = .absorbed;
                     const p = &c.pending.items[@backingInt(was)];
                     const now_extern = isExtern(item);
                     const full_file = if (now_extern) p.file else file;
@@ -591,30 +591,30 @@ pub const Checker = struct {
         c.current = id;
         const pending = p.*;
         // Attributes first, as they say where it is
-        var own: attributes.Lowered = .{ .only = pending.scope.only };
+        var lowered: attributes.Lowered = .{ .only = pending.scope.only };
         switch (pending.item) {
             .item => |item| {
-                own = try attributes.lower(c, pending.file, pending.scope, item.attributes, place(item), pending.scope.only);
+                lowered = try attributes.lower(c, pending.file, pending.scope, item.attributes, place(item), pending.scope.only);
                 c.decls.items[@backingInt(id)].doc = item.doc;
             },
             .instance => |of| {
                 const d = c.decls.items[@backingInt(of)];
                 const found = try calls.found(c, d, null, false);
-                own.only = d.only;
-                if (found) |f| own.list = d.attributes[f.located..][0..1];
+                lowered.only = d.only;
+                if (found) |f| lowered.list = d.attributes[f.located..][0..1];
                 c.decls.items[@backingInt(id)].doc = "The one there is.";
             },
             .inline_container, .table => {},
         }
-        c.decls.items[@backingInt(id)].only = own.only;
-        c.decls.items[@backingInt(id)].attributes = own.list;
+        c.decls.items[@backingInt(id)].only = lowered.only;
+        c.decls.items[@backingInt(id)].attributes = lowered.list;
         var kind = try c.lowerKind(pending);
         if (kind == .attribute) {
-            kind.attribute.on = own.on;
-            kind.attribute.within = own.within;
-            kind.attribute.locates = own.locates;
+            kind.attribute.on = lowered.on;
+            kind.attribute.within = lowered.within;
+            kind.attribute.locates = lowered.locates;
             // Finding things takes code, so a name makes no sense here
-            if (own.locates) for (kind.attribute.fields) |f| if (c.isNamed(f.type.?))
+            if (lowered.locates) for (kind.attribute.fields) |f| if (c.isNamed(f.type.?))
                 try c.fail(f.source.file, f.source.at, "an attribute that Locates can't have a name", .{});
         }
         c.decls.items[@backingInt(id)].kind = kind;
@@ -679,15 +679,15 @@ pub const Checker = struct {
         // Where each one ended up in `out`
         const places = try c.a.alloc(?u32, c.namespaces.items.len);
         for (c.namespaces.items, places) |*ns, *to| {
-            const own: attributes.Lowered = if (ns.item) |item| try attributes.lower(c, ns.file, ns.scope, item.attributes, .namespace, ns.scope.only) else .{ .only = ns.scope.only };
+            const lowered: attributes.Lowered = if (ns.item) |item| try attributes.lower(c, ns.file, ns.scope, item.attributes, .namespace, ns.scope.only) else .{ .only = ns.scope.only };
             const parent = if (ns.parent) |p| places[p] else null;
-            ns.used = !c.inputs[ns.file].outside and (ns.code.items.len > 0 or own.list.len > 0 or c.makes(ns) or if (ns.parent) |p| c.namespaces.items[p].used else false);
+            ns.used = !c.inputs[ns.file].outside and (ns.code.items.len > 0 or lowered.list.len > 0 or c.makes(ns) or if (ns.parent) |p| c.namespaces.items[p].used else false);
             to.* = null;
             if (!ns.used) continue;
             to.* = @intCast(out.items.len);
             const code = try c.a.alloc(Unit.Code, ns.code.items.len);
             for (ns.code.items, code) |item, *x| {
-                const its = try attributes.lower(c, ns.file, ns.scope, item.attributes, .code, own.only);
+                const its = try attributes.lower(c, ns.file, ns.scope, item.attributes, .code, lowered.only);
                 x.* = codeOf(item.kind.code, ns.file, its.only);
                 x.doc = item.doc;
                 x.attributes = its.list;
@@ -697,8 +697,8 @@ pub const Checker = struct {
                 .doc = if (ns.item) |item| item.doc else null,
                 .source = .{ .file = ns.file, .at = if (ns.item) |item| item.at else 0 },
                 .parent = parent,
-                .only = own.only,
-                .attributes = own.list,
+                .only = lowered.only,
+                .attributes = lowered.list,
                 .decls = ns.decls.items,
                 .code = code,
             });
@@ -757,7 +757,7 @@ pub const Checker = struct {
                 return error.CheckFailed;
             } else .{ .function = .{
                 .signature = sig: {
-                    const sig = try c.signature(p, x.params, x.variadic, x.ret, try calls.convention(c, c.ownAttributes()) orelse .c);
+                    const sig = try c.signature(p, x.params, x.variadic, x.ret, try calls.convention(c, c.declAttributes()) orelse .c);
                     break :sig if (c.this_of.get(c.current)) |of| try c.withThis(p, sig, of) else sig;
                 },
                 .found = try calls.found(c, c.decls.items[@backingInt(c.current)], p.scope.table, x.code != null) orelse undefined,
@@ -780,14 +780,14 @@ pub const Checker = struct {
     }
 
     /// The current declaration's attributes.
-    fn ownAttributes(c: *Checker) []const Unit.Attribute {
+    fn declAttributes(c: *Checker) []const Unit.Attribute {
         return c.decls.items[@backingInt(c.current)].attributes;
     }
 
     /// An alias's type, with any calling convention it has.
     fn aliased(c: *Checker, p: Pending, written: *const Ast.Type) Error!Unit.TypeId {
         const t = try c.typeOf(p, written, null);
-        const conv = try calls.convention(c, c.ownAttributes()) orelse return t;
+        const conv = try calls.convention(c, c.declAttributes()) orelse return t;
         var sig = switch (c.types.items[@backingInt(t)]) {
             .function => |s| s,
             .pointer => |ptr| switch (c.types.items[@backingInt(ptr.child)]) {
@@ -829,10 +829,10 @@ pub const Checker = struct {
                 continue;
             }
             if (f.bits != null) try c.fail(p.file, m.at, "write an inline bitfield like `name: bitfield: u32 {{ ... }}`", .{});
-            const own = try attributes.lower(c, p.file, p.scope, m.attributes, .field, c.here());
-            var only = own.only;
+            const lowered = try attributes.lower(c, p.file, p.scope, m.attributes, .field, c.here());
+            var only = lowered.only;
             // With an offset on only some variants, the field's only on those
-            if (c.attributeNamed(own.list, "Skry.Offset")) |a| {
+            if (c.attributeNamed(lowered.list, "Skry.Offset")) |a| {
                 var keyed = try targets.none(c);
                 for (a.args) |arg| keyed = try targets.either(c, keyed, arg.when orelse break) else only = try targets.both(c, only, keyed);
             }
@@ -845,7 +845,7 @@ pub const Checker = struct {
                 .width = if (f.width) |w| try c.width(p, w) else null,
                 .default = if (f.default) |e| if (t) |ft| try values.of(c, p.file, p.scope, e, ft) else null else null,
                 .only = only,
-                .attributes = own.list,
+                .attributes = lowered.list,
             });
         }
         for (fields.items) |f| {
@@ -907,8 +907,8 @@ pub const Checker = struct {
             if (!fits(v, whole)) try c.fail(p.file, m.at, "{d} doesn't fit {s}{d}", .{ v, if (whole.signed) "i" else "u", whole.bits });
             if (is_error and v == 0) try c.fail(p.file, m.at, "an error can't be 0, as that means no error", .{});
             for (members.items) |o| if (std.mem.eql(u8, o.name, m.name)) try c.fail(p.file, m.at, "{s} is in it twice", .{m.name});
-            const own = try attributes.lower(c, p.file, p.scope, m.attributes, .member, c.here());
-            try members.append(c.a, .{ .name = m.name, .doc = m.doc, .source = .{ .file = p.file, .at = m.at }, .value = v, .only = own.only, .attributes = own.list });
+            const lowered = try attributes.lower(c, p.file, p.scope, m.attributes, .member, c.here());
+            try members.append(c.a, .{ .name = m.name, .doc = m.doc, .source = .{ .file = p.file, .at = m.at }, .value = v, .only = lowered.only, .attributes = lowered.list });
             next = v + 1;
         }
         const e: Unit.Enum = .{ .backing = backing, .members = members.items };
@@ -928,18 +928,18 @@ pub const Checker = struct {
 
     fn trait(c: *Checker, outer: Pending, x: Ast.Interface) Error!Unit.Decl.Kind {
         const outer_ = try generics.enter(c, outer, x.generics);
-        const own = c.ownAttributes();
+        const declared = c.declAttributes();
         const at = c.decls.items[@backingInt(c.current)].source;
         var dispatch: Unit.Trait.Dispatch = .object;
         var iid: ?Unit.Guid = null;
-        if (c.attributeNamed(own, "Skry.Iid")) |a| {
+        if (c.attributeNamed(declared, "Skry.Iid")) |a| {
             dispatch = .com;
             iid = Unit.Guid.parse(a.args[0].value.string) orelse blk: {
                 try c.fail(a.source.file, a.source.at, "an Iid should look like \"00000000-0000-0000-C000-000000000046\"", .{});
                 break :blk null;
             };
         }
-        if (c.attributeNamed(own, "Skry.Virtual")) |a| {
+        if (c.attributeNamed(declared, "Skry.Virtual")) |a| {
             if (dispatch == .com) try c.fail(a.source.file, a.source.at, "a COM interface doesn't need Virtual", .{});
             dispatch = .virtual;
         }
@@ -971,12 +971,12 @@ pub const Checker = struct {
         if (dispatch != .object and bases.items.len > 1) try c.fail(at.file, at.at, "a {t} trait can only have one base", .{dispatch});
         var functions: std.ArrayList(Unit.Trait.Method) = .empty;
         // The method's convention, else the trait's, else COM's own
-        const conv: Unit.Convention = try calls.convention(c, own) orelse if (dispatch == .com) .system else .c;
+        const conv: Unit.Convention = try calls.convention(c, declared) orelse if (dispatch == .com) .system else .c;
         for (x.members) |m| switch (m.kind) {
             .function => |f| {
                 if (f.is_static and dispatch != .object) try c.fail(p.file, m.at, "a COM or Virtual trait can't have static functions", .{});
-                const attrs = try attributes.lower(c, p.file, p.scope, m.attributes, .method, c.here());
-                if (c.attributeNamed(attrs.list, "Skry.Slot")) |a| {
+                const lowered = try attributes.lower(c, p.file, p.scope, m.attributes, .method, c.here());
+                if (c.attributeNamed(lowered.list, "Skry.Slot")) |a| {
                     const slot = a.args[0].value.int;
                     if (dispatch == .object) try c.fail(a.source.file, a.source.at, "Slot only works in COM and Virtual traits", .{});
                     if (slot < next) try c.fail(a.source.file, a.source.at, "slot {d} is taken; the next is {d}", .{ slot, next });
@@ -984,7 +984,7 @@ pub const Checker = struct {
                 }
                 const in, const params, const asked, const types = if (f.generics.len > 0) try generics.function(c, p, f) else .{ p, f.params, p, &.{} };
                 if (types.len > 0 and dispatch != .object) try c.fail(p.file, m.at, "a COM or Virtual trait can't have generic functions", .{});
-                const convention = try calls.convention(c, attrs.list) orelse conv;
+                const convention = try calls.convention(c, lowered.list) orelse conv;
                 const method: Unit.Trait.Method = .{
                     .name = f.name[f.name.len - 1],
                     .doc = m.doc,
@@ -992,14 +992,14 @@ pub const Checker = struct {
                     .signature = try c.signature(in, params, f.variadic, f.ret, convention),
                     .generics = types,
                     .asked = if (types.len > 0) try c.signature(asked, params, f.variadic, f.ret, convention) else null,
-                    .only = attrs.only,
-                    .attributes = attrs.list,
+                    .only = lowered.only,
+                    .attributes = lowered.list,
                     .slot = next,
                     .static = f.is_static,
                 };
                 try functions.append(c.a, method);
                 next += 1;
-                const parks = c.attributeNamed(attrs.list, "Skry.Parks") orelse continue;
+                const parks = c.attributeNamed(lowered.list, "Skry.Parks") orelse continue;
                 if (dispatch != .object) try c.fail(parks.source.file, parks.source.at, "Parks doesn't work in COM and Virtual traits", .{});
                 if (c.isPromise(method.signature.ret)) try c.fail(parks.source.file, parks.source.at, "an async function can't have Parks", .{});
                 const at_index: u32 = @intCast(functions.items.len - 1);
@@ -1008,7 +1008,7 @@ pub const Checker = struct {
                 version.name = try std.fmt.allocPrint(c.a, "{s}Async", .{method.name});
                 version.signature = try c.promised(in, method.signature, f.ret);
                 if (method.asked) |x_| version.asked = try c.promised(asked, x_, f.ret);
-                version.attributes = if (c.attributeNamed(attrs.list, "Skry.Deprecated")) |d| try c.a.dupe(Unit.Attribute, &.{d}) else &.{};
+                version.attributes = if (c.attributeNamed(lowered.list, "Skry.Deprecated")) |d| try c.a.dupe(Unit.Attribute, &.{d}) else &.{};
                 version.slot = next;
                 version.async_of = at_index;
                 for (x.members) |o| if (o.kind == .function and std.mem.eql(u8, o.kind.function.name[o.kind.function.name.len - 1], version.name))

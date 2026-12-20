@@ -81,9 +81,9 @@ pub fn function(c: *Checker, p: Pending, f: Ast.Function) Error!struct { Pending
     }
     var table = p;
     table.scope.env = in;
-    var own = p;
-    own.scope.env = asked;
-    return .{ table, params, own, types };
+    var inner = p;
+    inner.scope.env = asked;
+    return .{ table, params, inner, types };
 }
 
 fn skrys(c: *Checker, at: u32, name: []const u8) Error!*Ast.Type {

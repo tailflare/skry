@@ -25,7 +25,7 @@ struct Counter {
     virtual void SYSTEM gap() {}
     virtual unsigned SYSTEM total() { return sum; }
     virtual Span SYSTEM range() { return {refs, sum}; }
-    virtual Span *SYSTEM kept() { return sum ? reinterpret_cast<Span *>(&refs) : nullptr; }
+    virtual Span *SYSTEM span() { return sum ? reinterpret_cast<Span *>(&refs) : nullptr; }
 };
 
 struct Square {

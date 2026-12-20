@@ -27,7 +27,7 @@ fn usage() noreturn {
 /// `skry zig reflect`: writes the program that gives a program's own types as Skry.
 fn reflect(arena: std.mem.Allocator, io: std.Io, args: anytype) !void {
     const path = args.next() orelse usage();
-    var types: std.ArrayList(skry.zig.Options.Own) = .empty;
+    var types: std.ArrayList(skry.zig.Options.Given) = .empty;
     while (args.next()) |arg| {
         if (!std.mem.eql(u8, arg, "--type")) usage();
         const given = args.next() orelse usage();

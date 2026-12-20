@@ -8,7 +8,7 @@ const zig = @import("zig.zig");
 pub const Error = Writer.Error || error{Unsupported};
 
 /// Writes the program for `types`. If it can't, `note` says why.
-pub fn write(w: *Writer, types: []const zig.Options.Own, note: *[]const u8) Error!void {
+pub fn write(w: *Writer, types: []const zig.Options.Given, note: *[]const u8) Error!void {
     try w.writeAll(head);
     for (types) |t| {
         const dot = std.mem.findScalar(u8, t.is, '.') orelse {

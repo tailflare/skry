@@ -14,18 +14,18 @@ int example_use() {
     Example::Tagged tagged{};
     tagged.tag = Example::Kind::float_;
     tagged.float_ = 1.0;
-    Example::Own own{};
-    own.got = Skry::Result<Example::Fail, uint64_t>::fail(Example::Fail::busy);
-    own.hp = Skry::some(3u);
+    Example::Builtins builtins{};
+    builtins.got = Skry::Result<Example::Fail, uint64_t>::fail(Example::Fail::busy);
+    builtins.hp = Skry::some(3u);
     static const uint32_t three[] = { 1, 2, 3 };
-    own.items = Skry::Slice<const uint32_t>::from(three);
+    builtins.items = Skry::Slice<const uint32_t>::from(three);
     Example::Text text{ Skry::String::from("hi"), 0 };
     text.s = Skry::String::from(text.s.len == 2 ? "abc" : nullptr);
     Example::Window window = Example::none;
     Example::UsesGenerics generics{};
     generics.ring.items[7] = 1;
     uint32_t sum = 0;
-    for (uint32_t x : own.items) sum += x;
-    return flags.level() + int(flags.job()) + int(*tagged.as_float()) + (tagged.as_int() != nullptr) + int(own.got.error) + int(Example::count) + int(Example::primes.len) + int(Example::shelf.books.ptr[1].pages) + int(sum) + int(*own.hp) +
+    for (uint32_t x : builtins.items) sum += x;
+    return flags.level() + int(flags.job()) + int(*tagged.as_float()) + (tagged.as_int() != nullptr) + int(builtins.got.error) + int(Example::count) + int(Example::primes.len) + int(Example::shelf.books.ptr[1].pages) + int(sum) + int(*builtins.hp) +
            int(text.s.len) + int(window) + int(Example::origin.y) + int(Example::IID_Example.data4[7]) + int(Example::greeting.view().size()) + generics.ring.items[7];
 }

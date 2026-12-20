@@ -48,7 +48,7 @@ impl Calls::ICounter_Impl for Counter {
         Calls::Span { lo: self.refs.get(), hi: self.sum.get() }
     }
 
-    fn kept(&self) -> *mut Calls::Span {
+    fn span(&self) -> *mut Calls::Span {
         self.refs.as_ptr().cast()
     }
 }
@@ -93,7 +93,7 @@ fn against_msvc() {
         assert!(c.add(3) == 5 && c.total() == 5);
         let span = c.range();
         assert!(span.lo == 1 && span.hi == 5);
-        assert!((*c.kept()).hi == 5);
+        assert!((*c.span()).hi == 5);
     }
     let mut square_at = [0u128; 2];
     let s = unsafe { &*skry_oracle_square(square_at.as_mut_ptr().cast(), 3.0) };
@@ -134,7 +134,7 @@ fn main() {
         assert!(c.add(3) == 5 && c.total() == 5);
         let span = c.range();
         assert!(span.lo == 1 && span.hi == 5);
-        assert!((*c.kept()).hi == 5);
+        assert!((*c.span()).hi == 5);
         let mut again: *mut u8 = core::ptr::null_mut();
         assert!(c.QueryInterface(&Calls::IUnknown::IID, &mut again) == 0 && again == c as *const _ as *mut u8);
         assert!(c.Release() == 1);

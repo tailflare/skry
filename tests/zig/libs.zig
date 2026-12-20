@@ -3,7 +3,7 @@
 const std = @import("std");
 const shapes = @import("test_shapes");
 const drawing = @import("drawing");
-const own = @import("own");
+const given = @import("given");
 
 comptime {
     @import("refall.zig").refAll(shapes);
@@ -11,10 +11,10 @@ comptime {
     std.debug.assert(@FieldType(drawing.Drawing.Line, "from") == shapes.Shapes.Point);
     std.debug.assert(@FieldType(drawing.Drawing.Index, "names") == @FieldType(shapes.Shapes.Names, "all"));
     std.debug.assert(drawing.Skry.Guid == shapes.Skry.Guid);
-    std.debug.assert(shapes.Shapes.Point == own.Point);
+    std.debug.assert(shapes.Shapes.Point == given.Point);
     // Reflected from the program's own, which it is
-    std.debug.assert(shapes.Shapes.Shade == own.Shade);
-    std.debug.assert(@FieldType(shapes.Shapes.Shaded, "shade") == own.Shade);
+    std.debug.assert(shapes.Shapes.Shade == given.Shade);
+    std.debug.assert(@FieldType(shapes.Shapes.Shaded, "shade") == given.Shade);
     // A generic's instances are the same type in every library
     std.debug.assert(@FieldType(drawing.Drawing.Box, "span") == @FieldType(shapes.Shapes.Span, "ends"));
     std.debug.assert(@FieldType(drawing.Drawing.Box, "corners") == shapes.Shapes.Pair(shapes.Shapes.Point));

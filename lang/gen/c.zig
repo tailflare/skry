@@ -364,7 +364,7 @@ const Gen = struct {
     scope: *Scope,
 
     /// Skry's own types written so far.
-    own: std.hash_map.String(void) = .empty,
+    emitted: std.hash_map.String(void) = .empty,
 
     fn decl(g: *Gen, d: Unit.DeclId) *const Unit.Decl {
         return &g.u.decls[@backingInt(d)];
@@ -505,7 +505,7 @@ const Gen = struct {
             .optional => |c| if (g.nullable(c)) return g.declare(c, inner, quals),
             .array => |arr| return g.declare(arr.child, try std.fmt.allocPrint(g.a, "{s}[{d}]", .{ inner, arr.len }), quals),
             // By value, a function is a fn value
-            .decl => if (g.fnOf(t)) |f| return g.base(try g.ownName(f), inner, quals),
+            .decl => if (g.fnOf(t)) |f| return g.base(try g.madeName(f), inner, quals),
             else => {},
         }
         return g.base(try g.baseName(t), inner, quals);
@@ -529,7 +529,7 @@ const Gen = struct {
 
     /// Declares a function. `first` goes before its parameters, like `T *self`.
     fn function(g: *Gen, f: Unit.Signature, inner: []const u8, with_convention: bool, first: ?[]const u8, names: ?[]const []const u8) Error![]const u8 {
-        const own = names orelse blk: {
+        const named = names orelse blk: {
             const sc = try g.enter();
             defer g.leave(sc);
             try sc.reserve("self");
@@ -537,7 +537,7 @@ const Gen = struct {
         };
         var params: std.ArrayList(u8) = .empty;
         if (first) |x| try params.appendSlice(g.a, x);
-        for (f.params, own, 0..) |p, n, i| {
+        for (f.params, named, 0..) |p, n, i| {
             if (i > 0 or first != null) try params.appendSlice(g.a, ", ");
             try params.appendSlice(g.a, try g.declare(p.type, n, ""));
         }
@@ -583,7 +583,7 @@ const Gen = struct {
             .utf16 => "uint16_t",
             .string => "Skry_String",
             .decl => |d| g.name(d),
-            .optional, .slice, .error_union, .function => g.ownName(t),
+            .optional, .slice, .error_union, .function => g.madeName(t),
             .param, .of, .name, .pointer, .cstring, .osstring, .array => unreachable,
         };
     }
@@ -591,7 +591,7 @@ const Gen = struct {
     // Skry's own types
 
     /// The struct for an optional, slice or error union, like `Skry_Slice_cu32`.
-    fn ownName(g: *Gen, t: Unit.TypeId) Error![]const u8 {
+    fn madeName(g: *Gen, t: Unit.TypeId) Error![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         switch (g.typeOf(t)) {
             .optional => |c| {
@@ -623,12 +623,12 @@ const Gen = struct {
     }
 
     /// Writes the struct for one of Skry's own types.
-    fn ownType(g: *Gen, t: Unit.TypeId) Error!void {
+    fn madeType(g: *Gen, t: Unit.TypeId) Error!void {
         if (g.typeOf(t) == .error_union and g.typeOf(g.typeOf(t).error_union.payload) == .void) return;
         const saved = g.narrow;
         defer g.narrow = saved;
         g.narrow = false;
-        const n = try g.ownName(t);
+        const n = try g.madeName(t);
         var out: std.Io.Writer.Allocating = .init(g.a);
         const w = &out.writer;
         switch (g.typeOf(t)) {
@@ -652,8 +652,8 @@ const Gen = struct {
             else => unreachable,
         }
         // Only on the platforms its declaration is on
-        const kept = if (g.narrow) try std.fmt.allocPrint(g.a, "{s}@{s}", .{ n, g.u.variants[g.v].platform.name() }) else n;
-        if ((try g.own.getOrPut(g.a, kept)).found_existing) return;
+        const key = if (g.narrow) try std.fmt.allocPrint(g.a, "{s}@{s}", .{ n, g.u.variants[g.v].platform.name() }) else n;
+        if ((try g.emitted.getOrPut(g.a, key)).found_existing) return;
         if (g.narrow) try g.w.print("#if {s}\n", .{try g.condition(&.{g.v})});
         try g.w.print("#ifndef SKRY_OWN_{s}\n#define SKRY_OWN_{s}\n{s}#endif\n", .{ n, n, out.written() });
         if (g.narrow) try g.w.writeAll("#endif\n");
@@ -668,23 +668,23 @@ const Gen = struct {
             .pointer => |p| try g.need(p.child, false),
             .optional => |c| {
                 try g.need(c, by_value);
-                if (!g.nullable(c)) try g.ownType(t);
+                if (!g.nullable(c)) try g.madeType(t);
             },
             .array => |arr| try g.need(arr.child, by_value),
             .slice => |sl| {
                 try g.need(sl.child, false);
-                try g.ownType(t);
+                try g.madeType(t);
             },
             .error_union => |eu| {
                 try g.need(eu.set, true);
                 try g.need(eu.payload, true);
-                try g.ownType(t);
+                try g.madeType(t);
             },
             .function => |f| {
                 // By value it's a fn value, so its parameters have to be whole
                 for (f.params) |p| try g.need(p.type, by_value);
                 try g.need(f.ret, by_value);
-                if (by_value) try g.ownType(t);
+                if (by_value) try g.madeType(t);
             },
             .decl => |d| switch (g.decl(d).kind) {
                 .@"struct", .@"union", .@"opaque" => if (by_value) try g.emit(d),
@@ -987,16 +987,16 @@ const Gen = struct {
             const name_on = exportOn(found.@"export", v) orelse return null;
             if (g.u.variants[v].platform.os() == .windows) {
                 // Windows imports data through a pointer
-                const own = try std.fmt.allocPrint(g.a, "{s}_imp", .{n});
+                const ours = try std.fmt.allocPrint(g.a, "{s}_imp", .{n});
                 const prefix = if (g.u.variants[v].platform == .windows_x86) "_imp__" else "__imp_";
-                const l = try g.link(own, try std.fmt.allocPrint(g.a, "{s}{s}", .{ prefix, name_on.symbol }), null, v);
-                try w.print("SKRY_EXTERN {s} {s};\n{s}", .{ try g.pointer(t, false, false, own, ""), l.label, l.pragma });
-                try w.print("static inline {s} {{ return {s}; }}\n", .{ find, own });
+                const l = try g.link(ours, try std.fmt.allocPrint(g.a, "{s}{s}", .{ prefix, name_on.symbol }), null, v);
+                try w.print("SKRY_EXTERN {s} {s};\n{s}", .{ try g.pointer(t, false, false, ours, ""), l.label, l.pragma });
+                try w.print("static inline {s} {{ return {s}; }}\n", .{ find, ours });
             } else {
-                const own = try std.fmt.allocPrint(g.a, "{s}_data", .{n});
-                const l = try g.link(own, name_on.symbol, null, v);
-                try w.print("SKRY_EXTERN {s} {s};\n", .{ try g.declare(t, own, ""), l.label });
-                try w.print("static inline {s} {{ return &{s}; }}\n", .{ find, own });
+                const ours = try std.fmt.allocPrint(g.a, "{s}_data", .{n});
+                const l = try g.link(ours, name_on.symbol, null, v);
+                try w.print("SKRY_EXTERN {s} {s};\n", .{ try g.declare(t, ours, ""), l.label });
+                try w.print("static inline {s} {{ return &{s}; }}\n", .{ find, ours });
             }
             try w.print("static inline {s} {{ return {s}_find(); }}\n", .{ get, n });
             return out.written();
@@ -1083,7 +1083,7 @@ const Gen = struct {
     const Link = struct { label: []const u8, pragma: []const u8 };
 
     /// Binds the name `own` to `symbol`, for clang and for cl.exe.
-    fn link(g: *Gen, own: []const u8, symbol: []const u8, sig: ?Unit.Signature, v: usize) Error!Link {
+    fn link(g: *Gen, ours: []const u8, symbol: []const u8, sig: ?Unit.Signature, v: usize) Error!Link {
         const p = g.u.variants[v].platform;
         // Fastcall and vectorcall symbols have no leading underscore
         var before: []const u8 = if (p == .windows_x86) "_" else "";
@@ -1114,7 +1114,7 @@ const Gen = struct {
         else
             try std.fmt.allocPrint(g.a, "SKRY_LINK(\"{s}{s}\")", .{ symbol, labelled });
         if (p.os() != .windows) return .{ .label = label, .pragma = "" };
-        return .{ .label = label, .pragma = try std.fmt.allocPrint(g.a, "#ifdef SKRY_LINK_MSVC\n#  pragma comment(linker, \"/alternatename:{s}{s}{s}={s}{s}{s}\")\n#endif\n", .{ before, own, after, before, symbol, after }) };
+        return .{ .label = label, .pragma = try std.fmt.allocPrint(g.a, "#ifdef SKRY_LINK_MSVC\n#  pragma comment(linker, \"/alternatename:{s}{s}{s}={s}{s}{s}\")\n#endif\n", .{ before, ours, after, before, symbol, after }) };
     }
 
     fn argBytes(g: *Gen, sig: Unit.Signature, v: usize, unit: u64) Error!u64 {
@@ -1147,16 +1147,16 @@ const Gen = struct {
             const lead = loader.params[0 .. loader.params.len - 1];
             var params: std.ArrayList(u8) = .empty;
             const names = try g.a.alloc([]const u8, lead.len);
-            for (lead, names) |p, *own| {
-                own.* = try sc.declare(p.name);
-                try params.print(g.a, ", {s}", .{try g.declare(p.type, own.*, "")});
+            for (lead, names) |p, *ours| {
+                ours.* = try sc.declare(p.name);
+                try params.print(g.a, ", {s}", .{try g.declare(p.type, ours.*, "")});
             }
             var loads: std.ArrayList(u8) = .empty;
             for (t.functions) |f| if (g.decl(f).only.contains(v)) {
-                const own = g.lastName(f);
+                const short = g.lastName(f);
                 var passed: std.ArrayList(u8) = .empty;
-                for (names) |own_name| try passed.print(g.a, "{s}, ", .{sc.use(own_name)});
-                try loads.print(g.a, "    {s}->{s} = ({s}_fn)(uintptr_t){s}({s}{s});\n", .{ sc.use(self), try g.member(own), try g.name(f), try g.name(t.loader), passed.items, try quoted(g.a, own) });
+                for (names) |each| try passed.print(g.a, "{s}, ", .{sc.use(each)});
+                try loads.print(g.a, "    {s}->{s} = ({s}_fn)(uintptr_t){s}({s}{s});\n", .{ sc.use(self), try g.member(short), try g.name(f), try g.name(t.loader), passed.items, try quoted(g.a, short) });
             };
             try w.print("static inline void {s}_load({s} *{s}{s}) {{\n{s}{s}}}\n", .{ n, n, self, params.items, try g.discards(sc), loads.items });
         }

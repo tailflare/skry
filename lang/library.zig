@@ -150,8 +150,8 @@ const Loader = struct {
                 .directory => {
                     const inner = d.openDir(l.io, e.name, .{}) catch continue;
                     defer inner.close(l.io);
-                    const own = if (inner.access(l.io, "skry.json", .{})) |_| false else |_| true;
-                    if (own) try found.append(l.a, try std.fmt.allocPrint(l.a, "{s}/", .{path}));
+                    const plain = if (inner.access(l.io, "skry.json", .{})) |_| false else |_| true;
+                    if (plain) try found.append(l.a, try std.fmt.allocPrint(l.a, "{s}/", .{path}));
                 },
                 else => {},
             }

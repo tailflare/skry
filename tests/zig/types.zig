@@ -20,12 +20,12 @@ export fn example_use() i32 {
     var flags: Example.Flags = .{ .on = false, .level = 0, .job = 0, .last = false };
     flags.level = 5;
     const tagged: Example.Tagged = .{ .tag = .float, .payload = .{ .float = 1.0 } };
-    var own = std.mem.zeroes(Example.Own);
-    own.got = .from(7);
-    own.hp = .from(@as(?u32, 3));
-    const got = own.got.get() catch return -1;
-    own.got.@"error" = .busy;
-    _ = own.got.get() catch |err| if (err != error.busy) return -2;
+    var builtins = std.mem.zeroes(Example.Builtins);
+    builtins.got = .from(7);
+    builtins.hp = .from(@as(?u32, 3));
+    const got = builtins.got.get() catch return -1;
+    builtins.got.@"error" = .busy;
+    _ = builtins.got.get() catch |err| if (err != error.busy) return -2;
     const items = Example.primes.slice();
     if (Example.shelf.books.slice()[1].pages != 20) return -7;
     // Text as a Zig slice
@@ -38,8 +38,8 @@ export fn example_use() i32 {
     const missing: ?[]const u8 = null;
     if (unit.skry.String.from(missing).optional() != null) return -3;
     // Errors as Zig errors
-    own.got = .from(error.denied);
-    if (own.got.@"error" != .denied) return -4;
+    builtins.got = .from(error.denied);
+    if (builtins.got.@"error" != .denied) return -4;
     const fine: Example.Fail.Error!void = {};
     if (@backingInt(Example.Fail.from(fine)) != 0) return -5;
     if (text.s.slice().len != 4) return -6;
@@ -52,5 +52,5 @@ export fn example_use() i32 {
     var unknown = tagged;
     @as(*u8, @ptrCast(&unknown.tag)).* = 9;
     if (unknown.get() != null) return -9;
-    return @as(i32, flags.level) + @as(i32, @intFromFloat(tagged.payload.float)) + @as(i32, @intCast(got)) + @as(i32, @intCast(own.hp.get().? + Example.count + items[2]));
+    return @as(i32, flags.level) + @as(i32, @intFromFloat(tagged.payload.float)) + @as(i32, @intCast(got)) + @as(i32, @intCast(builtins.hp.get().? + Example.count + items[2]));
 }

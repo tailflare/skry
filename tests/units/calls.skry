@@ -49,7 +49,7 @@ trait ICounter: IUnknown {
     fn range() Span;
 
     /// A pointer that can be null is still a plain pointer.
-    fn kept() ?*Span;
+    fn span() ?*Span;
 }
 
 [Virtual, Thiscall] trait Shape { fn destroy() void; [Slot(2)] fn area(scale: f32) f32; fn bounds() Span; }

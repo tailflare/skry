@@ -42,7 +42,7 @@ enum Big: u64 { max = 0xFFFFFFFFFFFFFFFF }
 enum Small: i64 { low = -9223372036854775808, high = 9223372036854775807 }
 
 error Fail: u16 { missing, denied = 5, busy }
-struct Own { items: []const u32, name: ?string, hp: ?u32, wide: ?u64, done: Fail!void, got: Fail!u64 }
+struct Builtins { items: []const u32, name: ?string, hp: ?u32, wide: ?u64, done: Fail!void, got: Fail!u64 }
 
 
 // Lists of themselves, directly and through another

@@ -31,7 +31,7 @@ sealed unsafe class Counter : ICounter_Impl
 
     public Span range() => new Span { lo = refs, hi = sum };
 
-    public unsafe Span* kept() => null;
+    public unsafe Span* span() => null;
 }
 
 sealed class Square : Shape_Impl
@@ -66,7 +66,7 @@ static unsafe class Test
         Check(c->add(3) == 5 && c->total() == 5, "MSVC add");
         var span = c->range();
         Check(span.lo == 1 && span.hi == 5, "MSVC range");
-        Check(c->kept()->hi == 5, "MSVC kept");
+        Check(c->span()->hi == 5, "MSVC span");
         var s = square(at + 4, 3);
         Check(s->area(2) == 18 && s->bounds().hi == 3, "MSVC shape");
     }
@@ -94,7 +94,7 @@ static unsafe class Test
         Check(c->add(3) == 5 && c->total() == 5, "add");
         var span = c->range();
         Check(span.lo == 1 && span.hi == 5, "range");
-        Check(c->kept() == null, "kept");
+        Check(c->span() == null, "span");
         byte* again = null;
         var iid = IUnknown.IID;
         Check(c->QueryInterface(&iid, &again) == 0 && again == (byte*)c, "QueryInterface");

@@ -16,7 +16,7 @@ pub fn example_use() -> i64 {
         _ => 0.0,
     };
     static THREE: [u32; 3] = [1, 2, 3];
-    let own = Example::Own {
+    let builtins = Example::Builtins {
         items: (&THREE).into(),
         name: skry::Str::NULL,
         hp: Some(3).into(),
@@ -28,8 +28,8 @@ pub fn example_use() -> i64 {
     let window = Example::none;
     let mut generics: Example::UsesGenerics = unsafe { core::mem::zeroed() };
     generics.ring.items[7] = 1;
-    let sum: u32 = own.items.iter().sum();
-    let got = match own.got.get() {
+    let sum: u32 = builtins.items.iter().sum();
+    let got = match builtins.got.get() {
         Ok(_) => 0,
         Err(e) => e.0 as i64,
     };
@@ -43,7 +43,7 @@ pub fn example_use() -> i64 {
         + Example::primes.len() as i64
         + Example::shelf.books[1].pages as i64
         + sum as i64
-        + own.hp.get().unwrap_or(0) as i64
+        + builtins.hp.get().unwrap_or(0) as i64
         + text.s.len() as i64
         + window.0 as i64
         + Example::origin.y as i64

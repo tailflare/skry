@@ -55,14 +55,14 @@ fn exported(c: *Checker, d: Unit.Decl, a: Unit.Attribute) Error!?Unit.Export {
         return null;
     };
     const names = try c.a.alloc(Unit.Export.Name, a.args.len);
-    const own = d.name[if (std.mem.lastIndexOfScalar(u8, d.name, '.')) |dot| dot + 1 else 0..];
+    const short = d.name[if (std.mem.lastIndexOfScalar(u8, d.name, '.')) |dot| dot + 1 else 0..];
     for (a.args, names) |arg, *n| {
         const text = arg.value.string;
         const bang = std.mem.indexOfScalar(u8, text, '!');
         n.* = .{
             .when = arg.when,
             .library = if (bang) |b| text[0..b] else text,
-            .symbol = if (bang) |b| text[b + 1 ..] else own,
+            .symbol = if (bang) |b| text[b + 1 ..] else short,
         };
         if (n.library.len == 0 or n.symbol.len == 0) {
             try c.fail(a.source.file, a.source.at, "an export needs a library, and can have a symbol, like \"example.dll!Run\"", .{});

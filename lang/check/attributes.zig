@@ -29,26 +29,26 @@ pub const Lowered = struct {
 pub fn lower(c: *Checker, file: u32, scope: Scope, attrs: []const Ast.Attribute, place: ?Unit.Place, around: Unit.Variants) Error!Lowered {
     var out: Lowered = .{ .only = around };
     var seen_only = false;
-    for (attrs) |a| if (isOwn(a, "Only")) {
+    for (attrs) |a| if (isSkrys(a, "Only")) {
         if (seen_only) try c.fail(file, a.at, "Only is on it twice", .{});
         seen_only = true;
         out.only = try targets.both(c, out.only, try only(c, file, a));
     };
     var list: std.ArrayList(Unit.Attribute) = .empty;
     for (attrs) |a| {
-        if (isOwn(a, "Only")) continue;
+        if (isSkrys(a, "Only")) continue;
         // Done when the namespace is collected
-        if (isOwn(a, "Loads")) {
+        if (isSkrys(a, "Loads")) {
             if (place != null and place != .namespace) try c.fail(file, a.at, "Loads can only go on a namespace", .{});
             continue;
         }
-        if (isOwn(a, "On") or isOwn(a, "Locates")) {
+        if (isSkrys(a, "On") or isSkrys(a, "Locates")) {
             if (place == null) continue;
             if (place != .attribute) {
                 try c.fail(file, a.at, "{s} goes on an attribute", .{a.name[0]});
                 continue;
             }
-            if (isOwn(a, "On")) try on(c, file, scope, a, &out) else if (a.args != null) try c.fail(file, a.at, "Locates takes nothing", .{}) else out.locates = true;
+            if (isSkrys(a, "On")) try on(c, file, scope, a, &out) else if (a.args != null) try c.fail(file, a.at, "Locates takes nothing", .{}) else out.locates = true;
             continue;
         }
         const where = place orelse continue;
@@ -63,7 +63,7 @@ pub fn lower(c: *Checker, file: u32, scope: Scope, attrs: []const Ast.Attribute,
     return out;
 }
 
-fn isOwn(a: Ast.Attribute, name: []const u8) bool {
+fn isSkrys(a: Ast.Attribute, name: []const u8) bool {
     return a.name.len == 1 and std.mem.eql(u8, a.name[0], name);
 }
 

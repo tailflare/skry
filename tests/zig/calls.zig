@@ -54,7 +54,7 @@ const Counter = extern struct {
         return .{ .lo = self.refs, .hi = self.sum };
     }
 
-    pub fn kept(self: *Counter) ?*Calls.Span {
+    pub fn span(self: *Counter) ?*Calls.Span {
         return if (self.sum == 0) null else @ptrCast(&self.refs);
     }
 };
@@ -84,11 +84,11 @@ extern fn skry_oracle_square(at: *anyopaque, side: f32) *Calls.Shape;
 fn againstMsvc() void {
     var counter_at: [4]usize align(16) = undefined;
     const c = skry_oracle_counter(&counter_at);
-    check(c.kept() == null, @src());
+    check(c.span() == null, @src());
     _ = c.add(2);
     check(c.add(3) == 5 and c.total() == 5, @src());
     check(std.meta.eql(c.range(), .{ .lo = 1, .hi = 5 }), @src());
-    check(c.kept().?.hi == 5, @src());
+    check(c.span().?.hi == 5, @src());
     var square_at: [4]usize align(16) = undefined;
     const s = skry_oracle_square(&square_at, 3);
     check(s.area(2) == 18, @src());
@@ -124,7 +124,7 @@ pub fn main() void {
     check(c.add(3) == 5, @src());
     check(c.total() == 5, @src());
     check(std.meta.eql(c.range(), .{ .lo = 1, .hi = 5 }), @src());
-    check(c.kept().?.hi == 5, @src());
+    check(c.span().?.hi == 5, @src());
     if (builtin.os.tag == .windows) {
         // The slot takes the result's pointer and gives it back
         var span: Calls.Span = undefined;

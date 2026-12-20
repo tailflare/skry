@@ -744,23 +744,23 @@ const Table = struct {
         for (t.functions) |f| {
             const fd = u.unit.decl(f);
             if (!fd.only.contains(u.variant)) continue;
-            const own = fd.name[if (std.mem.lastIndexOfScalar(u8, fd.name, '.')) |dot| dot + 1 else 0..];
-            const symbol: [*:0]const u8 = try a.dupeSentinel(u8, own, 0);
+            const short = fd.name[if (std.mem.lastIndexOfScalar(u8, fd.name, '.')) |dot| dot + 1 else 0..];
+            const symbol: [*:0]const u8 = try a.dupeSentinel(u8, short, 0);
             passed[lead] = @ptrCast(&symbol);
             var found: usize = 0;
             dyn.call(&loader.plan, loader.address, passed, &found);
             if (found == 0) continue;
             const fun = try a.create(Function);
             fun.* = .{ .plan = try dyn.Plan.make(a, &u.unit, fd.kind.function.signature, u.variant, &.{}), .address = found };
-            try table.functions.put(a, own, fun);
+            try table.functions.put(a, short, fun);
         }
         return table;
     }
 
     pub fn function(t: *Table, name: skry.String, out: *R.Function) Status {
         const n = name.slice();
-        const own = n[if (std.mem.lastIndexOfScalar(u8, n, '.')) |dot| dot + 1 else 0..];
-        out.* = .from(t.functions.get(own) orelse {
+        const short = n[if (std.mem.lastIndexOfScalar(u8, n, '.')) |dot| dot + 1 else 0..];
+        out.* = .from(t.functions.get(short) orelse {
             out.* = .none;
             return .missing;
         });

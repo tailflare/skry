@@ -556,7 +556,7 @@ const Gen = struct {
     }
 
     /// Its name where it's declared, with its tags, like `Status_Kai`.
-    fn own(g: *Gen, x: Unit.DeclId) Error![]const u8 {
+    fn shortName(g: *Gen, x: Unit.DeclId) Error![]const u8 {
         return g.tagged(x, (try g.place(x)).name);
     }
 
@@ -613,8 +613,8 @@ const Gen = struct {
         }
         const p = try g.place(x);
         const crate = try g.crateOf(x);
-        if (p.ns.len == 0) return g.print("{s}::{s}", .{ crate, try g.own(x) });
-        return g.print("{s}::{s}::{s}", .{ crate, try g.modPath(p.ns), try g.own(x) });
+        if (p.ns.len == 0) return g.print("{s}::{s}", .{ crate, try g.shortName(x) });
+        return g.print("{s}::{s}::{s}", .{ crate, try g.modPath(p.ns), try g.shortName(x) });
     }
 
     fn docs(g: *Gen, out: *std.ArrayList(u8), doc: ?[]const u8, pad: []const u8) Error!void {
@@ -786,8 +786,8 @@ const Gen = struct {
             .bitfield => |c| try g.bitfield(x, c, v) orelse return null,
             .@"enum", .error_set => |e| try g.enumOn(x, e, v),
             .thin => |t| try g.thin(x, t),
-            .alias => |t| try g.print("pub type {s} = {s};\n", .{ try g.own(x), try g.ty(t) }),
-            .constant => |k| try g.print("pub const {s}: {s} = {s};\n", .{ try g.own(x), try g.ty(k.type), try g.expr(k.type, k.value) }),
+            .alias => |t| try g.print("pub type {s} = {s};\n", .{ try g.shortName(x), try g.ty(t) }),
+            .constant => |k| try g.print("pub const {s}: {s} = {s};\n", .{ try g.shortName(x), try g.ty(k.type), try g.expr(k.type, k.value) }),
             .trait => |t| if (t.dispatch == .object) try g.object(x, v) else try g.interface(x, v),
             .function => |f| try g.function(x, f.signature, f.found, v) orelse return null,
             .static => |s| try g.static(x, s.type, s.found, v) orelse return null,
@@ -797,7 +797,7 @@ const Gen = struct {
         var out: std.ArrayList(u8) = .empty;
         try g.docs(&out, decl_.doc, "");
         try out.appendSlice(g.a, text);
-        if (shared.isNamed(g.u, x)) try out.print(g.a, "\nunsafe impl {[skry]s}::Named for {[n]s} {{\n    const SKRY_TYPE: {[skry]s}::TypeId = {[skry]s}::TypeId {{ name: {[skry]s}::Str::new(\"{[name]s}\"), hash: 0x{[hash]x:0>16} }};\n}}\n", .{ .n = try g.own(x), .skry = g.skryCrate(), .name = decl_.name, .hash = decl_.hash });
+        if (shared.isNamed(g.u, x)) try out.print(g.a, "\nunsafe impl {[skry]s}::Named for {[n]s} {{\n    const SKRY_TYPE: {[skry]s}::TypeId = {[skry]s}::TypeId {{ name: {[skry]s}::Str::new(\"{[name]s}\"), hash: 0x{[hash]x:0>16} }};\n}}\n", .{ .n = try g.shortName(x), .skry = g.skryCrate(), .name = decl_.name, .hash = decl_.hash });
         try out.append(g.a, '\n');
         return out.items;
     }
@@ -946,7 +946,7 @@ const Gen = struct {
     /// Writes a struct or union for variant `v`, with its asserts.
     fn laidOut(g: *Gen, x: Unit.DeclId, v: usize) Error!?[]const u8 {
         const lay = g.d(x).layout[v] orelse return null;
-        return try g.body(x, lay, v, try g.own(x), "");
+        return try g.body(x, lay, v, try g.shortName(x), "");
     }
 
     /// `#[repr(C, packed(N))]` or `#[repr(C, align(N))]`, as needed.
@@ -1103,7 +1103,7 @@ const Gen = struct {
         const decl_ = g.d(x);
         if (decl_.layout.len == 0) return null;
         const lay = decl_.layout[v] orelse return null;
-        const n = if (decl_.instance != null) try g.path(x) else try g.own(x);
+        const n = if (decl_.instance != null) try g.path(x) else try g.shortName(x);
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "const _: () = assert!(::core::mem::size_of::<{s}>() == {d}, \"{s}'s size\");\n", .{ n, lay.size, decl_.name });
         try out.print(g.a, "const _: () = assert!(::core::mem::align_of::<{s}>() == {d}, \"{s}'s alignment\");\n", .{ n, lay.alignment, decl_.name });
@@ -1117,7 +1117,7 @@ const Gen = struct {
 
     /// Without a size it's only used through pointers. With one it's bytes.
     fn opaque_(g: *Gen, x: Unit.DeclId, v: usize) Error!?[]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         if (g.d(x).layout.len == 0) return try g.print("#[repr(C)]\npub struct {s} {{\n    _opaque: [u8; 0],\n    _marker: ::core::marker::PhantomData<(*mut u8, ::core::marker::PhantomPinned)>,\n}}\n", .{n});
         const lay = g.d(x).layout[v] orelse return null;
         return try g.print("#[repr(C, align({d}))]\n#[derive(Clone, Copy)]\npub struct {s} {{\n    pub bytes: [u8; {d}],\n}}\n", .{ lay.alignment, n, lay.size });
@@ -1126,7 +1126,7 @@ const Gen = struct {
     /// Writes a bitfield as a number, with a getter and setter per field.
     fn bitfield(g: *Gen, x: Unit.DeclId, c: Unit.Container, v: usize) Error!?[]const u8 {
         const lay = g.d(x).layout[v] orelse return null;
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         const b = try g.ty(c.base.?);
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]\npub struct {s}(pub {s});\n\nimpl {s} {{\n", .{ n, b, n });
@@ -1175,7 +1175,7 @@ const Gen = struct {
 
     /// Writes an enum as a newtype with constants, so any value is fine.
     fn enumOn(g: *Gen, x: Unit.DeclId, e: Unit.Enum, v: usize) Error![]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]\npub struct {s}(pub {s});\n\nimpl {s} {{\n", .{ n, try g.ty(e.backing), n });
         const int = g.typeOf(e.backing).int;
@@ -1190,7 +1190,7 @@ const Gen = struct {
     /// A newtype around its real type.
     fn thin(g: *Gen, x: Unit.DeclId, t: Unit.Thin) Error![]const u8 {
         const derive = if (g.integral(t.backing)) "Clone, Copy, PartialEq, Eq, Hash, Default, Debug" else "Clone, Copy";
-        return g.print("#[repr(transparent)]\n#[derive({s})]\npub struct {s}(pub {s});\n", .{ derive, try g.own(x), try g.ty(t.backing) });
+        return g.print("#[repr(transparent)]\n#[derive({s})]\npub struct {s}(pub {s});\n", .{ derive, try g.shortName(x), try g.ty(t.backing) });
     }
 
     /// Whether `t` is a number, looking through thin types.
@@ -1445,7 +1445,7 @@ const Gen = struct {
     /// Writes a Skry trait, with a call for each function, and a Rust trait and `from` to implement it.
     fn object(g: *Gen, x: Unit.DeclId, v: usize) Error![]const u8 {
         const t = g.d(x).kind.trait;
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         var of_trait: []const u8 = "";
         // Its parameters like `<T, const N: usize>`, like `<T, N>`, and before `SkryOf`
         var given: std.ArrayList(u8) = .empty;
@@ -1656,7 +1656,7 @@ const Gen = struct {
 
     /// Writes `X_fn`, `X_find` and `X`. Rust can't define variadics, so `X()` gives the function instead.
     fn function(g: *Gen, x: Unit.DeclId, sig: Unit.Signature, found: Unit.Found, v: usize) Error!?[]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         const params = try g.paramList(sig);
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "pub type {s}_fn = {s};\n\n", .{ n, try g.fnPointerType(sig, null) });
@@ -1701,15 +1701,15 @@ const Gen = struct {
 
     /// Writes `X_find` and `X` for a static.
     fn static(g: *Gen, x: Unit.DeclId, t: Unit.TypeId, found: Unit.Found, v: usize) Error!?[]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         const tt = try g.ty(t);
         var out: std.ArrayList(u8) = .empty;
         if (g.options.linked.has(g.u, found)) {
             const at = shared.exportOn(found.@"export", v) orelse return null;
-            const own_name = try g.print("{s}_data", .{try g.cName(x)});
+            const ours = try g.print("{s}_data", .{try g.cName(x)});
             try out.appendSlice(g.a, try g.linkBlock(at.library));
-            try out.print(g.a, "unsafe extern \"C\" {{\n    #[link_name = {s}]\n    static mut {s}: {s};\n}}\n\n", .{ try quoted(g.a, at.symbol), own_name, tt });
-            try out.print(g.a, "pub fn {s}_find() -> *mut {s} {{\n    &raw mut {s}\n}}\n\npub fn {s}() -> *mut {s} {{\n    &raw mut {s}\n}}\n", .{ n, tt, own_name, n, tt, own_name });
+            try out.print(g.a, "unsafe extern \"C\" {{\n    #[link_name = {s}]\n    static mut {s}: {s};\n}}\n\n", .{ try quoted(g.a, at.symbol), ours, tt });
+            try out.print(g.a, "pub fn {s}_find() -> *mut {s} {{\n    &raw mut {s}\n}}\n\npub fn {s}() -> *mut {s} {{\n    &raw mut {s}\n}}\n", .{ n, tt, ours, n, tt, ours });
             return out.items;
         }
         const l = try g.lookup(x, found, v) orelse return null;
@@ -1739,7 +1739,7 @@ const Gen = struct {
 
     /// Writes a `[Loads]` table: a struct of pointers, `load`, `has_X`, and a call for each.
     fn table(g: *Gen, x: Unit.DeclId, t: Unit.Table, v: usize) Error![]const u8 {
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         var fields: std.ArrayList(u8) = .empty;
         var loads: std.ArrayList(u8) = .empty;
         var calls: std.ArrayList(u8) = .empty;
@@ -1771,7 +1771,7 @@ const Gen = struct {
     /// Writes a COM or Virtual trait: its table, its calls, a `Deref` to its base, and `X_Impl` to implement it.
     fn interface(g: *Gen, x: Unit.DeclId, v: usize) Error![]const u8 {
         const t = g.d(x).kind.trait;
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         const slots = try shared.slots(g.a, g.u, x, v);
         const base_trait = shared.baseTrait(g.u, x);
         const first: u32 = if (base_trait) |b| g.d(b).kind.trait.slots else 0;
@@ -1850,7 +1850,7 @@ const Gen = struct {
     /// Writes a tool's `[Locates]` attribute: its struct, `X_set_locator` and `find`.
     fn scheme(g: *Gen, x: Unit.DeclId, at: Unit.AttributeDecl) Error!?[]const u8 {
         if (!at.isLocator()) return null;
-        const n = try g.own(x);
+        const n = try g.shortName(x);
         var fields: std.ArrayList(u8) = .empty;
         for (at.fields) |f| if (f.type) |t| try fields.print(g.a, "    pub {s}: {s},\n", .{ try g.member(f.name), try g.ty(t) });
         return try g.print(
@@ -1917,7 +1917,7 @@ const Gen = struct {
         defer g.v = now;
         for (0..g.u.variants.len) |v| {
             g.v = v;
-            for (g.u.decls, 0..) |x, i| if (x.kind == .constant) try g.constants.put(g.a, try g.own(id(i)), {});
+            for (g.u.decls, 0..) |x, i| if (x.kind == .constant) try g.constants.put(g.a, try g.shortName(id(i)), {});
         }
     }
 };

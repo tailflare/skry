@@ -20,10 +20,10 @@ pub const Options = struct {
     skry: bool = false,
 
     /// The program's own types to use instead of writing them.
-    types: []const Own = &.{},
+    types: []const Given = &.{},
 
     /// `name` is the Skry type, `is` is the program's, like `lib_math.Vec2`. A namespace covers everything in it.
-    pub const Own = struct { name: []const u8, is: []const u8 };
+    pub const Given = struct { name: []const u8, is: []const u8 };
 };
 
 pub const Error = Writer.Error || Allocator.Error || error{Unsupported};
@@ -58,11 +58,11 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     if (g.hidden_tops.count() > 0) try w.writeAll("const @\"skry.root\" = @This();\n\n");
     try g.imports(root);
     try g.namespace(root, 0);
-    for (options.types, g.used) |own, used| if (!used) return g.unsupported(try g.print("there's no struct, union or enum '{s}' here to use '{s}' for", .{ own.name, own.is }));
+    for (options.types, g.used) |given, used| if (!used) return g.unsupported(try g.print("there's no struct, union or enum '{s}' here to use '{s}' for", .{ given.name, given.is }));
     const checks = try g.instanceChecks();
     if (checks.len > 0) try w.print("comptime {{\n{s}}}\n", .{try indent(a, checks, 4, true)});
     for (g.fns.values()) |text| try w.writeAll(text);
-    try g.ownTypes();
+    try g.givenTypes();
     if (options.embed) |name| try w.print(
         \\
         \\/// The unit's text, for loaders to compare.
@@ -560,13 +560,13 @@ const Gen = struct {
 
     /// Reserves every name the file uses at its root.
     fn reserve(g: *Gen) Error!void {
-        const own = [_][]const u8{
+        const reserved = [_][]const u8{
             "std",   "builtin", "skry", "Table", "none", "from",  "Impl",  "VTable",   "IID",  "load", "has",
             "Error", "check",   "get",  "call",  "drop", "empty", "slice", "optional", "self", "x",    "Of",
             // What a trait's `Impl` declares
             "table", "vtable",
         };
-        for (own) |n| try g.scope.reserve(n);
+        for (reserved) |n| try g.scope.reserve(n);
         for (g.u.decls, 0..) |x, i| if (shared.written(g.u, x)) {
             for (try g.parts(@fromBackingInt(@intCast(i)))) |p| {
                 try g.scope.reserve(p);
@@ -890,8 +890,8 @@ const Gen = struct {
 
     fn declaration(g: *Gen, d: Unit.DeclId) Error![]const u8 {
         const x = g.decl(d);
-        const own = try g.parts(d);
-        const n = try g.id(own[own.len - 1]);
+        const names = try g.parts(d);
+        const n = try g.id(names[names.len - 1]);
         var out: std.ArrayList(u8) = .empty;
         try g.docs(&out, x.doc);
         switch (x.kind) {
@@ -899,7 +899,7 @@ const Gen = struct {
             .static => |s| return g.static(d, s, out),
             else => {},
         }
-        if (try g.ownOf(d)) |is| {
+        if (try g.givenOf(d)) |is| {
             if (x.generics.len > 0 or g.rel[@backingInt(d)] != 0) return g.unsupported(try g.print("'{s}' can't use the program's own type, as it's generic or differs between tags", .{x.name}));
             if (g.members) |m| if (std.mem.trim(u8, m, " \n").len > 0) return g.unsupported(try g.print("'{s}' can't use the program's own type, as other declarations are inside it", .{x.name}));
             const dot = std.mem.findScalar(u8, is, '.') orelse return g.unsupported(try g.print("'{s}' needs a module, like 'module.Type'", .{is}));
@@ -937,25 +937,25 @@ const Gen = struct {
     }
 
     /// The program's own type for it, if there's one.
-    fn ownOf(g: *Gen, d: Unit.DeclId) Error!?[]const u8 {
+    fn givenOf(g: *Gen, d: Unit.DeclId) Error!?[]const u8 {
         const x = g.decl(d);
         if (x.kind != .@"struct" and x.kind != .@"union" and x.kind != .@"enum") return null;
-        for (g.options.types, g.used) |own, *used| {
-            const rest = std.mem.cutPrefix(u8, x.name, own.name) orelse continue;
+        for (g.options.types, g.used) |given, *used| {
+            const rest = std.mem.cutPrefix(u8, x.name, given.name) orelse continue;
             if (rest.len > 0 and rest[0] != '.') continue;
             used.* = true;
-            return try g.print("{s}{s}", .{ own.is, rest });
+            return try g.print("{s}{s}", .{ given.is, rest });
         }
         return null;
     }
 
     /// Type ids for the program's own types, as they can't have their own.
-    fn ownTypes(g: *Gen) Error!void {
+    fn givenTypes(g: *Gen) Error!void {
         if (g.options.types.len > 0) {
             try g.w.writeAll("\n/// Ids of types that aren't written here, for generic functions.\npub const @\"skry.types\" = .{\n");
             for (0..g.u.decls.len) |i| {
                 const d: Unit.DeclId = @fromBackingInt(@intCast(i));
-                if (!try g.hasNode(d) or !shared.isNamed(g.u, d) or try g.ownOf(d) == null) continue;
+                if (!try g.hasNode(d) or !shared.isNamed(g.u, d) or try g.givenOf(d) == null) continue;
                 try g.w.print("    .{{ {s}, {s} }},\n", .{ try g.path(d), try g.typeId(d) });
             }
             try g.w.writeAll("};\n");
@@ -1047,9 +1047,9 @@ const Gen = struct {
             for (fns.values()) |f| try local.appendSlice(g.a, try indent(g.a, f, 4, true));
             try text.insertSlice(g.a, close, local.items);
         }
-        const own = try g.parts(d);
+        const at_parts = try g.parts(d);
         try out.print(g.a, "pub fn {s}({s}) type {{\n{s}    return {s};\n}}\n\n", .{
-            try g.id(own[own.len - 1]), params.items, try indent(g.a, try g.discards(sc), 4, true), try indent(g.a, text.items, 4, false),
+            try g.id(at_parts[at_parts.len - 1]), params.items, try indent(g.a, try g.discards(sc), 4, true), try indent(g.a, text.items, 4, false),
         });
         return out.items;
     }
@@ -1237,11 +1237,11 @@ const Gen = struct {
                         continue;
                     }
                     // Zig would already put it there
-                    const own: ?u64 = if (pl.alignment != pl.natural) pl.alignment else null;
+                    const raised: ?u64 = if (pl.alignment != pl.natural) pl.alignment else null;
                     const natural = std.mem.alignForward(u64, cursor, pl.alignment);
                     if (pl.offset > natural) try out.print(g.a, "    _pad{x}: [{d}]u8 = @splat(0),\n", .{ cursor, pl.offset - cursor });
                     try g.memberDocs(&out, f.doc);
-                    const wanted = if (raise) |r| @max(r, own orelse pl.natural) else own;
+                    const wanted = if (raise) |r| @max(r, raised orelse pl.natural) else raised;
                     raise = null;
                     const default = try g.print(" = {s}", .{if (f.default) |val| try g.value(f.type.?, val) else try g.zero(f.type.?)});
                     try out.print(g.a, "    {s}: {s}{s}{s},\n", .{ try g.id(f.name), try g.fieldType(f, v), try alignText(g.a, wanted), default });
@@ -1315,8 +1315,8 @@ const Gen = struct {
             const f = c.fields[pl.field];
             if (f.type == null) continue;
             try g.memberDocs(&out, f.doc);
-            const own: ?u64 = if (pl.alignment != pl.natural) pl.alignment else null;
-            const wanted = if (raise) |r| @max(r, own orelse pl.natural) else own;
+            const raised: ?u64 = if (pl.alignment != pl.natural) pl.alignment else null;
+            const wanted = if (raise) |r| @max(r, raised orelse pl.natural) else raised;
             raise = null;
             try out.print(g.a, "    {s}: {s}{s},\n", .{ try g.id(f.name), try g.fieldType(f, v), try alignText(g.a, wanted) });
             largest = @max(largest, pl.size);
@@ -1350,15 +1350,15 @@ const Gen = struct {
             const f = c.fields[pl.field];
             if (pl.offset > cursor) try out.print(g.a, "    _pad{d}: u{d} = 0,\n", .{ cursor, pl.offset - cursor });
             try g.memberDocs(&out, f.doc);
-            const own = g.resolved(f.type.?);
-            const ft: []const u8 = switch (own) {
+            const kind = g.resolved(f.type.?);
+            const ft: []const u8 = switch (kind) {
                 .bool => if (pl.size == 1) "bool" else try g.print("u{d}", .{pl.size}),
                 .int => |i| try g.print("{c}{d}", .{ @as(u8, if (i.signed) 'i' else 'u'), pl.size }),
                 else => try g.print("u{d}", .{pl.size}),
             };
-            const default = if (f.default != null and (own == .int or (own == .bool and pl.size == 1)))
+            const default = if (f.default != null and (kind == .int or (kind == .bool and pl.size == 1)))
                 try g.value(f.type.?, f.default.?)
-            else if (own == .bool and pl.size == 1) "false" else "0";
+            else if (kind == .bool and pl.size == 1) "false" else "0";
             try out.print(g.a, "    {s}: {s} = {s},\n", .{ try g.id(f.name), ft, default });
             cursor = pl.offset + pl.size;
         }
@@ -1484,7 +1484,7 @@ const Gen = struct {
     fn checkOn(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
         const x = g.decl(d);
         if (x.kind == .@"enum") {
-            if (try g.ownOf(d) == null) return null;
+            if (try g.givenOf(d) == null) return null;
             var members: std.ArrayList(u8) = .empty;
             for (x.kind.@"enum".members) |m| try members.print(g.a, " .{{ \"{f}\", {d} }},", .{ std.zig.fmtString(m.name), m.value });
             if (members.items.len > 0) members.items.len -= 1;
@@ -1513,7 +1513,7 @@ const Gen = struct {
         if (offsets.items.len > 0) offsets.items.len -= 2;
         try out.print(g.a, "skry.laidOut({s}, {d}, {d}, &.{{{s}}});\n", .{ try g.path(d), lay.size, lay.alignment, if (offsets.items.len > 0) try g.print(" {s} ", .{offsets.items}) else "" });
         // The program's own type can use another field type of the same size
-        if (try g.ownOf(d) != null) for (switch (x.kind) {
+        if (try g.givenOf(d) != null) for (switch (x.kind) {
             .@"struct", .@"union" => |c| c.fields,
             else => unreachable,
         }) |f| if (f.type) |t| try out.print(g.a, "skry.typed({s}, \"{f}\", {s});\n", .{ try g.path(d), std.zig.fmtString(f.name), try g.typeText(t) });
@@ -1571,12 +1571,12 @@ const Gen = struct {
 
     /// Writes `sig` from parameter `first` on, using the caller's types in `asked`.
     fn writtenOf(g: *Gen, sig: Unit.Signature, first: usize, asked: ?Unit.Signature) Error!Written {
-        const own = asked orelse sig;
+        const used = asked orelse sig;
         var declared: std.ArrayList(u8) = .empty;
         var passed: std.ArrayList(u8) = .empty;
         var unpacked: std.ArrayList(u8) = .empty;
         const params = sig.params[0 .. sig.params.len - @intFromBool(sig.result != null)];
-        for (params, own.params[0..params.len], 0..) |p, o, i| {
+        for (params, used.params[0..params.len], 0..) |p, o, i| {
             const n = try g.id(try g.scope.declare(p.name));
             if (i < first) continue;
             const comma: []const u8 = if (i > first) ", " else "";
@@ -1594,9 +1594,9 @@ const Gen = struct {
             try unpacked.print(g.a, "{s}{s}", .{ comma, n });
             if (cast) try passed.print(g.a, "{s}skry.cast({s}, {s})", .{ comma, try g.typeText(p.type), n }) else try passed.print(g.a, "{s}{s}", .{ comma, n });
         }
-        var ret = try g.typeText(own.ret);
+        var ret = try g.typeText(used.ret);
         if (sig.result) |by| {
-            ret = try g.typeText(shared.behind(g.u, own.params[own.params.len - 1].type));
+            ret = try g.typeText(shared.behind(g.u, used.params[used.params.len - 1].type));
             if (by == .optional) ret = try g.print("skry.Opt({s})", .{ret});
             if (shared.failing(g.u, sig)) |set| ret = try g.print("skry.Result({s}, {s})", .{ try g.typeText(set), ret });
             try passed.print(g.a, "{s}{s}", .{ if (passed.items.len > 0) ", " else "", if (asked != null) "@ptrCast(&@\"skry.out\")" else "&@\"skry.out\"" });
@@ -1798,17 +1798,17 @@ const Gen = struct {
         }
         var count: usize = 0;
         for (t.functions) |f| if (g.decl(f).only.contains(v)) {
-            const own = shared.lastName(g.decl(f).name);
-            for ([_][]const u8{ "load", "has" }) |fixed| if (std.mem.eql(u8, own, fixed)) return g.unsupported("a table's function is named as one Zig's tables have: load or has");
+            const short = shared.lastName(g.decl(f).name);
+            for ([_][]const u8{ "load", "has" }) |fixed| if (std.mem.eql(u8, short, fixed)) return g.unsupported("a table's function is named as one Zig's tables have: load or has");
             const sig = g.decl(f).kind.function.signature;
             if (sig.variadic) return g.unsupported("Zig doesn't write a table's variadic functions");
-            const field = try g.id(own);
+            const field = try g.id(short);
             count += 1;
             try fields.print(g.a, "    {s}: *const {s},\n", .{ field, try g.fnType(sig, null) });
             var passed: std.ArrayList(u8) = .empty;
             for (names) |n| try passed.print(g.a, "{s}, ", .{try g.id(g.scope.use(n))});
             try loads.print(g.a, "            .{s} = skry.pointer(@FieldType(@\"skry.This\", \"{f}\"), {s}{s}{s})) orelse &@\"skry.missing\".{s},\n", .{
-                field, std.zig.fmtString(own), try g.callOf(t.loader), passed.items, try g.value(loader.params[loader.params.len - 1].type, .{ .string = own }), field,
+                field, std.zig.fmtString(short), try g.callOf(t.loader), passed.items, try g.value(loader.params[loader.params.len - 1].type, .{ .string = short }), field,
             });
             var unnamed: std.ArrayList(u8) = .empty;
             for (sig.params, 0..) |p, i| try unnamed.print(g.a, "{s}_: {s}", .{ if (i > 0) ", " else "", try g.typeText(p.type) });
@@ -2105,7 +2105,7 @@ const Gen = struct {
                 .@"struct" => ".{}",
                 .trait => "undefined",
                 // The program's own enum may have no member that's zero
-                .@"enum" => |e| if (try g.ownOf(d) != null and for (e.members) |m| {
+                .@"enum" => |e| if (try g.givenOf(d) != null and for (e.members) |m| {
                     if (m.value == 0) break false;
                 } else true) "undefined" else g.print("std.mem.zeroes({s})", .{try g.typeText(t)}),
                 else => g.print("std.mem.zeroes({s})", .{try g.typeText(t)}),

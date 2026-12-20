@@ -132,7 +132,7 @@ fn made(a: Allocator, unit: *const Unit, as: As, embed: ?[]const u8, problems: *
 
 /// Loads `r`'s files, with what's imported.
 fn load(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Error!library.Loaded {
-    var loaded = try loadOwn(a, io, r, problems);
+    var loaded = try loadUnit(a, io, r, problems);
     if (r.imported.len == 0) return loaded;
     const dir = r.dir orelse std.Io.Dir.cwd();
     const inputs = try a.alloc(check.Input, loaded.inputs.len + r.imported.len);
@@ -142,7 +142,7 @@ fn load(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Err
     return loaded;
 }
 
-fn loadOwn(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Error!library.Loaded {
+fn loadUnit(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Error!library.Loaded {
     const dir = r.dir orelse std.Io.Dir.cwd();
     if (r.library) |folder| {
         var problem: []const u8 = "";
