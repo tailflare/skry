@@ -8,6 +8,12 @@ comptime {
     @import("refall.zig").refAll(unit);
 }
 
+// A union's constant is its tag and member
+comptime {
+    std.debug.assert(Example.picked.tag == .int and Example.picked.payload.int == 7);
+    std.debug.assert(Example.unset.tag == .none);
+}
+
 // A bitfield's constants are declared inside it
 comptime {
     std.debug.assert(@as(u16, @bitCast(Example.Flags.busy)) == 0x101B);

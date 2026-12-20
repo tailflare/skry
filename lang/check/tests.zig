@@ -181,6 +181,33 @@ test "constants, from numbers, text, members, structs and other constants" {
     try fails("struct V { x: f32 }\nconst v: V = { y: 1 };", "no field y");
 }
 
+test "a union's constant is a member by name, or one holding a value in braces" {
+    var c = try ok(
+        \\enum Kind { unity, custom }
+        \\union Engine: Kind { unity, custom: string }
+        \\const fdk: Engine = { custom: "FDK" };
+        \\const plain: Engine = unity;
+        \\struct Game { engine: Engine = unity }
+        \\[On(struct)]
+        \\attribute Uses { engine: Engine }
+        \\[Uses({ custom: "FDK" })]
+        \\struct Made {}
+    );
+    defer c.deinit();
+    const fdk = c.decl("fdk").kind.constant.value.case;
+    try testing.expectEqual(1, fdk.field);
+    try testing.expectEqualStrings("FDK", fdk.value.?.string);
+    try testing.expectEqual(Unit.Value{ .case = .{ .field = 0 } }, c.decl("plain").kind.constant.value);
+    try testing.expectEqual(Unit.Value{ .case = .{ .field = 0 } }, c.decl("Game").kind.@"struct".fields[0].default.?);
+    try testing.expectEqualStrings("FDK", c.unit.attribute(c.decl("Made").attributes, "Uses").?.args[0].value.case.value.?.string);
+    const engine = "enum Kind { unity, custom }\nunion Engine: Kind { unity, custom: string }\n";
+    try fails(engine ++ "const a: Engine = { custom: \"a\", unity: {} };", "a union holds one member");
+    try fails(engine ++ "const a: Engine = godot;", "godot isn't one of Engine's");
+    try fails(engine ++ "const a: Engine = custom;", "custom holds a value, so it's in braces");
+    try fails(engine ++ "const a: Engine = { unity: 1 };", "unity holds nothing, so it's named alone");
+    try fails("union Raw { a: u32, b: f32 }\nattribute A { raw: Raw }", "an attribute's field has to be");
+}
+
 test "a thin type is over a number or a struct" {
     var c = try ok("type Window: isize;\nstruct Vec2 { x: f32, y: f32 }\ntype Point: Vec2;\nconst none: Window = 0;\nconst corner: Point = { x: 1, y: 1 };");
     defer c.deinit();
@@ -290,7 +317,7 @@ test "attributes that don't fit" {
     try fails("struct T {}\n[T] struct S {}", "no attribute's named T");
     try fails("[On(struct)] struct S {}", "On goes on an attribute");
     try fails("[On(thing)] attribute A {}", "On can't be thing");
-    try fails("attribute A { p: *u8 }", "an attribute's field has to be a number, bool, string, enum, name, expr or attribute, or an optional or list of those");
+    try fails("attribute A { p: *u8 }", "an attribute's field has to be a number, bool, string, enum, name, expr, attribute or tagged union of those, or an optional or list of those");
     try fails("[Size(4)] namespace N { }", "Size doesn't go on a namespace");
 }
 

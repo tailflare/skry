@@ -144,6 +144,15 @@ const Writer = struct {
                 if (i > 0) try w.put(", ");
                 if (!try w.value(at, item, c.resolved(t).slice.child, form)) return false;
             },
+            .case => |k| {
+                const held = switch (c.resolved(t)) {
+                    .optional => |child| child,
+                    else => t,
+                };
+                const f = c.decls.items[@backingInt(c.resolved(held).decl)].kind.@"union".fields[k.field];
+                if (k.value != null) return w.fail(at, "a union member holding a value can't be in an expression", .{});
+                try w.put(f.name);
+            },
             .fields => unreachable,
         }
         return true;

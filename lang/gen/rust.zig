@@ -1396,7 +1396,24 @@ const Gen = struct {
                     g.print("{s}::SliceMut {{ ptr: (&{s}).as_ptr() as *mut {s}, len: {d} }}", .{ g.skryCrate(), try g.list(sl.child, items), try g.ty(sl.child), items.len }),
                 else => g.unsupported("Rust writes items only as an array or slice"),
             },
+            .case => |k| g.unionExpr(t, k),
         };
+    }
+
+    /// A union's value: its tag, and its member in the payload.
+    fn unionExpr(g: *Gen, t: Unit.TypeId, k: Unit.Case) Error![]const u8 {
+        const ud = g.resolved(t).decl;
+        const un = g.d(ud).kind.@"union";
+        const f = un.fields[k.field];
+        const owner = try g.path(ud);
+        const value = if (k.value) |v| try g.print("{s}: {s}", .{ try g.member(f.name), try g.expr(f.type.?, v.*) }) else null;
+        const b = un.base orelse return g.print("{s} {{ {s} }}", .{ owner, value orelse return g.unsupported("Rust writes an untagged union's member only with a value") });
+        const tag = try g.expr(b, shared.tagOf(g.u, un, k.field) orelse return g.unsupported("a union's tag has no member named as its field"));
+        if (value) |v| return g.print("{s} {{ tag: {s}, payload: {s}_Payload {{ {s} }} }}", .{ owner, tag, owner, v });
+        const payload = for (un.fields) |x| {
+            if (x.type != null) break true;
+        } else false;
+        return g.print("{s} {{ tag: {s}{s} }}", .{ owner, tag, if (payload) ", payload: unsafe { ::core::mem::zeroed() }" else "" });
     }
 
     /// `[a, b, c]`.

@@ -1620,7 +1620,25 @@ const Gen = struct {
                 },
                 else => g.unsupported("C# writes items only as an array or slice"),
             },
+            .case => |k| g.unionExpr(t, k),
         };
+    }
+
+    /// A union's value: its tag, and its member in the payload.
+    fn unionExpr(g: *Gen, t: Unit.TypeId, k: Unit.Case) Error![]const u8 {
+        const ud = g.resolved(t).decl;
+        const un = g.d(ud).kind.@"union";
+        const f = un.fields[k.field];
+        const owner = try g.path(ud);
+        const held = if (un.base != null) try g.print("{s}_Payload", .{owner}) else owner;
+        const value = if (k.value) |v| blk: {
+            const m = try g.member(f.name, if (un.base != null) try g.print("{s}_Payload", .{try g.shortName(ud)}) else try g.shortName(ud));
+            break :blk try g.print("{s} = {s}", .{ m, try g.exprIn(f.type.?, v.*, try g.print("{s}.{s}_Array", .{ held, std.mem.trimStart(u8, m, "@") })) });
+        } else null;
+        const b = un.base orelse return g.print("new {s} {{ {s} }}", .{ owner, value orelse "" });
+        const tag = try g.expr(b, shared.tagOf(g.u, un, k.field) orelse return g.unsupported("a union's tag has no member named as its field"));
+        if (value) |v| return g.print("new {s} {{ tag = {s}, payload = new {s} {{ {s} }} }}", .{ owner, tag, held, v });
+        return g.print("new {s} {{ tag = {s} }}", .{ owner, tag });
     }
 
     /// `s` as UTF-16 with a zero at the end, like `['a', 'b', '\0']`.

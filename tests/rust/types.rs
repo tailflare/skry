@@ -50,4 +50,6 @@ pub fn example_use() -> i64 {
         + Example::IID_Example.data4[7] as i64
         + Example::greeting.len() as i64
         + generics.ring.items[7] as i64
+        + unsafe { Example::picked.payload.int } as i64
+        + (Example::unset.tag == Example::Kind::none) as i64
 }

@@ -89,6 +89,12 @@ pub fn fill(a: Allocator, x: Value, val: Unit.Value) Error!void {
             },
             else => return error.WrongKind,
         },
+        .case => |k| {
+            if (x.kind() != .@"union") return error.WrongKind;
+            const f = (try x.fields())[k.field];
+            if (try x.base()) |tag| try tag.setMember(f.name);
+            if (k.value) |held| try fill(a, try x.field(k.field), held.*);
+        },
     }
 }
 

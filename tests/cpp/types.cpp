@@ -27,5 +27,5 @@ int example_use() {
     uint32_t sum = 0;
     for (uint32_t x : builtins.items) sum += x;
     return flags.level() + int(flags.job()) + int(*tagged.as_float()) + (tagged.as_int() != nullptr) + int(builtins.got.error) + int(Example::count) + int(Example::primes.len) + int(Example::shelf.books.ptr[1].pages) + int(sum) + int(*builtins.hp) +
-           int(text.s.len) + int(window) + int(Example::origin.y) + int(Example::IID_Example.data4[7]) + int(Example::greeting.view().size()) + generics.ring.items[7];
+           int(text.s.len) + int(window) + int(Example::origin.y) + int(Example::IID_Example.data4[7]) + int(Example::greeting.view().size()) + generics.ring.items[7] + int(*Example::picked.as_int()) + (Example::unset.tag == Example::Kind::none);
 }

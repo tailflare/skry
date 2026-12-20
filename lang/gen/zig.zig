@@ -2308,6 +2308,15 @@ const Gen = struct {
                 if (r == .slice) return g.print("{s}.from(@constCast(&[_]{s}{{ {s} }}))", .{ try g.typeText(t), try g.typeText(child), inner.items });
                 return g.print(".{{ {s} }}", .{inner.items});
             },
+            .case => |k| {
+                const un = g.decl(r.decl).kind.@"union";
+                const f = un.fields[k.field];
+                const n = try g.id(f.name);
+                const held = if (k.value) |v| try g.print(".{{ .{s} = {s} }}", .{ n, try g.value(f.type.?, v.*) }) else try g.print(".{s}", .{n});
+                // A tagged union's made through its Zig union
+                if (un.base != null) return g.print("{s}.of({s})", .{ try g.typeText(t), held });
+                return held;
+            },
         };
     }
 };

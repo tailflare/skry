@@ -260,6 +260,14 @@ const Spelling = struct {
                 }
                 try s.w.writeAll(" }");
             },
+            .case => |k| {
+                try s.w.print("#{d}", .{k.field});
+                if (k.value) |held| {
+                    try s.w.writeAll("(");
+                    try s.value(held.*);
+                    try s.w.writeAll(")");
+                }
+            },
         }
     }
 

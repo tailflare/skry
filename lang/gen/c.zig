@@ -1638,6 +1638,14 @@ const Gen = struct {
                 .slice => try out.print(g.a, "{{ (const uint8_t *){s}, {d} }}", .{ try quoted(g.a, s), s.len }),
                 else => try out.appendSlice(g.a, try quoted(g.a, s)),
             },
+            .case => |k| {
+                const un = g.decl(g.resolved(t).decl).kind.@"union";
+                const f = un.fields[k.field];
+                try out.appendSlice(g.a, "{ ");
+                if (un.base) |b| try out.print(g.a, ".tag = {s}", .{try g.initializer(b, shared.tagOf(g.u, un, k.field) orelse return g.unsupported("a union's tag has no member named as its field"))});
+                if (k.value) |held| try out.print(g.a, "{s}.{s} = {s}", .{ if (un.base != null) ", " else "", try g.member(f.name), try g.initializer(f.type.?, held.*) });
+                try out.appendSlice(g.a, " }");
+            },
             else => try out.appendSlice(g.a, "{ 0 }"),
         }
         return out.items;

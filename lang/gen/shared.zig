@@ -106,6 +106,13 @@ pub fn failing(u: *const Unit, sig: Unit.Signature) ?Unit.TypeId {
 }
 
 /// Its name without its namespace.
+/// The member of a tagged union's tag named as its field `field`.
+pub fn tagOf(u: *const Unit, un: Unit.Container, field: u32) ?Unit.Value {
+    const e = u.decl(u.resolved(un.base orelse return null).decl).kind.@"enum";
+    for (e.members, 0..) |m, i| if (std.mem.eql(u8, m.name, un.fields[field].name)) return .{ .member = @intCast(i) };
+    return null;
+}
+
 pub fn lastName(n: []const u8) []const u8 {
     return n[if (std.mem.lastIndexOfScalar(u8, n, '.')) |dot| dot + 1 else 0..];
 }

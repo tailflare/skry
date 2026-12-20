@@ -366,6 +366,15 @@ pub const Value = union(enum) {
     /// A struct's fields by name, or a list's items in order.
     fields: []const struct { name: []const u8, value: Value },
     items: []const Value,
+
+    /// A union's member.
+    case: Case,
+};
+
+/// A union's member by index, and what it holds.
+pub const Case = struct {
+    field: u32,
+    value: ?*const Value = null,
 };
 
 /// Something named in an attribute, like `Transform.at.x`.

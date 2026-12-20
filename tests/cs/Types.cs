@@ -32,6 +32,7 @@ static unsafe class Test
         var tagged = new Tagged { tag = Kind.@float };
         tagged.payload.@float = 1.5;
         if (tagged.as_float() is not 1.5 || tagged.as_int() != null || tagged.as_nums() != null) return 10;
+        if (Example.Globals.picked.as_int() != 7 || Example.Globals.unset.tag != Kind.none) return 13;
         var leaves = stackalloc Tree[2];
         leaves[1].payload.leaf = 7;
         var tree = new Tree { tag = TreeKind.branches };

@@ -75,7 +75,7 @@ fn value(s: *std.json.Stringify, n: usize, v: anytype) Writer.Error!void {
         },
         .@"enum" => |info| if (info.mode == .exhaustive) try s.write(@tagName(v)) else try s.write(@backingInt(v)),
         .optional => if (v) |x| try value(s, n, x) else try s.write(null),
-        .pointer => |info| if (info.child == u8) try s.write(v) else {
+        .pointer => |info| if (info.size == .one) try value(s, n, v.*) else if (info.child == u8) try s.write(v) else {
             try s.beginArray();
             for (v) |x| try value(s, n, x);
             try s.endArray();
@@ -157,6 +157,11 @@ fn get(comptime T: type, a: std.mem.Allocator, n: usize, v: std.json.Value) Read
         },
         .optional => |info| return if (v == .null) null else try get(info.child, a, n, v),
         .pointer => |info| {
+            if (info.size == .one) {
+                const out = try a.create(info.child);
+                out.* = try get(info.child, a, n, v);
+                return out;
+            }
             if (info.size != .slice) @compileError("no reading " ++ @typeName(T));
             if (info.child == u8) return if (v == .string) v.string else error.BadUnit;
             const items = try list(v);

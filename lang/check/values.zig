@@ -226,17 +226,43 @@ fn declValue(c: *Checker, file: u32, scope: Scope, e: *const Ast.Expr, id: Unit.
             }
             return .{ .fields = out };
         },
+        .@"union" => |un| return unionValue(c, file, scope, e, c.decls.items[@backingInt(id)].name, un),
         else => return fail(c, file, e, "{s} has no constants", .{c.decls.items[@backingInt(id)].name}),
     }
+}
+
+/// A member with nothing by name, like `none`, or one in braces, like `{ n: 1 }`.
+fn unionValue(c: *Checker, file: u32, scope: Scope, e: *const Ast.Expr, name: []const u8, un: Unit.Container) Error!Unit.Value {
+    const key, const given: ?*const Ast.Expr = switch (e.kind) {
+        .path => |path| .{ path[path.len - 1], null },
+        .literal => |list| blk: {
+            if (list.len != 1) return fail(c, file, e, "a union holds one member, like {{ n: 1 }}", .{});
+            const k = list[0].key orelse return fail(c, file, list[0].value, "name the member, like n: 1", .{});
+            break :blk .{ k[0].name, list[0].value };
+        },
+        else => return fail(c, file, e, "expected a member by name, or one in braces, like {{ n: 1 }}", .{}),
+    };
+    const i = for (un.fields, 0..) |f, i| {
+        if (std.mem.eql(u8, f.name, key)) break i;
+    } else return fail(c, file, e, "{s} isn't one of {s}'s", .{ key, name });
+    const f = un.fields[i];
+    const t = f.type orelse {
+        if (given) |g| return fail(c, file, g, "{s} holds nothing, so it's named alone", .{key});
+        return .{ .case = .{ .field = @intCast(i) } };
+    };
+    const g = given orelse return fail(c, file, e, "{s} holds a value, so it's in braces, like {{ {s}: ... }}", .{ key, key });
+    const held = try c.a.create(Unit.Value);
+    held.* = try of(c, file, scope, g, t);
+    return .{ .case = .{ .field = @intCast(i), .value = held } };
 }
 
 /// The value of the constant `e` names, if it's a `t`.
 fn constantNamed(c: *Checker, file: u32, scope: Scope, e: *const Ast.Expr, t: Unit.TypeId) Error!?Unit.Value {
     const path = e.kind.path;
     if (path.len == 1 and (isWord(e, "null") or isWord(e, "true") or isWord(e, "false"))) return null;
-    // An enum member's own name isn't looked up
+    // An enum's or union's member's own name isn't looked up
     switch (c.resolved(t)) {
-        .decl => |d| if (c.decls.items[@backingInt(d)].kind == .@"enum" and path.len == 1) return null,
+        .decl => |d| if ((c.decls.items[@backingInt(d)].kind == .@"enum" or c.decls.items[@backingInt(d)].kind == .@"union") and path.len == 1) return null,
         else => {},
     }
     const id = try quietly(c, file, scope, e.at, path) orelse return null;

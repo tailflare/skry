@@ -279,7 +279,7 @@ pub fn declaration(c: *Checker, p: check.Pending, x: Ast.AttributeDecl) Error!Un
             .slice => |s| s.child,
             else => t,
         };
-        if (!argument(c, plain)) try c.fail(p.file, written.at, "an attribute's field has to be a number, bool, string, enum, name, expr or attribute, or an optional or list of those", .{});
+        if (!try argument(c, plain)) try c.fail(p.file, written.at, "an attribute's field has to be a number, bool, string, enum, name, expr, attribute or tagged union of those, or an optional or list of those", .{});
         try fields.append(c.a, .{ .name = f.name, .doc = m.doc, .source = .{ .file = p.file, .at = m.at }, .type = t, .only = c.everywhere });
         const form = formOf(written);
         if (form != .value) plain_only = false;
@@ -308,10 +308,21 @@ fn fieldType(c: *Checker, p: check.Pending, t: *const Ast.Type) Error!Unit.TypeI
     };
 }
 
-fn argument(c: *Checker, t: Unit.TypeId) bool {
+fn argument(c: *Checker, t: Unit.TypeId) Error!bool {
     return switch (c.resolved(t)) {
         .bool, .int, .float, .usize, .isize, .string, .cstring, .name => true,
-        .decl => |d| c.decls.items[@backingInt(d)].kind == .@"enum",
+        .decl => |d| {
+            try c.lower(d);
+            return switch (c.decls.items[@backingInt(d)].kind) {
+                .@"enum" => true,
+                .@"union" => |un| {
+                    if (un.base == null) return false;
+                    for (un.fields) |f| if (f.type) |ft| if (!try argument(c, ft)) return false;
+                    return true;
+                },
+                else => false,
+            };
+        },
         else => false,
     };
 }

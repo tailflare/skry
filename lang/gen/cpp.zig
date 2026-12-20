@@ -1382,7 +1382,23 @@ const Gen = struct {
                 .slice => g.sliceItems(t, val),
                 else => g.unsupported("C++ writes an array's items only as its initializer or a field's"),
             },
+            .case => |k| g.unionExpr(t, k),
         };
+    }
+
+    /// A union's value as a lambda, setting its tag and member.
+    fn unionExpr(g: *Gen, t: Unit.TypeId, k: Unit.Case) Error![]const u8 {
+        const ud = g.resolved(t).decl;
+        const un = g.decl(ud).kind.@"union";
+        const f = un.fields[k.field];
+        // C++17 can't change a union's member in a constant expression
+        g.dynamic = true;
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(g.a, "[] {{ {s} v{{}}; ", .{try g.typeId(t)});
+        if (un.base) |b| try out.print(g.a, "v.tag = {s}; ", .{try g.expr(b, shared.tagOf(g.u, un, k.field) orelse return g.unsupported("a union's tag has no member named as its field"))});
+        if (k.value) |v| try g.assign(&out, try g.print("v.{s}", .{try g.member(f.name, try g.takenBy(ud))}), f.type.?, v.*);
+        try out.appendSlice(g.a, "return v; }()");
+        return out.items;
     }
 
     /// Writes a slice's items as an array, and gives the slice.

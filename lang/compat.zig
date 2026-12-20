@@ -332,6 +332,10 @@ fn sameValue(x: Unit.Value, y: Unit.Value) bool {
             for (v, y.items) |s, t| if (!sameValue(s, t)) return false;
             return true;
         },
+        .case => |v| {
+            if (v.field != y.case.field or (v.value == null) != (y.case.value == null)) return false;
+            return v.value == null or sameValue(v.value.?.*, y.case.value.?.*);
+        },
     }
 }
 
