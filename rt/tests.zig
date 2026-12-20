@@ -509,6 +509,30 @@ test "a trait object is guarded, what it gives back too, and closed calls give z
     guards.drop();
 }
 
+test "closing an owner from inside a call into its code doesn't wait for that call" {
+    const l = try loaded();
+    defer l.deinit();
+    const Closer = struct {
+        var owner: R.Owner = .{};
+
+        fn get(_: *Thing) callconv(.c) u32 {
+            rt.close(&owner);
+            return 7;
+        }
+
+        const table: Thing.Table = .{ .drop = Thing.drop, .get = get, .child = Thing.child };
+    };
+    const guards = l.unit.guards(&Closer.owner);
+    var thing: Thing = .{ .n = 1 };
+    var pair: [2]usize = .{ @intFromPtr(&thing), @intFromPtr(&Closer.table) };
+    try ok(guards.guard(at(try l.typeNamed("T.Thing"), @intFromPtr(&pair))));
+    const t: *const Thing.Table = @ptrFromInt(pair[1]);
+    const self: *Thing = @ptrFromInt(pair[0]);
+    try testing.expectEqual(7, t.get(self));
+    try testing.expectEqual(0, t.get(self));
+    guards.drop();
+}
+
 test "a fn value is guarded, its drop passed on" {
     const l = try loaded();
     defer l.deinit();

@@ -60,6 +60,25 @@ const Guard = struct {
 
 pub const Error = dyn.Wrapper.Error;
 
+/// An owner whose code this thread is in, so closing it from there doesn't wait for itself.
+const Inside = struct { owner: *Owner, outer: ?*Inside };
+
+threadlocal var inside: ?*Inside = null;
+
+/// How many calls this thread is in that count for `o`, as calls through a child count for its parents.
+pub fn insideOf(o: *const Owner) u32 {
+    var n: u32 = 0;
+    var at = inside;
+    while (at) |x| : (at = x.outer) {
+        var owner: ?*const Owner = x.owner;
+        while (owner) |y| : (owner = y.parent) if (y == o) {
+            n += 1;
+            break;
+        };
+    }
+    return n;
+}
+
 /// One call into the owner's code. Only valid inside `around`, which has to run it once.
 pub const Call = struct {
     context: *anyopaque,
@@ -245,11 +264,16 @@ fn call(data: ?*anyopaque, slot: u32, args: []const *anyopaque, result: *anyopaq
         args: @TypeOf(all),
         result: *anyopaque,
 
+        owner: *Owner,
+
         fn run(n_: *@This()) void {
+            var in: Inside = .{ .owner = n_.owner, .outer = inside };
+            inside = &in;
+            defer inside = in.outer;
             dyn.call(n_.plan, n_.function, n_.args, n_.result);
         }
     };
-    var native: Native = .{ .plan = plan, .function = table[at], .args = all, .result = result };
+    var native: Native = .{ .plan = plan, .function = table[at], .args = all, .result = result, .owner = g.owner };
     g.into(&native, Native.run);
     const ret = switch (it.kind) {
         .trait => s.method.?.signature.ret,

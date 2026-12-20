@@ -47,11 +47,13 @@ const blobs = @import("blob.zig");
 const Pool = @import("pool.zig");
 const Lending = @import("lending.zig");
 
-/// Closes `o`, waits for its calls to finish, and settles what it owes with `gone`. Don't call it from inside one of them.
+/// Closes `o`, waits for its calls to finish, but those this thread is in, and settles what it owes with `gone`.
+/// Blocks the thread.
 pub fn close(o: *R.Owner) void {
     const closed_bit: u32 = 1 << 31;
     _ = @atomicRmw(u32, &o.calls, .Or, closed_bit, .acq_rel);
-    while (@atomicLoad(u32, &o.calls, .acquire) & ~closed_bit != 0) std.Thread.yield() catch {};
+    const mine = Guards.insideOf(o);
+    while (@atomicLoad(u32, &o.calls, .acquire) & ~closed_bit > mine) std.Thread.yield() catch {};
     promises.settleOwed(o);
     handles.letGo(o);
 }
