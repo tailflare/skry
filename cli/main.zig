@@ -19,6 +19,7 @@ fn usage() noreturn {
         \\       skry cs <out.cs> [--linked[=a.dll,...]] [options] <folder>
         \\       skry cs Skry.cs --skry
         \\       skry slang <out.slang> [--reflection r.json]... [options] <folder>
+        \\       skry compat <old.skb> <new.skb>
         \\options: -D name, --library Name=folder or Name=file.skb, --depfile out.d
         \\
     , .{});
@@ -47,6 +48,34 @@ fn reflect(arena: std.mem.Allocator, io: std.Io, args: anytype) !void {
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
 }
 
+/// `skry compat`: whether code built with `old` works with `new`. What each uses is beside it or in its `deps`.
+fn compat(arena: std.mem.Allocator, io: std.Io, old_path: []const u8, args: anytype) !void {
+    const new_path = args.next() orelse usage();
+    if (args.next() != null) usage();
+    const old = try readSkb(arena, io, old_path);
+    const new = try readSkb(arena, io, new_path);
+    const changes = try skry.compat.compare(arena, &old, &new);
+    if (changes.none()) return std.debug.print("compatible, with nothing changed\n", .{});
+    if (changes.breaks.len == 0) {
+        std.debug.print("compatible, {s} adds:\n", .{new_path});
+        for (changes.added) |x| std.debug.print("  {s}\n", .{x});
+        return;
+    }
+    std.debug.print("not compatible:\n", .{});
+    for (changes.breaks) |x| std.debug.print("  {s}\n", .{x});
+    if ((try skry.compat.compare(arena, &new, &old)).breaks.len == 0) std.debug.print("{s} is the newer\n", .{old_path});
+    std.process.exit(1);
+}
+
+fn readSkb(arena: std.mem.Allocator, io: std.Io, path: []const u8) !skry.Unit {
+    const name = std.mem.cutSuffix(u8, std.fs.path.basename(path), ".skb") orelse usage();
+    var problem: []const u8 = "";
+    return skry.skb.readFolder(arena, io, std.Io.Dir.cwd(), std.fs.path.dirname(path) orelse ".", name, &problem) catch |err| {
+        std.debug.print("{s}: {s}\n", .{ path, if (problem.len > 0) problem else @errorName(err) });
+        std.process.exit(1);
+    };
+}
+
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     var args = try init.minimal.args.iterateAllocator(arena);
@@ -54,6 +83,7 @@ pub fn main(init: std.process.Init) !void {
     const what = args.next() orelse usage();
     const path = args.next() orelse usage();
     if (std.mem.eql(u8, what, "zig") and std.mem.eql(u8, path, "reflect")) return reflect(arena, init.io, &args);
+    if (std.mem.eql(u8, what, "compat")) return compat(arena, init.io, path, &args);
     var as: skry.As = if (std.mem.eql(u8, what, "c")) .{ .c = .{} } else if (std.mem.eql(u8, what, "zig")) .{ .zig = .{} } else if (std.mem.eql(u8, what, "cpp")) .{ .cpp = .{} } else if (std.mem.eql(u8, what, "rust")) .{ .rust = .{} } else if (std.mem.eql(u8, what, "cs")) .{ .cs = .{} } else if (std.mem.eql(u8, what, "slang")) .{ .slang = .{} } else if (std.mem.eql(u8, what, "json")) .json else if (std.mem.eql(u8, what, "skb")) .skb else if (std.mem.eql(u8, what, "hash")) .hashes else usage();
 
     var folder: ?[]const u8 = null;
