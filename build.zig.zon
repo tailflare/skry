@@ -2,7 +2,7 @@
     .name = .skry,
     .version = "0.0.0",
     .fingerprint = 0x289c264305880fc0,
-    .minimum_zig_version = "0.18.0-dev.1873+bcde4971f",
+    .minimum_zig_version = "0.18.0-dev.1926+f34eb1057",
     .dependencies = .{},
     .paths = .{
         "build.zig",
