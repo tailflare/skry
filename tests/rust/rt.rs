@@ -130,9 +130,9 @@ fn main() {
     unsafe {
         let rt = SkryRt::runtime();
         assert!(!rt.is_null());
-        let sources = [SkryRt::Source { path: Str::new("t.skry"), text: Str::new(SOURCE), library: Str::NULL, is_private: false, is_outside: false }];
+        let sources = [SkryRt::Source { path: Str::new("t.skry"), text: Str::new(SOURCE), is_private: false, is_outside: false }];
         let mut problems = Str::NULL;
-        let unit = rt.load(Slice::new(&sources), Slice::new(&[]), &mut problems);
+        let unit = rt.load(Slice::new(&sources), Slice::new(&[]), Slice::new(&[]), &mut problems);
         assert!(!unit.is_null(), "{}", &*problems);
 
         let mut point = SkryRt::Type(0);

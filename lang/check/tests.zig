@@ -1161,29 +1161,28 @@ test "what's internal is its library's" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const options: check.Options = .{ .libraries = &.{"Lib"} };
-    const lib: check.Input = .{ .path = "lib/a.skry", .library = 0, .source = "namespace L;\ninternal struct S { x: u8 }\nstruct Open { x: u32 }" };
-    const also: check.Input = .{ .path = "lib/b.skry", .library = 0, .source = "namespace L;\ninternal struct Uses { s: S }" };
+    const lib: check.Input = .{ .path = "lib/a.skry", .source = "namespace L;\ninternal struct S { x: u8 }\nstruct Open { x: u32 }" };
+    const also: check.Input = .{ .path = "lib/b.skry", .source = "namespace L;\ninternal struct Uses { s: S }" };
+    const theirs = try a.create(Unit);
+    theirs.* = (try severalWith(a, &.{ lib, also }, .{ .name = "L" })).unit;
+    const options: check.Options = .{ .libraries = &.{.{ .name = "L", .unit = theirs }} };
     const user: check.Input = .{ .path = "user.skry", .source = "namespace U;\nstruct T { o: L.Open }" };
-    const unit = (try severalWith(a, &.{ lib, also, user }, options)).unit;
+    const unit = (try severalWith(a, &.{user}, options)).unit;
     try testing.expectEqual(.internal, unit.decl(unit.find("L.S").?).visibility);
     try testing.expectEqual(1, unit.decl(unit.find("L.Uses").?).layout[0].?.size);
 
-    // Another library's, or its own given only for what it gives
+    // Another library's
     const uses: check.Input = .{ .path = "user.skry", .source = "namespace U;\nstruct T { s: L.S }" };
-    try testing.expectEqualStrings("2: L.S is internal to Lib", (try severalWith(a, &.{ lib, also, uses }, options)).problem);
-    var outside = lib;
-    outside.outside = true;
-    try testing.expectEqual(null, (try severalWith(a, &.{ outside, user }, options)).unit.find("L.S"));
+    try testing.expectEqualStrings("0: L.S is internal to L", (try severalWith(a, &.{uses}, options)).problem);
 
     // The unit's own, given only for what they give, still give it to each other
     const first: check.Input = .{ .path = "a.skry", .outside = true, .source = "namespace L;\ninternal struct S { x: u8 }" };
     const second: check.Input = .{ .path = "b.skry", .outside = true, .source = "namespace L;\ninternal struct Uses { s: S }" };
-    try testing.expect((try severalWith(a, &.{ first, second }, options)).unit.find("L.Uses") != null);
+    try testing.expect((try several(a, &.{ first, second })).unit.find("L.Uses") != null);
 
     // Each library can have one of a name
     const mine: check.Input = .{ .path = "user.skry", .source = "namespace L;\ninternal struct S { y: u64 }\ninternal struct T { s: S }" };
-    const both = (try severalWith(a, &.{ lib, mine }, options)).unit;
+    const both = (try severalWith(a, &.{mine}, options)).unit;
     try testing.expectEqual(8, both.decl(both.find("L.T").?).layout[0].?.size);
 
     try fails("internal struct S { x: u8 }\nstruct T { s: *S }", "S is internal, but something public uses it");
@@ -1192,6 +1191,31 @@ test "what's internal is its library's" {
     try fails("struct S { x: u8 }\ninternal struct S { y: u8 }", "S is declared twice");
     var nested = try ok("internal namespace N { struct S { x: u8 } private struct P { s: S } }");
     nested.deinit();
+}
+
+test "a declaration through two libraries is the same" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = try a.create(Unit);
+    base.* = (try severalWith(a, &.{.{ .path = "base.skry", .source = "namespace B;\nunion X { a: u8, b: u32 }\nstruct Cpu { x: X, [Only(x64)] r: u64, [Only(x86)] e: u32 }" }}, .{ .name = "B" })).unit;
+    const mid = try a.create(Unit);
+    mid.* = (try severalWith(a, &.{.{ .path = "mid.skry", .source = "namespace M;\nstruct Uses { c: *B.Cpu }" }}, .{ .name = "M", .libraries = &.{.{ .name = "B", .unit = base }} })).unit;
+    try testing.expectEqual(base.decl(base.find("B.Cpu").?).hash, mid.decl(mid.find("B.Cpu").?).hash);
+    const top = try severalWith(a, &.{.{ .path = "top.skry", .source = "namespace T;\nstruct S { c: *B.Cpu, u: *M.Uses }" }}, .{ .name = "T", .libraries = &.{ .{ .name = "B", .unit = base }, .{ .name = "M", .unit = mid } } });
+    try testing.expect(top.unit.find("T.S") != null);
+}
+
+test "a library declares only in its namespace" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inside: check.Input = .{ .path = "a.skry", .source = "namespace Acme.Game.Sub;\nstruct S { x: u8 }" };
+    try testing.expect((try severalWith(a, &.{inside}, .{ .name = "Acme.Game" })).unit.find("Acme.Game.Sub.S") != null);
+    const elsewhere: check.Input = .{ .path = "a.skry", .source = "namespace Acme;\nstruct S { x: u8 }" };
+    try testing.expectEqualStrings("0: S is outside namespace Acme.Game, its library's", (try severalWith(a, &.{elsewhere}, .{ .name = "Acme.Game" })).problem);
+    const lib: check.Input = .{ .path = "lib.skry", .source = "namespace Other;\nstruct T { x: u8 }" };
+    try testing.expectEqualStrings("0: T is outside namespace L, its library's", (try severalWith(a, &.{lib}, .{ .name = "L" })).problem);
 }
 
 test "a file that's outside gives what's public, without its code or values" {

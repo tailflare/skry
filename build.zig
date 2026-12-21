@@ -23,8 +23,8 @@ pub fn build(b: *std.Build) void {
 
     // skry_rt
     const zig_skry = skryModule(b, cli);
-    const rt_skry = b.path("rt/rt.skry");
-    const rt_zig = generate(b, cli, .{ .as = .{ .zig = .{} }, .name = "skryrt.zig", .files = &.{rt_skry} });
+    const rt_folder = b.path("rt");
+    const rt_zig = generate(b, cli, .{ .as = .{ .zig = .{} }, .name = "skryrt.zig", .library = rt_folder });
     const rt_api = b.createModule(.{
         .root_source_file = rt_zig,
         .target = target,
@@ -72,7 +72,7 @@ pub fn build(b: *std.Build) void {
     const zig_objects = zigFile(b, cli, "objects", false);
     const zig_loaded = zigFile(b, cli, "calls", false);
     const zig_linked = zigFile(b, cli, "calls", true);
-    const zig_some = generate(b, cli, .{ .as = .{ .zig = .{ .linked = .{ .only = &.{"kernel32.dll"} } } }, .name = "calls.zig", .files = &.{b.path("tests/units/calls.skry")} });
+    const zig_some = generate(b, cli, .{ .as = .{ .zig = .{ .linked = .{ .only = &.{"kernel32.dll"} } } }, .name = "calls.zig", .library = b.path("tests/units/calls") });
     const zig_missing = zigFile(b, cli, "missing", false);
     const zig_stack = zigFile(b, cli, "stack", true);
     const zig_located = zigFile(b, cli, "located", false);
@@ -85,7 +85,7 @@ pub fn build(b: *std.Build) void {
 
     // Slang: every field is where the unit has it, if there's a slangc
     if (b.findProgram(.{ .names = &.{"slangc"} })) |slangc| {
-        const shared = generate(b, cli, .{ .as = .slang, .name = "shaders.gen.slang", .files = &.{b.path("tests/units/shaders.skry")} });
+        const shared = generate(b, cli, .{ .as = .slang, .name = "shaders.gen.slang", .library = b.path("tests/units/shaders") });
         for ([_][2][]const u8{ .{ "dxbc", "ps_5_0" }, .{ "dxil", "ps_6_0" }, .{ "spirv", "ps_6_0" } }) |made| {
             const compile = b.addSystemCommand(&.{slangc});
             compile.addFileArg(b.path("tests/slang/shaders.slang"));
@@ -100,7 +100,7 @@ pub fn build(b: *std.Build) void {
             _ = checked.addOutputFileArg("shaders.slang");
             checked.addArg("--reflection");
             checked.addFileArg(reflection);
-            checked.addFileArg(b.path("tests/units/shaders.skry"));
+            checked.addDirectoryArg(b.path("tests/units/shaders"));
             tests.dependOn(&checked.step);
         }
     }
@@ -114,17 +114,29 @@ pub fn build(b: *std.Build) void {
     } });
     tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rt })).step);
     // Bindings for the other languages' tests
-    const rt_h = generate(b, cli, .{ .as = .{ .c = .{ .linked = .all } }, .name = "skryrt.h", .files = &.{rt_skry} });
-    const rt_hpp = generate(b, cli, .{ .as = .{ .cpp = .{ .linked = .all } }, .name = "skryrt.hpp", .files = &.{rt_skry} });
-    const rt_rs = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "skryrt.rs", .files = &.{rt_skry} });
-    const rt_cs = generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "skryrt.cs", .files = &.{rt_skry} });
+    const rt_h = generate(b, cli, .{ .as = .{ .c = .{ .linked = .all } }, .name = "skryrt.h", .library = rt_folder });
+    const rt_hpp = generate(b, cli, .{ .as = .{ .cpp = .{ .linked = .all } }, .name = "skryrt.hpp", .library = rt_folder });
+    const rt_rs = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "skryrt.rs", .library = rt_folder });
+    const rt_cs = generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "skryrt.cs", .library = rt_folder });
     // A library and one that uses it. `Shapes.Shade` and `Shapes.Tint` are extern: they're reflected from the program's own
     const given_host = b.createModule(.{ .root_source_file = b.path("tests/zig/given.zig"), .target = b.graph.host });
-    const shade = reflect(b, cli, .{ .types = &.{ .{ "Shapes.Shade", "given.Shade" }, .{ "Shapes.Tint", "given.Tint" } }, .modules = &.{.{ "given", given_host }} });
+    const shapes = withReflected(b, cli, b.path("tests/libs/shapes"), .{ .types = &.{ .{ "Shapes.Shade", "given.Shade" }, .{ "Shapes.Tint", "given.Tint" } }, .modules = &.{.{ "given", given_host }} });
+    const with_shapes: []const Library = b.allocator.dupe(Library, &.{.{ .name = "Shapes", .dir = shapes }}) catch @panic("OOM");
+    const drawing = b.path("tests/libs/drawing");
+    // Drawing's `.skb` and Shapes', read back as the unit they're from
+    const skb_paths = b.addOptions();
+    skb_paths.addOptionPath("skb", generate(b, cli, .{ .as = .skb, .name = "drawing", .library = drawing, .libraries = with_shapes }).path(b, "Drawing.skb"));
+    skb_paths.addOptionPath("json", generate(b, cli, .{ .as = .json, .name = "drawing.json", .library = drawing, .libraries = with_shapes }));
+    tests.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "skb", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/skb.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "skry_lang", .module = lang }, .{ .name = "paths", .module = skb_paths.createModule() } },
+    }) })).step);
     var libs: [2][2]std.Build.LazyPath = undefined;
-    for ([_][2][]const u8{ .{ "test_shapes", "shapes" }, .{ "drawing", "drawing" } }, 0..) |lib, i| {
-        libs[0][i] = generate(b, cli, .{ .as = .{ .c = .{} }, .name = b.fmt("{s}.h", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})), .imported = &.{shade} });
-        libs[1][i] = generate(b, cli, .{ .as = .{ .zig = .{ .types = if (i == 0) &.{ .{ "Shapes.Point", "given.Point" }, .{ "Shapes.Shade", "given.Shade" } } else &.{} } }, .name = b.fmt("{s}.zig", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})), .imported = &.{shade} });
+    for ([_][]const u8{ "shapes", "drawing" }, [_]std.Build.LazyPath{ shapes, drawing }, 0..) |name, folder, i| {
+        libs[0][i] = generate(b, cli, .{ .as = .{ .c = .{} }, .name = b.fmt("{s}.h", .{name}), .library = folder, .libraries = with_shapes });
+        libs[1][i] = generate(b, cli, .{ .as = .{ .zig = .{ .types = if (i == 0) &.{ .{ "Shapes.Point", "given.Point" }, .{ "Shapes.Shade", "given.Shade" } } else &.{} } }, .name = b.fmt("{s}.zig", .{name}), .library = folder, .libraries = with_shapes });
     }
     const dyn_h = header(b, cli, "dyn", false);
 
@@ -132,18 +144,18 @@ pub fn build(b: *std.Build) void {
     const skry_hpp = skryHeader(b, cli);
     const hpp = struct {
         fn of(bb: *std.Build, c: *std.Build.Step.Compile, name: []const u8, link: bool) std.Build.LazyPath {
-            return generate(bb, c, .{ .as = .{ .cpp = .{ .linked = if (link) .all else .none } }, .name = bb.fmt("{s}.hpp", .{name}), .files = &.{bb.path(bb.fmt("tests/units/{s}.skry", .{name}))} });
+            return generate(bb, c, .{ .as = .{ .cpp = .{ .linked = if (link) .all else .none } }, .name = bb.fmt("{s}.hpp", .{name}), .library = bb.path(bb.fmt("tests/units/{s}", .{name})) });
         }
     };
     var libs_hpp: [2]std.Build.LazyPath = undefined;
-    for ([_][2][]const u8{ .{ "test_shapes", "shapes" }, .{ "drawing", "drawing" } }, 0..) |lib, i| {
-        libs_hpp[i] = generate(b, cli, .{ .as = .{ .cpp = .{} }, .name = b.fmt("{s}.hpp", .{lib[0]}), .library = b.path(b.fmt("tests/libs/{s}", .{lib[1]})), .imported = &.{shade} });
+    for ([_][]const u8{ "shapes", "drawing" }, [_]std.Build.LazyPath{ shapes, drawing }, &libs_hpp) |name, folder, *out| {
+        out.* = generate(b, cli, .{ .as = .{ .cpp = .{} }, .name = b.fmt("{s}.hpp", .{name}), .library = folder, .libraries = with_shapes });
     }
     // Rust
     const skry_rs = skryCrate(b, cli);
     const rs = struct {
         fn of(bb: *std.Build, c: *std.Build.Step.Compile, name: []const u8, link: bool) std.Build.LazyPath {
-            return generate(bb, c, .{ .as = .{ .rust = .{ .linked = if (link) .all else .none } }, .name = bb.fmt("{s}.rs", .{name}), .files = &.{bb.path(bb.fmt("tests/units/{s}.skry", .{name}))} });
+            return generate(bb, c, .{ .as = .{ .rust = .{ .linked = if (link) .all else .none } }, .name = bb.fmt("{s}.rs", .{name}), .library = bb.path(bb.fmt("tests/units/{s}", .{name})) });
         }
     };
     const rust_units = .{
@@ -155,14 +167,14 @@ pub fn build(b: *std.Build) void {
         .objects = rs.of(b, cli, "objects", false),
         .targets = rs.of(b, cli, "targets", false),
         .clash = rs.of(b, cli, "clash", false),
-        .shapes = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "test_shapes.rs", .library = b.path("tests/libs/shapes"), .imported = &.{shade} }),
-        .drawing = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "drawing.rs", .library = b.path("tests/libs/drawing"), .imported = &.{shade} }),
+        .shapes = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "shapes.rs", .library = shapes }),
+        .drawing = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "drawing.rs", .library = drawing, .libraries = with_shapes }),
     };
     // C#
     const skry_cs = skryCs(b, cli);
     const cs = struct {
         fn of(bb: *std.Build, c: *std.Build.Step.Compile, name: []const u8, link: bool) std.Build.LazyPath {
-            return generate(bb, c, .{ .as = .{ .cs = .{ .linked = if (link) .all else .none } }, .name = bb.fmt("{s}.cs", .{name}), .files = &.{bb.path(bb.fmt("tests/units/{s}.skry", .{name}))} });
+            return generate(bb, c, .{ .as = .{ .cs = .{ .linked = if (link) .all else .none } }, .name = bb.fmt("{s}.cs", .{name}), .library = bb.path(bb.fmt("tests/units/{s}", .{name})) });
         }
     };
     const cs_tests = [_]CsTest{
@@ -174,8 +186,8 @@ pub fn build(b: *std.Build) void {
         .{ .source = "Targets", .units = &.{cs.of(b, cli, "targets", false)} },
         .{ .source = "Clash", .units = &.{cs.of(b, cli, "clash", false)} },
         .{ .source = "Libs", .units = &.{
-            generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "shapes.cs", .library = b.path("tests/libs/shapes"), .imported = &.{shade} }),
-            generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "drawing.cs", .library = b.path("tests/libs/drawing"), .imported = &.{shade} }),
+            generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "shapes.cs", .library = shapes }),
+            generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "drawing.cs", .library = drawing, .libraries = with_shapes }),
         } },
     };
     const dotnet = b.findProgram(.{ .names = &.{"dotnet"} });
@@ -212,7 +224,7 @@ pub fn build(b: *std.Build) void {
             .{ "located", "located", &.{.{ "unit", zig_located }}, true },
             .{ "targets", "targets", &.{.{ "unit", zig_targets }}, true },
             .{ "clash", "clash", &.{.{ "unit", zig_clash }}, true },
-            .{ "libs", "libs", &.{ .{ "test_shapes", libs[1][0] }, .{ "drawing", libs[1][1] } }, true },
+            .{ "libs", "libs", &.{ .{ "shapes", libs[1][0] }, .{ "drawing", libs[1][1] } }, true },
         }) |mode| {
             const name, const source, const units, const has_main = mode;
             const m = b.createModule(.{ .root_source_file = b.path(b.fmt("tests/zig/{s}.zig", .{source})), .target = t, .optimize = optimize, .link_libc = needsLibc(t) });
@@ -223,7 +235,7 @@ pub fn build(b: *std.Build) void {
             }
             if (std.mem.eql(u8, name, "libs")) {
                 // Drawing imports Shapes
-                made[1].addImport("test_shapes", made[0]);
+                made[1].addImport("shapes", made[0]);
                 const given = b.createModule(.{ .root_source_file = b.path("tests/zig/given.zig"), .target = t, .optimize = optimize });
                 made[0].addImport("given", given);
                 m.addImport("given", given);
@@ -263,7 +275,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "skry_lang", .module = lang_on },
             .{ .name = "unit", .module = b.createModule(.{ .root_source_file = zig_dyn, .target = t, .optimize = optimize, .imports = with_skry }) },
         } });
-        calls.addAnonymousImport("dyn.skry", .{ .root_source_file = b.path("tests/units/dyn.skry") });
+        calls.addAnonymousImport("dyn.skry", .{ .root_source_file = b.path("tests/units/dyn/dyn.skry") });
         calls.addIncludePath(dyn_h.dirname());
         calls.addCSourceFile(.{ .file = b.path("tests/dyn/oracle.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function" } });
         calls.link_libc = true;
@@ -290,7 +302,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "before", .module = b.createModule(.{ .root_source_file = zig_before, .target = t, .optimize = optimize, .imports = with_skry }) },
             .{ .name = "after", .module = b.createModule(.{ .root_source_file = zig_after, .target = t, .optimize = optimize, .imports = with_skry }) },
         } });
-        for ([_][]const u8{ "before", "after" }) |name| bridge_test.addAnonymousImport(b.fmt("{s}.skry", .{name}), .{ .root_source_file = b.path(b.fmt("tests/units/{s}.skry", .{name})) });
+        for ([_][]const u8{ "before", "after" }) |name| bridge_test.addAnonymousImport(b.fmt("{s}.skry", .{name}), .{ .root_source_file = b.path(b.fmt("tests/units/{s}/{s}.skry", .{ name, name })) });
         tests.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "rt-bridge", .root_module = bridge_test })).step);
         const rpc_test = b.createModule(.{ .root_source_file = b.path("tests/rpc/rpc.zig"), .target = t, .optimize = optimize, .imports = &.{
             .{ .name = "skry_rpc", .module = b.createModule(.{ .root_source_file = b.path("rpc/root.zig"), .target = t, .optimize = optimize, .imports = &.{
@@ -304,7 +316,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "skry_rt_zig", .module = rt_zig_on },
             .{ .name = "unit", .module = b.createModule(.{ .root_source_file = zig_rpc, .target = t, .optimize = optimize, .imports = with_skry }) },
         } });
-        rpc_test.addAnonymousImport("rpc.skry", .{ .root_source_file = b.path("tests/units/rpc.skry") });
+        rpc_test.addAnonymousImport("rpc.skry", .{ .root_source_file = b.path("tests/units/rpc/rpc.skry") });
         tests.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "rpc", .root_module = rpc_test })).step);
         // skry_rt's library, linked from C and C++
         const rt_lib = b.addLibrary(.{ .linkage = .dynamic, .name = "skry_rt", .root_module = b.createModule(.{ .root_source_file = b.path("rt/root.zig"), .target = t, .optimize = optimize, .link_libc = needsLibc(t), .imports = &.{
@@ -380,9 +392,9 @@ pub fn build(b: *std.Build) void {
             // Name clashes are avoided
             _ = unit.of(rust, "clash", rust_units.clash, skry_rlib);
             // A crate and the one it uses
-            const shapes_rlib = unit.of(rust, "test_shapes", rust_units.shapes, skry_rlib);
-            const drawing_rlib = rust.crate(.{ .name = "drawing", .root = rust_units.drawing, .deps = &.{ .{ "skry", skry_rlib }, .{ "test_shapes", shapes_rlib } } });
-            _ = rust.crate(.{ .name = "libs_test", .root = b.path("tests/rust/libs.rs"), .main = true, .deps = &.{ .{ "skry", skry_rlib }, .{ "test_shapes", shapes_rlib }, .{ "drawing", drawing_rlib } } });
+            const shapes_rlib = unit.of(rust, "shapes", rust_units.shapes, skry_rlib);
+            const drawing_rlib = rust.crate(.{ .name = "drawing", .root = rust_units.drawing, .deps = &.{ .{ "skry", skry_rlib }, .{ "shapes", shapes_rlib } } });
+            _ = rust.crate(.{ .name = "libs_test", .root = b.path("tests/rust/libs.rs"), .main = true, .deps = &.{ .{ "skry", skry_rlib }, .{ "shapes", shapes_rlib }, .{ "drawing", drawing_rlib } } });
             // skry_rt, with its library's path as the argument
             const rt_rlib = unit.of(rust, "skryrt", rt_rs, skry_rlib);
             const skry_rt_rlib = rust.crate(.{ .name = "skry_rt", .root = b.path("rt/rust/lib.rs"), .deps = &.{ .{ "skry", skry_rlib }, .{ "skryrt", rt_rlib } } });
@@ -424,10 +436,19 @@ pub fn build(b: *std.Build) void {
     }
 }
 
+/// Skry's parser, for builds that read `.skry` themselves.
+pub const syntax = struct {
+    pub const parse = @import("lang/syntax/parse.zig").parse;
+    pub const Ast = @import("lang/syntax/Ast.zig");
+};
+
 /// What `generate` makes.
 pub const Generate = struct {
     as: union(enum) {
         json,
+
+        /// A folder with the library's `.skb`, and in `deps` the `.skb` of each library it uses.
+        skb,
         hash,
         c: struct { prefix: []const u8 = "", linked: Linked = .none },
         zig: struct {
@@ -445,21 +466,12 @@ pub const Generate = struct {
     /// The output file, like `win32.h`.
     name: []const u8,
 
-    /// The unit's own files.
-    files: []const std.Build.LazyPath = &.{},
+    /// The library's folder, with its `skry.json`.
+    library: std.Build.LazyPath,
 
-    /// A library's folder, with its `skry.json`.
-    library: ?std.Build.LazyPath = null,
-
-    /// Where to find the libraries it uses, by name.
+    /// The libraries it uses that its `skry.json` lists without a path.
     libraries: []const Library = &.{},
     defines: []const []const u8 = &.{},
-
-    /// What fills extern declarations, like `reflect`'s.
-    imported: []const std.Build.LazyPath = &.{},
-
-    /// For `json`, whether the libraries it uses are written whole, or only their names.
-    json_libraries: bool = true,
 };
 
 /// Which libraries to link. The rest load on first call.
@@ -477,19 +489,18 @@ pub const Library = struct { name: []const u8, dir: std.Build.LazyPath };
 pub fn generate(b: *std.Build, skry: *std.Build.Step.Compile, g: Generate) std.Build.LazyPath {
     const run = b.addRunArtifact(skry);
     run.addArg(@tagName(g.as));
-    const out = run.addOutputFileArg(g.name);
+    const out = if (g.as == .skb) run.addOutputDirectoryArg(g.name) else run.addOutputFileArg(g.name);
     // So a change to any file it reads runs it again
     run.addArg("--depfile");
     _ = run.addDepFileOutputArg2(b.fmt("{s}.d", .{g.name}), .{});
     switch (g.as) {
-        .json, .hash, .slang => {},
+        .json, .skb, .hash, .slang => {},
         inline else => |options| switch (options.linked) {
             .none => {},
             .all => run.addArg("--linked"),
             .only => |names| run.addArg(b.fmt("--linked={s}", .{std.mem.join(b.allocator, ",", names) catch @panic("OOM")})),
         },
     }
-    if (g.as == .json and !g.json_libraries) run.addArg("--no-libraries");
     if (g.as == .zig) for (g.as.zig.types) |t| run.addArgs(&.{ "--type", b.fmt("{s}={s}", .{ t[0], t[1] }) });
     if (g.as == .c and g.as.c.prefix.len > 0) run.addArgs(&.{ "--prefix", g.as.c.prefix });
     for (g.defines) |d| run.addArgs(&.{ "-D", d });
@@ -499,15 +510,8 @@ pub fn generate(b: *std.Build, skry: *std.Build.Step.Compile, g: Generate) std.B
         run.addDirectoryArg2(l.dir, .{ .prefix = b.fmt("{s}=", .{l.name}) });
         track(b, run, l.dir, g.libraries, &tracked);
     }
-    if (g.library) |l| {
-        run.addDirectoryArg2(l, .{});
-        track(b, run, l, g.libraries, &tracked);
-    }
-    for (g.imported) |f| {
-        run.addArg("--imported");
-        run.addFileArg(f);
-    }
-    for (g.files) |f| run.addFileArg(f);
+    run.addDirectoryArg2(g.library, .{});
+    track(b, run, g.library, g.libraries, &tracked);
     return out;
 }
 
@@ -520,10 +524,10 @@ pub const Reflect = struct {
     modules: []const struct { []const u8, *std.Build.Module } = &.{},
 
     /// The output file.
-    name: []const u8 = "imported.skry",
+    name: []const u8 = "reflected.skry",
 };
 
-/// Writes a program's own Zig types as Skry, for `Generate.imported`: `skry zig reflect`'s program, built for the host
+/// Writes a program's own Zig types as Skry, for `withReflected`: `skry zig reflect`'s program, built for the host
 /// with `r.modules` and run. `skry` has to be built for the host.
 pub fn reflect(b: *std.Build, skry: *std.Build.Step.Compile, r: Reflect) std.Build.LazyPath {
     const gen = b.addRunArtifact(skry);
@@ -534,6 +538,14 @@ pub fn reflect(b: *std.Build, skry: *std.Build.Step.Compile, r: Reflect) std.Bui
     for (r.modules) |x| m.addImport(x[0], x[1]);
     const run = b.addRunArtifact(b.addExecutable(.{ .name = "skry-reflect", .root_module = m }));
     return run.addOutputFileArg(r.name);
+}
+
+/// A copy of library `folder` with `reflect`'s file in it, to fill its extern declarations.
+pub fn withReflected(b: *std.Build, skry: *std.Build.Step.Compile, folder: std.Build.LazyPath, r: Reflect) std.Build.LazyPath {
+    const out = b.addWriteFiles();
+    _ = out.addCopyDirectory(folder, "", .{});
+    _ = out.addCopyFile(reflect(b, skry, r), r.name);
+    return out.getDirectory();
 }
 
 /// Opens a library's folder, or null if the build makes it.
@@ -561,11 +573,8 @@ fn track(b: *std.Build, run: *std.Build.Step.Run, folder: std.Build.LazyPath, gi
     const manifest = folder.path(b, "skry.json");
     b.dependOnFileContents(manifest);
     const text = dir.readFileAlloc(io, "skry.json", b.allocator, .limited(1 << 20)) catch return;
-    const Manifest = struct { libraries: std.json.ArrayHashMap(struct { path: ?[]const u8 = null }) = .{} };
-    const m = std.json.parseFromSliceLeaky(Manifest, b.allocator, text, .{ .ignore_unknown_fields = true }) catch return;
-    for (m.libraries.map.keys(), m.libraries.map.values()) |name, dep| {
-        for (given) |l| if (std.mem.eql(u8, l.name, name)) break else if (dep.path) |p| track(b, run, folder.path(b, p), given, tracked);
-    }
+    const m = std.json.parseFromSliceLeaky(@import("lang/library.zig").Manifest, b.allocator, text, .{ .ignore_unknown_fields = true }) catch return;
+    for (m.libraries.map.values()) |dep| if (dep.path) |p| track(b, run, folder.path(b, p), given, tracked);
 }
 
 fn trackFiles(b: *std.Build, run: *std.Build.Step.Run, folder: std.Build.LazyPath, dir: std.Io.Dir) void {
@@ -592,7 +601,7 @@ pub const Runtime = struct { api: *std.Build.Module, rt: *std.Build.Module, zig:
 pub fn runtime(b: *std.Build, dep: *std.Build.Dependency, skry: *std.Build.Step.Compile, types: *std.Build.Module) Runtime {
     const target = types.resolved_target.?;
     const optimize = types.optimize.?;
-    const rt_zig = generate(b, skry, .{ .as = .{ .zig = .{} }, .name = "skryrt.zig", .files = &.{dep.path("rt/rt.skry")} });
+    const rt_zig = generate(b, skry, .{ .as = .{ .zig = .{} }, .name = "skryrt.zig", .library = dep.path("rt") });
     const api = b.createModule(.{ .root_source_file = rt_zig, .target = target, .optimize = optimize, .imports = &.{.{ .name = "skry", .module = types }} });
     const lang = dep.module("skry_lang");
     const dyn = dep.module("skry_dyn");
@@ -827,7 +836,7 @@ fn zigFile(b: *std.Build, cli: *std.Build.Step.Compile, name: []const u8, linked
     return generate(b, cli, .{
         .as = .{ .zig = .{ .linked = if (linked) .all else .none } },
         .name = b.fmt("{s}.zig", .{name}),
-        .files = &.{b.path(b.fmt("tests/units/{s}.skry", .{name}))},
+        .library = b.path(b.fmt("tests/units/{s}", .{name})),
     });
 }
 
@@ -836,7 +845,7 @@ fn header(b: *std.Build, cli: *std.Build.Step.Compile, name: []const u8, linked:
     return generate(b, cli, .{
         .as = .{ .c = .{ .linked = if (linked) .all else .none } },
         .name = b.fmt("{s}.h", .{name}),
-        .files = &.{b.path(b.fmt("tests/units/{s}.skry", .{name}))},
+        .library = b.path(b.fmt("tests/units/{s}", .{name})),
     });
 }
 

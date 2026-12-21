@@ -7,11 +7,11 @@ const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const Error = Allocator.Error || Writer.Error;
 
-/// Fills in every hash in `decls`.
-pub fn fill(a: Allocator, u: *const Unit, decls: []Unit.Decl) Allocator.Error!void {
+/// Fills in the hashes in `decls` from `from` on. Those before it came with theirs.
+pub fn fill(a: Allocator, u: *const Unit, decls: []Unit.Decl, from: usize) Allocator.Error!void {
     var out: Writer.Allocating = .init(a);
     defer out.deinit();
-    for (decls, 0..) |*d, i| {
+    for (decls[from..], from..) |*d, i| {
         out.clearRetainingCapacity();
         text(a, u, .{ .decl = @fromBackingInt(@intCast(i)) }, &out.writer) catch return error.OutOfMemory;
         d.hash = sum(out.written());

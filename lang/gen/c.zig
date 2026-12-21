@@ -6,7 +6,6 @@ const Writer = std.Io.Writer;
 
 const Unit = @import("../Unit.zig");
 const shared = @import("shared.zig");
-const embedded = @import("../embedded.zig");
 const Scope = @import("Scope.zig");
 
 pub const Options = struct {
@@ -15,9 +14,6 @@ pub const Options = struct {
 
     /// Link exports instead of loading them on first call.
     linked: shared.Linked = .none,
-
-    /// Export the unit's text under this name. See `embedded.zig`.
-    embed: ?[]const u8 = null,
 };
 
 pub const Error = Writer.Error || Allocator.Error || error{Unsupported};
@@ -42,7 +38,7 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     @memset(g.rel, 0);
     try g.relevance();
     try w.writeAll(prologue);
-    const finds = options.embed != null or for (u.decls) |d| switch (d.kind) {
+    const finds = for (u.decls) |d| switch (d.kind) {
         .function, .static, .table => break true,
         .attribute => |x| if (x.isLocator()) break true,
         else => {},
@@ -73,19 +69,6 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     };
     try w.writeAll("\n");
     for (0..u.decls.len) |i| try g.emit(id(i));
-    if (options.embed) |name| try w.print(
-        \\
-        \\/* The unit's text, for loaders to compare. */
-        \\SKRY_ONE uint8_t {[name]s}_bytes[] = {{{[bytes]f}}};
-        \\#ifdef __cplusplus
-        \\extern "C"
-        \\#endif
-        \\SKRY_EXPORTED const uint8_t *{[name]s}(size_t *len) {{
-        \\    *len = sizeof {[name]s}_bytes;
-        \\    return {[name]s}_bytes;
-        \\}}
-        \\
-    , .{ .name = name, .bytes = shared.Numbers{ .bytes = try embedded.pack(a, u) } });
 }
 
 fn id(i: usize) Unit.DeclId {

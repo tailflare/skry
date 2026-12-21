@@ -143,16 +143,32 @@ pub fn enter(c: *Checker, p: Pending, params: []const Ast.Generic) Error!Pending
     return q;
 }
 
-/// `id` with `args`, like `Map<cstring, u32>`. Made on first use.
-pub fn instance(c: *Checker, p: Pending, at: u32, id: Unit.DeclId, args: []const Ast.TypeArg) Error!Unit.TypeId {
-    const params: []const Ast.Generic = switch (c.pending.items[@backingInt(id)].item) {
+/// A generic's parameter, from its source or, for another library's, its declaration.
+const Param = struct { name: []const u8, number: bool };
+
+fn paramsOf(c: *Checker, id: Unit.DeclId) Error![]const Param {
+    const written: []const Ast.Generic = switch (c.pending.items[@backingInt(id)].item) {
         .item => |item| switch (item.kind) {
             .container => |x| x.generics,
             .interface => |x| x.generics,
             else => &.{},
         },
+        .imported => {
+            const given = c.decls.items[@backingInt(id)].generics;
+            const out = try c.a.alloc(Param, given.len);
+            for (given, out) |g, *o| o.* = .{ .name = g.name, .number = g.number != null };
+            return out;
+        },
         else => &.{},
     };
+    const out = try c.a.alloc(Param, written.len);
+    for (written, out) |g, *o| o.* = .{ .name = g.name, .number = g.type != null };
+    return out;
+}
+
+/// `id` with `args`, like `Map<cstring, u32>`. Made on first use.
+pub fn instance(c: *Checker, p: Pending, at: u32, id: Unit.DeclId, args: []const Ast.TypeArg) Error!Unit.TypeId {
+    const params = try paramsOf(c, id);
     const name = c.decls.items[@backingInt(id)].name;
     if (params.len == 0) {
         if (args.len > 0) try c.fail(p.file, at, "{s} isn't generic", .{name});
@@ -163,9 +179,8 @@ pub fn instance(c: *Checker, p: Pending, at: u32, id: Unit.DeclId, args: []const
         return c.intern(.void);
     }
     const lowered = try c.a.alloc(Unit.Instance.Arg, args.len);
-    var open = false;
     for (params, args, lowered) |param, arg, *out| {
-        if (param.type == null) {
+        if (!param.number) {
             const t = switch (arg) {
                 .type => |t| try c.typeOf(p, t, null),
                 .number => |e| {
@@ -173,7 +188,6 @@ pub fn instance(c: *Checker, p: Pending, at: u32, id: Unit.DeclId, args: []const
                     return c.intern(.void);
                 },
             };
-            open = open or c.mentionsParam(t);
             out.* = .{ .type = t };
         } else {
             const e: *const Ast.Expr = switch (arg) {
@@ -197,39 +211,172 @@ pub fn instance(c: *Checker, p: Pending, at: u32, id: Unit.DeclId, args: []const
             out.* = .{ .number = @intCast(n) };
         }
     }
+    return c.intern(.{ .decl = try made(c, id, lowered, p.file, at) });
+}
+
+/// The instance of `id` with `args`, added on first use, where `file` and `at` are.
+fn made(c: *Checker, id: Unit.DeclId, args: []const Unit.Instance.Arg, file: u32, at: u32) Error!Unit.DeclId {
+    const got = try c.instances.getOrPut(c.a, try instanceKey(c, id, args));
+    if (got.found_existing) return got.value_ptr.*;
+    var open = false;
+    for (args) |arg| if (arg == .type) {
+        open = open or c.mentionsParam(arg.type);
+    };
+    var full: std.Io.Writer.Allocating = .init(c.a);
+    spellInstance(c, &full.writer, c.decls.items[@backingInt(id)].name, args) catch return error.OutOfMemory;
+    const generic = c.pending.items[@backingInt(id)];
+    const d = c.decls.items[@backingInt(id)];
+    const out: Unit.DeclId = @fromBackingInt(@intCast(c.pending.items.len));
+    got.value_ptr.* = out;
+    try c.by_name.put(c.a, full.written(), out);
+    try c.pending.append(c.a, .{ .item = .{ .substitute = at }, .file = file, .scope = generic.scope });
+    try c.decls.append(c.a, .{
+        .name = full.written(),
+        .source = d.source,
+        .only = generic.scope.only,
+        .visibility = d.visibility,
+        .instance = .{ .of = id, .args = args, .open = open },
+        .kind = .{ .@"opaque" = .{} },
+    });
+    return out;
+}
+
+/// What makes two instances the same.
+pub fn instanceKey(c: *Checker, id: Unit.DeclId, args: []const Unit.Instance.Arg) Error![]const u8 {
     var key: std.Io.Writer.Allocating = .init(c.a);
     key.writer.print("{d}<", .{@backingInt(id)}) catch return error.OutOfMemory;
-    for (lowered) |arg| switch (arg) {
+    for (args) |arg| switch (arg) {
         .type => |t| key.writer.print("t{d},", .{@backingInt(t)}) catch return error.OutOfMemory,
         .number => |n| key.writer.print("n{d},", .{n}) catch return error.OutOfMemory,
     };
-    const got = try c.instances.getOrPut(c.a, key.written());
-    if (got.found_existing) return c.intern(.{ .decl = got.value_ptr.* });
-
-    var full: std.Io.Writer.Allocating = .init(c.a);
-    spellInstance(c, &full.writer, name, lowered) catch return error.OutOfMemory;
-    const env = try c.a.alloc(Binding, params.len);
-    for (params, lowered, env) |param, arg, *b| b.* = .{ .name = param.name, .value = switch (arg) {
-        .type => |t| .{ .type = t },
-        .number => |n| .{ .number = n },
-    } };
-    const generic = c.pending.items[@backingInt(id)];
-    var scope = generic.scope;
-    scope.env = env;
-    const made: Unit.DeclId = @fromBackingInt(@intCast(c.pending.items.len));
-    got.value_ptr.* = made;
-    try c.by_name.put(c.a, full.written(), made);
-    try c.pending.append(c.a, .{ .item = generic.item, .file = generic.file, .scope = scope });
-    try c.decls.append(c.a, .{
-        .name = full.written(),
-        .source = c.decls.items[@backingInt(id)].source,
-        .only = scope.only,
-        .visibility = scope.visibility,
-        .instance = .{ .of = id, .args = lowered, .open = open },
-        .kind = .{ .@"opaque" = .{} },
-    });
-    return c.intern(.{ .decl = made });
+    return key.written();
 }
+
+/// An instance's declaration, its template's with the arguments in place.
+pub fn substituted(c: *Checker, id: Unit.DeclId, at: u32) Error!Unit.Decl {
+    const d = c.decls.items[@backingInt(id)];
+    const i = d.instance.?;
+    try c.lower(i.of);
+    var s: Substitution = .{ .c = c, .of = i.of, .args = i.args, .file = c.pending.items[@backingInt(id)].file, .at = at };
+    const template = c.decls.items[@backingInt(i.of)];
+    var out = d;
+    out.doc = template.doc;
+    out.only = template.only;
+    out.attributes = try s.value([]const Unit.Attribute, template.attributes);
+    out.kind = try s.value(Unit.Decl.Kind, template.kind);
+    return out;
+}
+
+/// Replaces a template's parameters with an instance's arguments.
+const Substitution = struct {
+    c: *Checker,
+    of: Unit.DeclId,
+    args: []const Unit.Instance.Arg,
+    file: u32,
+    at: u32,
+
+    fn typeOf(s: *Substitution, id: Unit.TypeId) Error!Unit.TypeId {
+        const c = s.c;
+        if (!c.mentionsParam(id)) return id;
+        const t = c.types.items[@backingInt(id)];
+        return switch (t) {
+            .param => |x| if (x.decl == s.of) s.args[x.index].type else id,
+            .pointer => |x| {
+                var out = x;
+                out.child = try s.typeOf(x.child);
+                return c.intern(.{ .pointer = out });
+            },
+            .optional => |child| {
+                const inner = try s.typeOf(child);
+                switch (c.resolved(inner)) {
+                    .optional => try c.fail(s.file, s.at, "it's already optional", .{}),
+                    .void => try c.fail(s.file, s.at, "void can't be optional", .{}),
+                    else => {},
+                }
+                return c.intern(.{ .optional = inner });
+            },
+            .array => |x| {
+                var out = x;
+                out.child = try s.typeOf(x.child);
+                if (x.len_param) |n| {
+                    out.len = s.args[n].number;
+                    out.len_param = null;
+                }
+                return c.intern(.{ .array = out });
+            },
+            .slice => |x| {
+                var out = x;
+                out.child = try s.typeOf(x.child);
+                return c.intern(.{ .slice = out });
+            },
+            .error_union => |x| c.intern(.{ .error_union = .{ .set = try s.typeOf(x.set), .payload = try s.typeOf(x.payload) } }),
+            .function => |sig| c.intern(.{ .function = try s.signature(sig) }),
+            .decl => |d| {
+                const i = c.decls.items[@backingInt(d)].instance.?;
+                const args = try c.a.alloc(Unit.Instance.Arg, i.args.len);
+                for (i.args, args) |arg, *out| out.* = switch (arg) {
+                    .type => |x| .{ .type = try s.typeOf(x) },
+                    .number => arg,
+                };
+                return c.intern(.{ .decl = try made(c, i.of, args, s.file, s.at) });
+            },
+            else => id,
+        };
+    }
+
+    fn signature(s: *Substitution, sig: Unit.Signature) Error!Unit.Signature {
+        const c = s.c;
+        var out = sig;
+        const params = try c.a.alloc(Unit.Param, sig.params.len);
+        for (sig.params, params, 0..) |x, *o, i| {
+            o.* = try s.value(Unit.Param, x);
+            const result = sig.result != null and i == sig.params.len - 1;
+            const passed = if (x.lent or result) switch (c.types.items[@backingInt(o.type)]) {
+                .pointer => |ptr| ptr.child,
+                .optional => |inner| c.types.items[@backingInt(inner)].pointer.child,
+                else => o.type,
+            } else o.type;
+            if (c.resolved(passed) == .void) try c.fail(s.file, s.at, "{s}", .{if (result) "a generic can't take void" else "a parameter isn't void"});
+        }
+        out.params = params;
+        out.ret = try s.typeOf(sig.ret);
+        return out;
+    }
+
+    fn value(s: *Substitution, comptime T: type, v: T) Error!T {
+        if (T == Unit.TypeId) return s.typeOf(v);
+        if (T == Unit.Signature) return s.signature(v);
+        if (T == Unit.Variants or T == Unit.DeclId) return v;
+        switch (@typeInfo(T)) {
+            .@"struct" => |info| {
+                var out: T = undefined;
+                inline for (info.field_names) |name| @field(out, name) = try s.value(@TypeOf(@field(v, name)), @field(v, name));
+                return out;
+            },
+            .@"union" => switch (v) {
+                inline else => |payload, tag| return @unionInit(T, @tagName(tag), try s.value(@TypeOf(payload), payload)),
+            },
+            .optional => return if (v) |x| try s.value(@TypeOf(x), x) else null,
+            .pointer => |info| {
+                if (info.size == .one) {
+                    const out = try s.c.a.create(info.child);
+                    out.* = try s.value(info.child, v.*);
+                    return out;
+                }
+                if (info.child == u8) return v;
+                const out = try s.c.a.alloc(info.child, v.len);
+                for (v, out) |x, *o| o.* = try s.value(info.child, x);
+                return out;
+            },
+            .array => |info| {
+                var out: T = undefined;
+                for (v, &out) |x, *o| o.* = try s.value(info.child, x);
+                return out;
+            },
+            else => return v,
+        }
+    }
+};
 
 fn spellInstance(c: *Checker, w: *std.Io.Writer, name: []const u8, args: []const Unit.Instance.Arg) std.Io.Writer.Error!void {
     try w.print("{s}<", .{name});

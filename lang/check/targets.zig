@@ -9,8 +9,8 @@ const check = @import("check.zig");
 const Checker = check.Checker;
 const Error = check.Error;
 
-/// Collects every `targets` and `define`. Runs before anything else.
-pub fn collect(c: *Checker, inputs: []const check.Input, asts: []const ?Ast, defined: []const []const u8) Error!void {
+/// Collects every `targets` and `define`, the libraries' too. Runs first.
+pub fn collect(c: *Checker, inputs: []const check.Input, asts: []const ?Ast, defined: []const []const u8, imported: []const Unit.Targets, imported_defines: []const []const u8) Error!void {
     var sets: std.ArrayList(Unit.Targets) = .empty;
     var defines: std.ArrayList([]const u8) = .empty;
     // Outside files go last, as sets the unit already has are skipped
@@ -41,6 +41,12 @@ pub fn collect(c: *Checker, inputs: []const check.Input, asts: []const ?Ast, def
             else => {},
         };
     };
+    for (imported) |set| {
+        for (sets.items) |s| {
+            if (std.mem.eql(u8, s.name, set.name)) break;
+        } else try sets.append(c.a, set);
+    }
+    for (imported_defines) |name| if (!among(defines.items, name)) try defines.append(c.a, name);
     for (defined) |name| if (!among(defines.items, name)) try c.fail(check.no_file, 0, "{s} is set, but no file has `define {s};`", .{ name, name });
     c.targets = sets.items;
     c.defines = defines.items;

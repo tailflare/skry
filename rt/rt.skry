@@ -43,17 +43,22 @@ struct Value {
     count: ?u64,
 }
 
-/// A `.skry` file to load. `library` is the library it's from, if any.
+/// A `.skry` file to load.
 struct Source {
     path: string,
     text: string,
-    library: ?string,
 
     /// Makes everything private unless it says `public`.
     is_private: bool = false,
 
     /// Only here for what it gives the others, which is its public parts without code.
     is_outside: bool = false,
+}
+
+/// A library that loaded files use, as its `.skb`.
+struct Library {
+    name: string,
+    skb: string,
 }
 
 trait Runtime: Owned {
@@ -63,8 +68,8 @@ trait Runtime: Owned {
     /// Finds declarations that have attribute `scheme`, like `At`.
     fn set_locator(scheme: string, locator: ?Locator) Status;
 
-    /// Loads `sources` as a unit for this platform, with one tag for each target set. `problems` lasts until the next load.
-    fn load(sources: []const Source, tags: []const string, problems: *string) ?Unit;
+    /// Loads `sources` as a unit for this platform, with one tag per target set.
+    fn load(sources: []const Source, libraries: []const Library, tags: []const string, problems: *string) ?Unit;
 
     /// Makes a promise for a value of `size` bytes, and its resolver. Cast it to the type you need. None if memory's out.
     fn promise(size: usize, resolver: *Resolver) Skry.Promise<u8>;

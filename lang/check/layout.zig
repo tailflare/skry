@@ -37,8 +37,13 @@ pub fn run(c: *Checker) Error!void {
         .pack = c.attributes.get("Skry.Pack").?,
         .bit = c.attributes.get("Skry.Bit").?,
     } };
-    for (c.decls.items, 0..) |*d, i| {
-        if (!l.laidOut(d.*)) continue;
+    // Other libraries' are laid out already
+    for (c.decls.items, c.pending.items, 0..) |d, p, i| if (p.item == .imported) for (d.layout, 0..) |lay, vi| if (lay != null) {
+        states[i * n + vi] = .done;
+        layouts[i * n + vi] = lay;
+    };
+    for (c.decls.items, c.pending.items, 0..) |*d, p, i| {
+        if (p.item == .imported or !l.laidOut(d.*)) continue;
         for (c.variants, 0..) |v, vi| if (d.only.contains(vi)) {
             _ = try l.declMem(@fromBackingInt(@intCast(i)), .{ .v = vi, .platform = v.platform }, d.source);
         };

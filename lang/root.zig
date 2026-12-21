@@ -19,17 +19,26 @@ pub const hasShared = checker.hasShared;
 pub const CheckDiagnostic = checker.Diagnostic;
 pub const CheckOptions = checker.Options;
 
+/// A library a unit uses, by its unit.
+pub const CheckLibrary = checker.Library;
+
+/// Skry's own declarations as a unit.
+pub const skryUnit = checker.skryUnit;
+
 /// For a problem that isn't about a file.
 pub const no_file = checker.no_file;
 
 /// The platforms a name like `x64`, `windows` or `linux-x64` means, or null.
 pub const platformsNamed = @import("check/targets.zig").platformsNamed;
 
-/// Skry's own declarations, checked with every unit.
+/// Skry's own declarations, imported into every unit.
 pub const prelude = checker.prelude;
 
 /// A unit as JSON.
 pub const json = @import("json.zig");
+
+/// A library's unit as `.skb`, without the declarations of those it uses.
+pub const skb = @import("skb.zig");
 
 /// Which libraries get linked.
 pub const Linked = @import("gen/shared.zig").Linked;
@@ -56,9 +65,6 @@ pub const slang = @import("gen/slang.zig");
 /// How declarations get their hashes.
 pub const hash = @import("hash.zig");
 
-/// A unit's text, packed into binaries built with it.
-pub const embedded = @import("embedded.zig");
-
 /// What changed between two units, and whether old code still works.
 pub const compat = @import("compat.zig");
 
@@ -73,6 +79,7 @@ pub const RunError = runner.Error;
 pub const run = runner.run;
 pub const text = runner.text;
 pub const unitOf = runner.unitOf;
+pub const units = runner.units;
 pub const write = runner.write;
 
 /// A library's files and the libraries it uses.
@@ -88,8 +95,8 @@ test {
     _ = @import("check/calls.zig");
     _ = @import("check/generics.zig");
     _ = json;
+    _ = skb;
     _ = hash;
-    _ = embedded;
     _ = compat;
     _ = c;
     _ = zig;

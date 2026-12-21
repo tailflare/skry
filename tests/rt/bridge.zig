@@ -303,3 +303,23 @@ test "what can't cross is named" {
         \\what `T.gives` gives is shared, and what it points at has changed
     , try std.mem.join(a, "\n", problems.items));
 }
+
+test "a value of a type that grew converts both ways by its counterpart" {
+    var both: Both = undefined;
+    try both.init();
+    defer both.deinit();
+    const old = &both.units[0];
+    const new = &both.units[1];
+    const old_type = old.decl(old.find("Grown.Item").?).type.?;
+    const new_type = both.bridge.counterpart(.old, old_type).?;
+    try testing.expect(!both.bridge.isAlike(.old, old_type));
+    const given: Before.Item = .{ .name = .from("cup"), .weight = 2 };
+    var grown: After.Item = undefined;
+    try both.bridge.convertValue(.old, .at(old, here(old), old_type, @ptrCast(@constCast(&given))), .at(new, here(new), new_type, @ptrCast(&grown)));
+    try testing.expectEqualStrings("cup", grown.name.slice());
+    try testing.expectEqual(7, grown.colour);
+    grown.weight = 5;
+    var back: Before.Item = undefined;
+    try both.bridge.convertValue(.new, .at(new, here(new), new_type, @ptrCast(&grown)), .at(old, here(old), old_type, @ptrCast(&back)));
+    try testing.expectEqual(5, back.weight);
+}

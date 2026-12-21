@@ -14,6 +14,9 @@ const calls = @import("calls.zig");
 const generics = @import("generics.zig");
 const hash = @import("../hash.zig");
 const targets = @import("targets.zig");
+const imports = @import("imports.zig");
+
+pub const Library = imports.Library;
 
 /// Skry's own declarations, part of every unit.
 pub const prelude: Input = .{ .path = "prelude.skry", .source = @embedFile("../prelude.skry") };
@@ -24,18 +27,12 @@ pub const Input = struct {
     path: []const u8,
     source: []const u8,
 
-    /// Its library's index, or null for the unit's own.
-    library: ?u32 = null,
-
     /// Everything's private unless marked `public`, instead of the other way round.
     private: bool = false,
 
     /// Only what it gives other files counts, without code or starting values: its public declarations, and its
     /// internal ones if it's the unit's own.
     outside: bool = false,
-
-    /// What it declares fills extern declarations in any library, not only its own.
-    imported: bool = false,
 };
 
 pub const Diagnostic = struct {
@@ -51,12 +48,17 @@ pub const Options = struct {
     /// The `define`s that are set.
     defines: []const []const u8 = &.{},
 
-    /// Library names. Skry's own is added last.
-    libraries: []const []const u8 = &.{},
+    /// The units of the libraries it uses, and of those they use.
+    libraries: []const Library = &.{},
 
-    /// Skry's own declarations. Only set for a unit from another version of Skry.
-    prelude: Input = prelude,
+    /// The unit's library, whose namespace its files declare in.
+    name: ?[]const u8 = null,
 };
+
+/// Skry's own declarations as a unit.
+pub fn skryUnit(arena: Allocator, diagnostics: *std.ArrayList(Diagnostic)) Error!Unit {
+    return check(arena, &.{prelude}, .{ .name = Unit.skry_library }, diagnostics);
+}
 
 /// Whether `in` parses and has anything other files can use.
 pub fn hasShared(a: Allocator, in: Input) error{OutOfMemory}!bool {
@@ -81,12 +83,21 @@ fn anyShared(items: []const Ast.Item, around: Unit.Visibility) bool {
 
 /// The result is in `arena`, or points into the inputs.
 pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnostics: *std.ArrayList(Diagnostic)) Error!Unit {
-    const all = try std.mem.concat(arena, Input, &.{ inputs, &.{options.prelude} });
-    var c: Checker = .{ .a = arena, .inputs = all, .libraries = options.libraries, .diagnostics = diagnostics };
-    const files = try arena.alloc(Unit.File, all.len);
-    const asts = try arena.alloc(?Ast, all.len);
-    for (all, files, asts, 0..) |in, *f, *ast, i| {
-        f.* = .{ .path = in.path, .source = in.source, .library = if (i == inputs.len) @intCast(options.libraries.len) else in.library };
+    const is_skry = if (options.name) |n| std.mem.eql(u8, n, Unit.skry_library) else false;
+    var libraries = options.libraries;
+    const has_skry = for (libraries) |l| {
+        if (std.mem.eql(u8, l.name, Unit.skry_library)) break true;
+    } else false;
+    if (!is_skry and !has_skry) {
+        const skry = try arena.create(Unit);
+        skry.* = try skryUnit(arena, diagnostics);
+        libraries = try std.mem.concat(arena, Library, &.{ libraries, &.{.{ .name = Unit.skry_library, .unit = skry }} });
+    }
+    var c: Checker = .{ .a = arena, .inputs = inputs, .name = options.name, .diagnostics = diagnostics };
+    var files: std.ArrayList(Unit.File) = .empty;
+    const asts = try arena.alloc(?Ast, inputs.len);
+    for (inputs, asts, 0..) |in, *ast, i| {
+        try files.append(arena, .{ .path = in.path, .source = in.source });
         var d: parser.Diagnostic = .{};
         ast.* = parser.parse(arena, in.source, &d) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -96,10 +107,14 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
             },
         };
     }
+    var im = try imports.start(&c, libraries, &files);
+    c.files = files.items;
+    c.libraries = if (is_skry) &.{} else im.names;
     if (diagnostics.items.len > 0) return error.CheckFailed;
     // Variants first, as every `Only` needs them
-    try targets.collect(&c, all, asts, options.defines);
+    try targets.collect(&c, inputs, asts, options.defines, try imports.targetSets(&c, &im), im.defined.items);
     if (diagnostics.items.len > 0) return error.CheckFailed;
+    try imports.fill(&c, &im);
     for (asts, 0..) |ast, i| try c.collectFile(@intCast(i), ast.?);
     for (c.pending.items, c.decls.items) |p, d| if (Checker.isExtern(p.item)) try c.fail(p.file, d.source.at, "{s} is extern, and no declaration of its name fills it", .{d.name});
     if (diagnostics.items.len > 0) return error.CheckFailed;
@@ -122,7 +137,7 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
         }
     }
     const unit: Unit = .{
-        .files = files,
+        .files = c.files,
         .decls = c.decls.items,
         .types = c.types.items,
         .namespaces = namespaces,
@@ -130,13 +145,15 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
         .variants = c.variants,
         .defined = c.defined,
         .libraries = libraries: {
-            const out = try arena.alloc(Unit.Library, options.libraries.len + 1);
-            for (options.libraries, out[0..options.libraries.len]) |n, *l| l.* = .{ .name = n };
-            out[options.libraries.len] = .{ .name = Unit.skry_library };
+            const out = try arena.alloc(Unit.Library, c.libraries.len);
+            for (c.libraries, out) |n, *l| l.* = .{ .name = n };
             break :libraries out;
         },
     };
-    try hash.fill(arena, &unit, c.decls.items);
+    // Other libraries' come first, with their own hashes
+    var imported: usize = 0;
+    while (imported < c.pending.items.len and c.pending.items[imported].item == .imported) imported += 1;
+    try hash.fill(arena, &unit, c.decls.items, imported);
     return unit;
 }
 
@@ -160,6 +177,12 @@ pub const Pending = struct {
 
         /// The one instance of a struct that's found.
         instance: Unit.DeclId,
+
+        /// A generic's instance, made from its template where it's first used.
+        substitute: u32,
+
+        /// Another library's, from its unit.
+        imported,
     };
 };
 
@@ -201,10 +224,16 @@ const Namespace = struct {
 
 pub const Checker = struct {
     a: Allocator,
+
+    /// The unit's own files.
     inputs: []const Input,
 
-    /// Library names, for errors.
+    /// Its own files, then other libraries'.
+    files: []const Unit.File = &.{},
+
+    /// Library names, Skry's last.
     libraries: []const []const u8 = &.{},
+    name: ?[]const u8 = null,
     diagnostics: *std.ArrayList(Diagnostic),
     pending: std.ArrayList(Pending) = .empty,
     decls: std.ArrayList(Unit.Decl) = .empty,
@@ -301,15 +330,13 @@ pub const Checker = struct {
             .field => try c.fail(file, item.at, "fields can only go in a struct, union or bitfield", .{}),
             else => {
                 const name = itemName(item) orelse continue;
+                try c.inLibrary(file, scope.path, name, item.at);
                 var its = scope.*;
                 its.visibility = item.visibility orelse scope.visibility;
                 // What another library's file keeps to itself isn't given
                 if (c.inputs[file].outside) switch (its.visibility) {
                     .public => {},
-                    .internal => if (c.inputs[file].library != null) {
-                        try c.internal_in.put(c.a, try dotted(c.a, scope.path, name), c.inputs[file].library);
-                        continue;
-                    },
+                    .internal => {},
                     .private => {
                         try c.private_in.put(c.a, try dotted(c.a, scope.path, name), file);
                         continue;
@@ -326,6 +353,18 @@ pub const Checker = struct {
                 }
             },
         };
+    }
+
+    /// Fails a declaration outside its library's namespace, except in the prelude.
+    fn inLibrary(c: *Checker, file: u32, path: Ast.Path, name: Ast.Path, at: u32) Error!void {
+        const library = c.name orelse return;
+        var parts = std.mem.splitScalar(u8, library, '.');
+        var i: usize = 0;
+        while (parts.next()) |part| : (i += 1) {
+            const there = if (i < path.len) path[i] else if (i - path.len + 1 < name.len) name[i - path.len] else null;
+            if (there) |p| if (std.mem.eql(u8, p, part)) continue;
+            return c.fail(file, at, "{s} is outside namespace {s}, its library's", .{ name[name.len - 1], library });
+        }
     }
 
     /// A struct's or opaque's constants, statics and functions, as declarations in it. Its functions take it as `this`, unless they're static.
@@ -366,6 +405,7 @@ pub const Checker = struct {
 
     fn inheritInto(c: *Checker, id: Unit.DeclId, done: *std.AutoHashMapUnmanaged(Unit.DeclId, void)) Error!void {
         if ((try done.getOrPut(c.a, id)).found_existing) return;
+        if (c.pending.items[@backingInt(id)].item == .imported) return;
         const d = c.decls.items[@backingInt(id)];
         if (d.generics.len > 0 or d.instance != null) return;
         const base_type = switch (d.kind) {
@@ -440,10 +480,10 @@ pub const Checker = struct {
     const Filled = enum {
         fresh,
 
-        /// It filled an imported one, which is now it, so its members are collected.
+        /// It filled an extern one, which is now it, so its members are collected.
         filled,
 
-        /// It was imported and is filled by the one there, or it was declared twice.
+        /// It was extern and is filled by the one there, or it was declared twice.
         absorbed,
     };
 
@@ -489,8 +529,7 @@ pub const Checker = struct {
                     f.* = .absorbed;
                     const p = &c.pending.items[@backingInt(was)];
                     const now_extern = isExtern(item);
-                    const full_file = if (now_extern) p.file else file;
-                    const reaches = c.inputs[full_file].imported or c.inputs[p.file].library == c.inputs[file].library;
+                    const reaches = c.libraryOf(p.file) == c.libraryOf(file);
                     if (isExtern(p.item) != now_extern and p.item == .item and reaches) {
                         // It's where the extern one is, so it's that library's, with the full one's body
                         const d = &c.decls.items[@backingInt(was)];
@@ -522,11 +561,47 @@ pub const Checker = struct {
         return id;
     }
 
+    /// The library `file` is in, or null for the unit's own.
+    fn libraryOf(c: *const Checker, file: u32) ?u32 {
+        return c.files[file].library;
+    }
+
+    /// Makes another library's declaration seen by name, as `addAs` does for one collected.
+    pub fn seen(c: *Checker, id: Unit.DeclId, d: Unit.Decl) Error!void {
+        if (d.instance) |i| {
+            try c.by_name.put(c.a, d.name, id);
+            try c.instances.put(c.a, try generics.instanceKey(c, i.of, i.args), id);
+            return;
+        }
+        try c.mark(d.visibility, d.source.file, d.name);
+        const key = try c.nameKey(d.visibility, d.source.file, d.name);
+        const is_attribute = d.kind == .attribute;
+        if (is_attribute) try c.attributes.put(c.a, key, id);
+        if (!is_attribute or d.kind.attribute.locates) try c.by_name.put(c.a, key, id);
+        // Its type's functions that take it, for those that inherit them
+        if (d.kind != .function) return;
+        const params = d.kind.function.signature.params;
+        if (params.len == 0 or !std.mem.eql(u8, params[0].name, "this")) return;
+        const of = switch (c.types.items[@backingInt(params[0].type)]) {
+            .pointer => |ptr| switch (c.types.items[@backingInt(ptr.child)]) {
+                .decl => |x| x,
+                else => return,
+            },
+            else => return,
+        };
+        const owner = c.decls.items[@backingInt(of)].name;
+        if (!(d.name.len > owner.len and std.mem.startsWith(u8, d.name, owner) and d.name[owner.len] == '.')) return;
+        try c.this_of.put(c.a, id, of);
+        const got = try c.members.getOrPut(c.a, of);
+        if (!got.found_existing) got.value_ptr.* = .empty;
+        try got.value_ptr.append(c.a, id);
+    }
+
     /// The key for a name in `file`: a private one with its file first, an internal one with its library.
     fn nameKey(c: *const Checker, visibility: Unit.Visibility, file: u32, full: []const u8) Error![]const u8 {
         return switch (visibility) {
             .public => full,
-            .internal => c.internally(c.inputs[file].library, full),
+            .internal => c.internally(c.libraryOf(file), full),
             .private => std.fmt.allocPrint(c.a, "{d}:{s}", .{ file, full }),
         };
     }
@@ -538,19 +613,19 @@ pub const Checker = struct {
     fn mark(c: *Checker, visibility: Unit.Visibility, file: u32, full: []const u8) Error!void {
         switch (visibility) {
             .public => {},
-            .internal => try c.internal_in.put(c.a, full, c.inputs[file].library),
+            .internal => try c.internal_in.put(c.a, full, c.libraryOf(file)),
             .private => try c.private_in.put(c.a, full, file),
         }
     }
 
     /// Another of `full` that `file` would see as well: in its own file, or in its library outside a file.
     fn clash(c: *const Checker, names: *const std.hash_map.String(Unit.DeclId), visibility: Unit.Visibility, file: u32, full: []const u8) Error!?Unit.DeclId {
-        const library = c.inputs[file].library;
+        const library = c.libraryOf(file);
         for ([_]Unit.Visibility{ .public, .internal, .private }) |v| {
             if (v == visibility) continue;
             const id = names.get(try c.nameKey(v, file, full)) orelse continue;
             const d = c.decls.items[@backingInt(id)];
-            const same = if (v == .private or visibility == .private) d.source.file == file else c.inputs[d.source.file].library == library;
+            const same = if (v == .private or visibility == .private) d.source.file == file else c.libraryOf(d.source.file) == library;
             if (same) return id;
         }
         return null;
@@ -590,6 +665,12 @@ pub const Checker = struct {
         defer c.current = saved;
         c.current = id;
         const pending = p.*;
+        if (pending.item == .substitute) {
+            const made = try generics.substituted(c, id, pending.item.substitute);
+            c.decls.items[@backingInt(id)] = made;
+            c.pending.items[@backingInt(id)].state = .done;
+            return;
+        }
         // Attributes first, as they say where it is
         var lowered: attributes.Lowered = .{ .only = pending.scope.only };
         switch (pending.item) {
@@ -605,6 +686,7 @@ pub const Checker = struct {
                 c.decls.items[@backingInt(id)].doc = "The one there is.";
             },
             .inline_container, .table => {},
+            .substitute, .imported => unreachable,
         }
         c.decls.items[@backingInt(id)].only = lowered.only;
         c.decls.items[@backingInt(id)].attributes = lowered.list;
@@ -741,6 +823,7 @@ pub const Checker = struct {
             .inline_container => |x| return c.container(p, x.container),
             .table => |a| return calls.table(c, p, a),
             .instance => |of| return .{ .static = .{ .type = try c.intern(.{ .decl = of }), .found = .{ .located = 0 } } },
+            .substitute, .imported => unreachable,
         };
         return switch (item.kind) {
             .container => |*x| c.container(p, x),
@@ -1124,6 +1207,10 @@ pub const Checker = struct {
             },
             .function => |f| c.intern(.{ .function = try c.signature(p, f.params, f.variadic, f.ret, .c) }),
             .container => |x| {
+                for (p.scope.env) |b| if (b.value == .param) {
+                    try c.fail(p.file, t.at, "an inline struct or union can't go in a generic", .{});
+                    return c.intern(.void);
+                };
                 const name = field orelse {
                     try c.fail(p.file, t.at, "an inline struct or union can only go in a field", .{});
                     return c.intern(.void);
@@ -1159,8 +1246,12 @@ pub const Checker = struct {
         if (path.len == 1) if (builtin(path[0])) |b| return c.intern(b);
         const id = try c.lookup(p.file, p.scope, at, path) orelse return c.intern(.void);
         const is_type = switch (c.pending.items[@backingInt(id)].item) {
-            .inline_container => true,
+            .inline_container, .substitute => true,
             .table, .instance => false,
+            .imported => switch (c.decls.items[@backingInt(id)].kind) {
+                .constant, .function, .static, .attribute, .table => false,
+                else => true,
+            },
             .item => |item| switch (item.kind) {
                 .constant, .function, .static, .attribute => false,
                 else => true,
@@ -1258,14 +1349,14 @@ pub const Checker = struct {
     fn isOthers(c: *Checker, file: u32, at: u32, full: []const u8) Error!bool {
         if (c.private_in.get(full)) |in| {
             // Nothing to check if it's left out anyway
-            if (in == file) try c.fail(file, at, used_by, .{ full, "private", "public" }) else try c.fail(file, at, "{s} is private to {s}", .{ full, c.inputs[in].path });
+            if (in == file) try c.fail(file, at, used_by, .{ full, "private", "public" }) else try c.fail(file, at, "{s} is private to {s}", .{ full, c.files[in].path });
             return true;
         }
         const library = c.internal_in.get(full) orelse return false;
-        if (library == c.inputs[file].library) {
+        if (library == c.libraryOf(file)) {
             try c.fail(file, at, used_by, .{ full, "internal", "public" });
         } else if (library) |l| {
-            try c.fail(file, at, "{s} is internal to {s}", .{ full, if (l < c.libraries.len) c.libraries[l] else Unit.skry_library });
+            try c.fail(file, at, "{s} is internal to {s}", .{ full, c.libraries[l] });
         } else try c.fail(file, at, "{s} is internal to the unit's own files", .{full});
         return true;
     }
@@ -1274,8 +1365,12 @@ pub const Checker = struct {
     fn throughAliases(c: *Checker, id: Unit.TypeId) Unit.Type {
         var t = c.types.items[@backingInt(id)];
         while (t == .decl) {
-            const p = c.pending.items[@backingInt(t.decl)];
-            if (!(p.item == .item and p.item.item.kind == .alias)) return t;
+            const is_alias = switch (c.pending.items[@backingInt(t.decl)].item) {
+                .item => |item| item.kind == .alias,
+                .imported => c.decls.items[@backingInt(t.decl)].kind == .alias,
+                else => false,
+            };
+            if (!is_alias) return t;
             c.lower(t.decl) catch return t;
             switch (c.decls.items[@backingInt(t.decl)].kind) {
                 .alias => |a| t = c.types.items[@backingInt(a)],
@@ -1351,7 +1446,8 @@ pub const Checker = struct {
         return got.value_ptr.*;
     }
 
-    fn keyOf(w: *std.Io.Writer, t: Unit.Type) std.Io.Writer.Error!void {
+    /// What makes two types the same, so each is interned once.
+    pub fn keyOf(w: *std.Io.Writer, t: Unit.Type) std.Io.Writer.Error!void {
         try w.writeByte(@backingInt(std.meta.activeTag(t)));
         switch (t) {
             .int => |i| try w.print("{}{d}", .{ i.signed, i.bits }),

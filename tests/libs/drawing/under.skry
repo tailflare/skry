@@ -1,4 +1,0 @@
-/// Under one of Shapes' types.
-namespace Shapes.Span.Marks;
-
-struct Mark { at: Shapes.Point, size: u32 }

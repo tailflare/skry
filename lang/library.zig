@@ -1,55 +1,85 @@
-//! Loads a library and the ones it uses, from its folder's `skry.json`.
+//! Finds a library and those it uses, as folders or checked units.
 
 const std = @import("std");
 const check = @import("check/check.zig");
+const Unit = @import("Unit.zig");
+const skb = @import("skb.zig");
 
 const Allocator = std.mem.Allocator;
 
-/// A library from the tool, as a folder or as files.
+/// A library from the tool, by name.
 pub const Given = struct {
     name: []const u8,
-    dir: []const u8 = "",
-    files: ?Files = null,
+    from: From,
 
-    pub const Files = struct {
-        inputs: []const check.Input,
-
-        /// The names of the libraries it uses.
-        libraries: []const []const u8 = &.{},
-    };
+    /// What a folder uses, instead of its `skry.json`.
+    uses: ?[]const []const u8 = null,
 };
 
-/// Every file to check, with used libraries first. `Input.library` indexes `names`.
+/// Where a library is.
+pub const From = union(enum) {
+    /// A folder with its `.skry`. Empty for one with no files.
+    folder: []const u8,
+
+    /// A `.skb` file, with the `.skb` of those it uses beside it or in its `deps`.
+    skb: []const u8,
+
+    /// Its unit, checked already.
+    unit: *const Unit,
+};
+
+/// The library whose unit it is.
+pub const Root = union(enum) {
+    /// A folder with a `skry.json`.
+    folder: []const u8,
+
+    /// One of the given, by name.
+    given: []const u8,
+};
+
+/// A library found, to check or checked already.
+pub const Library = struct {
+    name: []const u8,
+
+    /// Its folder, if it has one.
+    folder: []const u8 = "",
+
+    /// Its files, to check, if it has a folder.
+    inputs: []const check.Input = &.{},
+
+    /// Those it uses, as indexes in `Loaded.libraries`.
+    uses: []const u32 = &.{},
+
+    /// Its unit, if it's checked already.
+    unit: ?*const Unit = null,
+
+    /// Its `.skb`'s text, if it came as one.
+    skb: []const u8 = "",
+};
+
+/// Every library, each after those it uses, the root last.
 pub const Loaded = struct {
-    inputs: []const check.Input,
-    libraries: []const []const u8,
+    libraries: []const Library,
 
-    /// Each library's folder. Empty if it came as files.
-    folders: []const []const u8,
+    /// Every `skry.json` and `.skb` read, so a build can watch them.
+    read: []const []const u8 = &.{},
 
-    /// Every `skry.json` read, so a build can watch them.
-    manifests: []const []const u8 = &.{},
-
-    /// What the output should export its text as.
-    embed: ?[]const u8 = null,
+    pub fn root(l: Loaded) Library {
+        return l.libraries[l.libraries.len - 1];
+    }
 };
 
-pub const Error = Allocator.Error || std.Io.Dir.ReadFileAllocError || std.Io.Dir.OpenError || std.Io.Dir.Iterator.Error || error{Failed};
+pub const Error = Allocator.Error || std.Io.Dir.ReadFileAllocError || std.Io.Dir.OpenError || std.Io.Dir.Iterator.Error || skb.FolderError || error{Failed};
 
 /// What's in a `skry.json`.
 pub const Manifest = struct {
     name: []const u8,
-    version: ?[]const u8 = null,
-
-    /// What the output should export its text as.
-    embed: ?[]const u8 = null,
     libraries: std.json.ArrayHashMap(Dependency) = .{},
 };
 
+/// Where a library it uses is: a folder or a `.skb`. Without a path, the tool gives it.
 const Dependency = struct {
     path: ?[]const u8 = null,
-    url: ?[]const u8 = null,
-    hash: ?[]const u8 = null,
 };
 
 const Loader = struct {
@@ -58,14 +88,11 @@ const Loader = struct {
     dir: std.Io.Dir,
     given: []const Given,
     problem: *[]const u8,
-    inputs: std.ArrayList(check.Input) = .empty,
-    names: std.ArrayList([]const u8) = .empty,
-    folders: std.ArrayList([]const u8) = .empty,
-    manifests: std.ArrayList([]const u8) = .empty,
-    embed: ?[]const u8 = null,
+    libraries: std.ArrayList(Library) = .empty,
+    read: std.ArrayList([]const u8) = .empty,
 
-    /// Folders by library name. Null while loading, to find cycles.
-    seen: std.hash_map.String(?[]const u8) = .empty,
+    /// Each library's index by name. Null while loading, to find cycles.
+    seen: std.hash_map.String(?u32) = .empty,
 
     fn fail(l: *Loader, comptime fmt: []const u8, args: anytype) Error {
         l.problem.* = try std.fmt.allocPrint(l.a, fmt, args);
@@ -78,67 +105,70 @@ const Loader = struct {
             error.FileNotFound => return l.fail("{s} has no skry.json", .{folder}),
             else => |e| return e,
         };
-        try l.manifests.append(l.a, path);
+        try l.read.append(l.a, path);
         return std.json.parseFromSliceLeaky(Manifest, l.a, text, .{ .ignore_unknown_fields = true }) catch
             l.fail("{s} isn't a valid skry.json", .{path});
     }
 
-    /// Loads what's in `folder`, after the libraries it uses.
-    fn load(l: *Loader, folder: []const u8, library: ?u32) Error![]const u8 {
-        const m = try l.manifest(folder);
-        if (library == null) if (m.embed) |name| {
-            if (!isName(name)) return l.fail("{s} can't be embedded as '{s}', which isn't a C name", .{ m.name, name });
-            l.embed = name;
-        };
-        try l.seen.put(l.a, m.name, null);
-        for (m.libraries.map.keys(), m.libraries.map.values()) |name, dep| {
-            if (l.seen.get(name)) |at| {
-                if (at == null) return l.fail("{s} and {s} use each other", .{ m.name, name });
-                continue;
-            }
-            if (try l.give(m.name, name)) continue;
-            const path = dep.path orelse return l.fail("{s} uses {s}, but there's no path to it", .{ m.name, name });
-            try l.use(m.name, name, try std.fs.path.resolve(l.a, &.{ folder, path }));
-        }
-        try l.files(folder, library);
-        return m.name;
+    fn givenNamed(l: *Loader, name: []const u8) ?Given {
+        for (l.given) |g| if (std.mem.eql(u8, g.name, name)) return g;
+        return null;
     }
 
-    /// Loads library `name` from `dir`, for `by`.
-    fn use(l: *Loader, by: []const u8, name: []const u8, dir: []const u8) Error!void {
-        const index: u32 = @intCast(l.names.items.len);
-        try l.names.append(l.a, name);
-        try l.folders.append(l.a, dir);
-        const found = try l.load(dir, index);
-        if (!std.mem.eql(u8, found, name)) return l.fail("{s} uses {s}, but {s} is {s}", .{ by, name, dir, found });
-        try l.seen.put(l.a, name, dir);
-    }
-
-    /// Loads library `name` for `by`, if the tool gave it.
-    fn give(l: *Loader, by: []const u8, name: []const u8) Error!bool {
-        const g = for (l.given) |g| {
-            if (std.mem.eql(u8, g.name, name)) break g;
-        } else return false;
-        const f = g.files orelse {
-            try l.use(by, name, g.dir);
-            return true;
-        };
+    /// Loads library `name` after those it uses, and gives its index.
+    fn load(l: *Loader, name: []const u8, from: From, given_uses: ?[]const []const u8) Error!u32 {
+        if (l.seen.get(name)) |at| return at orelse l.fail("{s} uses itself, through what it uses", .{name});
         try l.seen.put(l.a, name, null);
-        for (f.libraries) |other| {
-            if (l.seen.get(other)) |at| {
-                if (at == null) return l.fail("{s} and {s} use each other", .{ name, other });
-            } else if (!try l.give(name, other)) return l.fail("{s} uses {s}, but it wasn't given", .{ name, other });
+        var lib: Library = .{ .name = name };
+        switch (from) {
+            .unit => |u| lib.unit = u,
+            .skb => |path| {
+                try l.read.append(l.a, path);
+                const folder = std.fs.path.dirname(path) orelse ".";
+                if (!std.mem.eql(u8, std.fs.path.stem(path), name)) return l.fail("{s} should be {s}.skb", .{ path, name });
+                const u = try l.a.create(Unit);
+                u.* = skb.readFolder(l.a, l.io, l.dir, folder, name, l.problem) catch |err| switch (err) {
+                    error.Failed => return l.fail("{s}: {s}", .{ path, l.problem.* }),
+                    else => |e| return e,
+                };
+                lib.unit = u;
+                lib.skb = try l.dir.readFileAlloc(l.io, path, l.a, .unlimited);
+            },
+            .folder => |folder| {
+                var uses: std.ArrayList(u32) = .empty;
+                if (given_uses) |names| {
+                    for (names) |used| {
+                        const g = l.givenNamed(used) orelse return l.fail("{s} uses {s}, but there's no path to it", .{ name, used });
+                        try uses.append(l.a, try l.load(used, g.from, g.uses));
+                    }
+                } else {
+                    const m = try l.manifest(folder);
+                    if (!std.mem.eql(u8, m.name, name)) return l.fail("{s} is {s}, not {s}", .{ folder, m.name, name });
+                    for (m.libraries.map.keys(), m.libraries.map.values()) |used, dep| {
+                        if (dep.path) |p| {
+                            const path = try std.fs.path.resolve(l.a, &.{ folder, p });
+                            try uses.append(l.a, try l.load(used, if (std.mem.endsWith(u8, path, ".skb")) .{ .skb = path } else .{ .folder = path }, null));
+                            continue;
+                        }
+                        const g = l.givenNamed(used) orelse return l.fail("{s} uses {s}, but there's no path to it", .{ name, used });
+                        try uses.append(l.a, try l.load(used, g.from, g.uses));
+                    }
+                }
+                lib.folder = folder;
+                lib.uses = uses.items;
+                var inputs: std.ArrayList(check.Input) = .empty;
+                if (folder.len > 0) try l.files(folder, &inputs);
+                lib.inputs = inputs.items;
+            },
         }
-        const index: u32 = @intCast(l.names.items.len);
-        try l.names.append(l.a, name);
-        try l.folders.append(l.a, "");
-        for (f.inputs) |in| try l.inputs.append(l.a, .{ .path = in.path, .source = in.source, .library = index });
-        try l.seen.put(l.a, name, "");
-        return true;
+        const index: u32 = @intCast(l.libraries.items.len);
+        try l.libraries.append(l.a, lib);
+        try l.seen.put(l.a, name, index);
+        return index;
     }
 
     /// Every `.skry` under `folder`, sorted. Skips folders that are other libraries.
-    fn files(l: *Loader, folder: []const u8, library: ?u32) Error!void {
+    fn files(l: *Loader, folder: []const u8, out: *std.ArrayList(check.Input)) Error!void {
         var d = try l.dir.openDir(l.io, folder, .{ .iterate = true });
         defer d.close(l.io);
         var found: std.ArrayList([]const u8) = .empty;
@@ -159,10 +189,10 @@ const Loader = struct {
         std.mem.sort([]const u8, found.items, {}, lessThan);
         for (found.items) |path| {
             if (std.mem.endsWith(u8, path, "/")) {
-                try l.files(path[0 .. path.len - 1], library);
+                try l.files(path[0 .. path.len - 1], out);
                 continue;
             }
-            try l.inputs.append(l.a, .{ .path = path, .source = try l.dir.readFileAlloc(l.io, path, l.a, .limited(64 << 20)), .library = library });
+            try out.append(l.a, .{ .path = path, .source = try l.dir.readFileAlloc(l.io, path, l.a, .limited(64 << 20)) });
         }
     }
 
@@ -171,26 +201,17 @@ const Loader = struct {
     }
 };
 
-/// Loads the library in `folder` and what it uses. If it fails, `problem` says why.
-pub fn load(a: Allocator, io: std.Io, dir: std.Io.Dir, folder: []const u8, given: []const Given, problem: *[]const u8) Error!Loaded {
+/// Finds `root` and what it uses. If it fails, `problem` says why.
+pub fn load(a: Allocator, io: std.Io, dir: std.Io.Dir, root: Root, given: []const Given, problem: *[]const u8) Error!Loaded {
     var l: Loader = .{ .a = a, .io = io, .dir = dir, .given = given, .problem = problem };
-    _ = try l.load(folder, null);
-    return .{ .inputs = l.inputs.items, .libraries = l.names.items, .folders = l.folders.items, .manifests = l.manifests.items, .embed = l.embed };
-}
-
-/// Like `load`, with every given library. No `folder` means no files of its own.
-pub fn loadAll(a: Allocator, io: std.Io, dir: std.Io.Dir, folder: ?[]const u8, given: []const Given, problem: *[]const u8) Error!Loaded {
-    var l: Loader = .{ .a = a, .io = io, .dir = dir, .given = given, .problem = problem };
-    for (given) |g| if (!l.seen.contains(g.name)) {
-        _ = try l.give(g.name, g.name);
-    };
-    if (folder) |f| _ = try l.load(f, null);
-    return .{ .inputs = l.inputs.items, .libraries = l.names.items, .folders = l.folders.items, .manifests = l.manifests.items, .embed = l.embed };
-}
-
-fn isName(text: []const u8) bool {
-    for (text, 0..) |ch, i| if (ch != '_' and !std.ascii.isAlphabetic(ch) and (i == 0 or !std.ascii.isDigit(ch))) return false;
-    return text.len > 0;
+    switch (root) {
+        .folder => |folder| _ = try l.load((try l.manifest(folder)).name, .{ .folder = folder }, null),
+        .given => |name| {
+            const g = l.givenNamed(name) orelse return l.fail("{s} wasn't given", .{name});
+            _ = try l.load(name, g.from, g.uses);
+        },
+    }
+    return .{ .libraries = l.libraries.items, .read = l.read.items };
 }
 
 /// A library's module name in every language, like `wraith_ui` for `Wraith.Ui`.
@@ -206,7 +227,7 @@ pub fn manifest(a: Allocator, io: std.Io, dir: std.Io.Dir, folder: []const u8, p
     return l.manifest(folder);
 }
 
-test "a library's files follow those it uses, given or found by path, and what's wrong is said" {
+test "a library follows those it uses, given or found by path, and what's wrong is said" {
     const io = std.testing.io;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -219,7 +240,7 @@ test "a library's files follow those it uses, given or found by path, and what's
         .{ "base/inner/more.skry", "namespace Base.More;" },
         .{ "top/skry.json", "{ \"name\": \"Top\", \"libraries\": { \"Base\": { \"path\": \"../base\" } } }" },
         .{ "top/top.skry", "namespace Top;" },
-        .{ "far/skry.json", "{ \"name\": \"Far\", \"libraries\": { \"Base\": { \"url\": \"https://example.com/base.tar.gz\", \"hash\": \"1220\" } } }" },
+        .{ "far/skry.json", "{ \"name\": \"Far\", \"libraries\": { \"Base\": {} } }" },
         .{ "far/far.skry", "namespace Far;" },
         .{ "loop/skry.json", "{ \"name\": \"Loop\", \"libraries\": { \"Loop\": { \"path\": \".\" } } }" },
     }) |f| {
@@ -227,33 +248,42 @@ test "a library's files follow those it uses, given or found by path, and what's
         try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
     }
     var problem: []const u8 = "";
-    const top = try load(a, io, tmp.dir, "top", &.{}, &problem);
-    try std.testing.expectEqual(3, top.inputs.len);
-    try std.testing.expectEqualStrings("Base", top.libraries[0]);
-    try std.testing.expectEqual(0, top.inputs[0].library.?);
-    try std.testing.expectEqual(0, top.inputs[1].library.?);
-    try std.testing.expectEqual(null, top.inputs[2].library);
+    const top = try load(a, io, tmp.dir, .{ .folder = "top" }, &.{}, &problem);
+    try std.testing.expectEqual(2, top.libraries.len);
+    try std.testing.expectEqualStrings("Top", top.root().name);
+    try std.testing.expectEqualStrings("Base", top.libraries[0].name);
+    try std.testing.expectEqual(2, top.libraries[0].inputs.len);
+    try std.testing.expectEqualSlices(u32, &.{0}, top.root().uses);
 
-    try std.testing.expectError(error.Failed, load(a, io, tmp.dir, "far", &.{}, &problem));
+    try std.testing.expectError(error.Failed, load(a, io, tmp.dir, .{ .folder = "far" }, &.{}, &problem));
     try std.testing.expectEqualStrings("Far uses Base, but there's no path to it", problem);
-    const far = try load(a, io, tmp.dir, "far", &.{.{ .name = "Base", .dir = "base" }}, &problem);
-    try std.testing.expectEqual(3, far.inputs.len);
+    const far = try load(a, io, tmp.dir, .{ .folder = "far" }, &.{.{ .name = "Base", .from = .{ .folder = "base" } }}, &problem);
+    try std.testing.expectEqual(2, far.libraries.len);
 
-    try std.testing.expectError(error.Failed, load(a, io, tmp.dir, "loop", &.{}, &problem));
-    try std.testing.expectEqualStrings("Loop and Loop use each other", problem);
+    try std.testing.expectError(error.Failed, load(a, io, tmp.dir, .{ .folder = "loop" }, &.{}, &problem));
+    try std.testing.expectEqualStrings("Loop uses itself, through what it uses", problem);
 
-    // Given as files, and loaded even if nothing uses it
-    const held: []const Given = &.{ .{ .name = "Held", .files = .{ .inputs = &.{.{ .path = "held.skry", .source = "namespace Held;" }}, .libraries = &.{"Base"} } }, .{ .name = "Base", .dir = "base" } };
-    const all = try loadAll(a, io, tmp.dir, "far", held, &problem);
-    try std.testing.expectEqual(4, all.inputs.len);
-    try std.testing.expectEqualStrings("Base", all.libraries[0]);
-    try std.testing.expectEqualStrings("base", all.folders[0]);
-    try std.testing.expectEqualStrings("", all.folders[1]);
-    try std.testing.expectEqualStrings("held.skry", all.inputs[2].path);
-    try std.testing.expectEqual(1, all.inputs[2].library.?);
-    try std.testing.expectEqual(null, all.inputs[3].library);
-    try std.testing.expectEqual(3, (try loadAll(a, io, tmp.dir, null, held, &problem)).inputs.len);
+    // Given as a unit, or as a folder
+    var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+    const base = try a.create(Unit);
+    base.* = try check.check(a, &.{.{ .path = "base.skry", .source = "namespace Base;" }}, .{ .name = "Base" }, &diagnostics);
+    const held: []const Given = &.{
+        .{ .name = "Base", .from = .{ .unit = base } },
+        .{ .name = "Far", .from = .{ .folder = "far" } },
+        .{ .name = "Empty", .from = .{ .folder = "" }, .uses = &.{ "Base", "Far" } },
+    };
+    const plain = try load(a, io, tmp.dir, .{ .given = "Far" }, held, &problem);
+    try std.testing.expectEqualStrings("Far", plain.root().name);
+    try std.testing.expectEqual(base, plain.libraries[0].unit.?);
+    // What a folder uses can be given instead of its skry.json, and one can have no files
+    const empty = try load(a, io, tmp.dir, .{ .given = "Empty" }, held, &problem);
+    try std.testing.expectEqual(3, empty.libraries.len);
+    try std.testing.expectEqual(0, empty.root().inputs.len);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 1 }, empty.root().uses);
     try std.testing.expectEqualStrings("Far", (try manifest(a, io, tmp.dir, "far", &problem)).name);
-    try std.testing.expectError(error.Failed, loadAll(a, io, tmp.dir, null, held[0..1], &problem));
-    try std.testing.expectEqualStrings("Held uses Base, but it wasn't given", problem);
+    // One checked already is its own root, to generate from
+    const given = try load(a, io, tmp.dir, .{ .given = "Base" }, held, &problem);
+    try std.testing.expectEqual(base, given.root().unit.?);
+    try std.testing.expectError(error.Failed, load(a, io, tmp.dir, .{ .given = "Top" }, held, &problem));
+    try std.testing.expectEqualStrings("Top wasn't given", problem);
 }

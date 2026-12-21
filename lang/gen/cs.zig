@@ -6,14 +6,10 @@ const Writer = std.Io.Writer;
 
 const Unit = @import("../Unit.zig");
 const shared = @import("shared.zig");
-const embedded = @import("../embedded.zig");
 
 pub const Options = struct {
     /// Use `DllImport` instead of loading exports on first call.
     linked: shared.Linked = .none,
-
-    /// Export the unit's text under this name. See `embedded.zig`.
-    embed: ?[]const u8 = null,
 
     /// Write Skry's own types, `Skry.cs`, instead of the unit's.
     skry: bool = false,
@@ -31,21 +27,6 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     try w.writeAll(if (options.skry) skry_file else unit_head);
     for (u.decls, 0..) |x, i| if (g.written(x)) try g.writeDecl(id(i));
     try g.finish(w);
-    if (options.embed) |name| try w.print(
-        \\/// The unit's text, for loaders to compare.
-        \\static unsafe class {[name]s}
-        \\{{
-        \\    static global::System.ReadOnlySpan<byte> Bytes => new byte[] {{{[bytes]f}}};
-        \\
-        \\    [global::System.Runtime.InteropServices.UnmanagedCallersOnly(EntryPoint = "{[name]s}", CallConvs = new[] {{ typeof(global::System.Runtime.CompilerServices.CallConvCdecl) }})]
-        \\    internal static byte* Find(nuint* len)
-        \\    {{
-        \\        *len = (nuint)Bytes.Length;
-        \\        return global::Skry.Native.Pin(Bytes);
-        \\    }}
-        \\}}
-        \\
-    , .{ .name = name, .bytes = shared.Numbers{ .bytes = try embedded.pack(a, u) } });
 }
 
 fn id(i: usize) Unit.DeclId {

@@ -42,7 +42,7 @@ pub const Side = enum(u1) {
     old,
     new,
 
-    fn other(s: Side) Side {
+    pub fn other(s: Side) Side {
         return if (s == .old) .new else .old;
     }
 };
@@ -134,6 +134,26 @@ pub fn destroy(b: *Bridge) void {
 pub fn cross(b: *Bridge, comptime To: type, from: Side, name: []const u8, object: anytype) Error!To {
     const pair = try b.crossPair(from, .{ .trait = b.unit(from).find(name).? }, .{ @intFromPtr(object.self), @intFromPtr(object.table) });
     return .{ .self = @ptrFromInt(pair[0]), .table = @ptrFromInt(pair[1]) };
+}
+
+/// The other unit's type for the type declared as `t` on `side`.
+pub fn counterpart(b: *const Bridge, side: Side, t: U.TypeId) ?U.TypeId {
+    const d = switch (b.unit(side).resolved(t)) {
+        .decl => |d| d,
+        else => return null,
+    };
+    const m = b.matchOf(side, d) orelse return null;
+    return b.unit(side.other()).decl(m.decl).type;
+}
+
+/// Converts `from`, on `side`, into `to`, the other unit's. What it points at is copied, good while that is.
+pub fn convertValue(b: *Bridge, side: Side, from: Value, to: Value) Error!void {
+    return b.convert(side, from, to);
+}
+
+/// Whether a value of `t`, on `side`, is the same on both.
+pub fn isAlike(b: *const Bridge, side: Side, t: U.TypeId) bool {
+    return b.alike(side, t);
 }
 
 fn unit(b: *const Bridge, s: Side) *const U {

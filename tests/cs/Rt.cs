@@ -51,7 +51,7 @@ static unsafe class Test
         var sources = stackalloc SkryRt.Source[1];
         sources[0] = new SkryRt.Source { path = Str.Of("t.skry"u8), text = Str.Of(Source) };
         Str problems = default;
-        var unit = rt.load(Slice<SkryRt.Source>.Of(sources, 1), default, &problems);
+        var unit = rt.load(Slice<SkryRt.Source>.Of(sources, 1), default, default, &problems);
         Check(!unit.IsNull, problems.ToString());
 
         SkryRt.Type point;

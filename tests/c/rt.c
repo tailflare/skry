@@ -33,9 +33,10 @@ int main(void) {
     if (!rt.table) return 1;
     SkryRt_Source sources[] = {{ .path = SKRY_TEXT("t.skry"), .text = { source, sizeof(source) - 1 } }};
     Skry_Slice_cSkryRt_Source files = SKRY_ITEMS(sources);
+    Skry_Slice_cSkryRt_Library libraries = { 0, 0 };
     Skry_Slice_cstr tags = { 0, 0 };
     Skry_String problems = { 0, 0 };
-    SkryRt_Unit unit = SkryRt_Runtime_load(rt, files, tags, &problems);
+    SkryRt_Unit unit = SkryRt_Runtime_load(rt, files, libraries, tags, &problems);
     if (!unit.table) return 2;
 
     SkryRt_Type point;

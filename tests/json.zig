@@ -6,18 +6,18 @@ const skry = @import("skry_lang");
 const Case = struct { files: []const []const u8, options: skry.c.Options = .{}, defines: []const []const u8 = &.{} };
 
 const cases = [_]Case{
-    .{ .files = &.{"tests/units/types.skry"} },
-    .{ .files = &.{"tests/units/shaders.skry"} },
-    .{ .files = &.{"tests/units/types.skry"}, .options = .{ .prefix = "ex_" } },
-    .{ .files = &.{"tests/units/calls.skry"} },
-    .{ .files = &.{"tests/units/calls.skry"}, .options = .{ .linked = .all } },
-    .{ .files = &.{"tests/units/missing.skry"} },
-    .{ .files = &.{"tests/units/located.skry"} },
-    .{ .files = &.{"tests/units/objects.skry"} },
-    .{ .files = &.{"tests/units/targets.skry"} },
-    .{ .files = &.{"tests/units/stack.skry"}, .options = .{ .linked = .all } },
-    .{ .files = &.{"tests/units/clash.skry"} },
-    .{ .files = &.{"tests/units/code.skry"} },
+    .{ .files = &.{"tests/units/types/types.skry"} },
+    .{ .files = &.{"tests/units/shaders/shaders.skry"} },
+    .{ .files = &.{"tests/units/types/types.skry"}, .options = .{ .prefix = "ex_" } },
+    .{ .files = &.{"tests/units/calls/calls.skry"} },
+    .{ .files = &.{"tests/units/calls/calls.skry"}, .options = .{ .linked = .all } },
+    .{ .files = &.{"tests/units/missing/missing.skry"} },
+    .{ .files = &.{"tests/units/located/located.skry"} },
+    .{ .files = &.{"tests/units/objects/objects.skry"} },
+    .{ .files = &.{"tests/units/targets/targets.skry"} },
+    .{ .files = &.{"tests/units/stack/stack.skry"}, .options = .{ .linked = .all } },
+    .{ .files = &.{"tests/units/clash/clash.skry"} },
+    .{ .files = &.{"tests/units/code/code.skry"} },
 };
 
 test "a unit through JSON and back writes the same JSON and C" {
@@ -34,9 +34,9 @@ test "a unit through JSON and back writes the same JSON and C" {
         var problems: std.ArrayList(skry.Problem) = .empty;
         const unit = try skry.unitOf(a, inputs.items, .{ .defines = case.defines }, &problems);
 
-        const json = try textOf(a, unit, .{ .json = .{} });
+        const json = try textOf(a, unit, .json);
         const back = try skry.json.read(a, json);
-        try std.testing.expectEqualStrings(json, try textOf(a, back, .{ .json = .{} }));
+        try std.testing.expectEqualStrings(json, try textOf(a, back, .json));
         const as: skry.As = .{ .c = case.options };
         try std.testing.expectEqualStrings(try textOf(a, unit, as), try textOf(a, back, as));
         // Only units the Zig generator can write
@@ -52,7 +52,7 @@ test "a tool's code, and what's only made by it, is in no language's" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const path = "tests/units/code.skry";
+    const path = "tests/units/code/code.skry";
     const source = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .limited(16 << 20));
     var problems: std.ArrayList(skry.Problem) = .empty;
     const unit = try skry.unitOf(a, &.{.{ .path = path, .source = source }}, .{}, &problems);
@@ -68,7 +68,7 @@ test "exports of the libraries named are linked, the rest loaded" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const path = "tests/units/calls.skry";
+    const path = "tests/units/calls/calls.skry";
     const source = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20));
     var problems: std.ArrayList(skry.Problem) = .empty;
     const unit = try skry.unitOf(a, &.{.{ .path = path, .source = source }}, .{}, &problems);

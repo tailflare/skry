@@ -55,9 +55,9 @@ int main() {
     SkryRt::Runtime rt = SkryRt::runtime();
     CHECK(rt);
     if (!rt) return done();
-    const SkryRt::Source sources[] = { { Skry::String::from("t.skry"), Skry::String::from(source), {} } };
+    const SkryRt::Source sources[] = { { Skry::String::from("t.skry"), Skry::String::from(source) } };
     Skry::String problems{};
-    SkryRt::Unit unit = rt.load(Skry::Slice<const SkryRt::Source>::from(sources), {}, &problems);
+    SkryRt::Unit unit = rt.load(Skry::Slice<const SkryRt::Source>::from(sources), {}, {}, &problems);
     CHECK(unit);
     if (!unit) return done();
 

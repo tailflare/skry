@@ -6,6 +6,7 @@ const testing = std.testing;
 const rt = @import("root.zig");
 const api = @import("api");
 const skry = api.skry;
+const lang = @import("skry_lang");
 const R = api.SkryRt;
 const rtz = @import("skry_rt_zig");
 
@@ -116,9 +117,9 @@ fn loaded() !Loaded {
     const runtime = rt.skry_rt();
     if (runtime.table == null) return error.OutOfMemory;
     errdefer runtime.drop();
-    const sources = [_]R.Source{.{ .path = .from("t.skry"), .text = .from(source), .library = .empty }};
+    const sources = [_]R.Source{.{ .path = .from("t.skry"), .text = .from(source) }};
     var problems: skry.String = .empty;
-    const unit = runtime.load(.from(&sources), .empty, &problems);
+    const unit = runtime.load(.from(&sources), .empty, .empty, &problems);
     if (unit.table == null) {
         std.debug.print("{s}\n", .{problems.slice()});
         return error.LoadFailed;
@@ -129,11 +130,32 @@ fn loaded() !Loaded {
 test "a unit that fails to check says why" {
     const runtime = rt.skry_rt();
     defer runtime.drop();
-    const sources = [_]R.Source{.{ .path = .from("bad.skry"), .text = .from("struct A { x: Missing }"), .library = .empty }};
+    const sources = [_]R.Source{.{ .path = .from("bad.skry"), .text = .from("struct A { x: Missing }") }};
     var problems: skry.String = .empty;
-    try testing.expectEqual(null, runtime.load(.from(&sources), .empty, &problems).table);
+    try testing.expectEqual(null, runtime.load(.from(&sources), .empty, .empty, &problems).table);
     try testing.expect(std.mem.indexOf(u8, problems.slice(), "bad.skry:1:") != null);
     try testing.expect(std.mem.indexOf(u8, problems.slice(), "Missing") != null);
+}
+
+test "a unit uses a library given as its .skb" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diagnostics: std.ArrayList(lang.CheckDiagnostic) = .empty;
+    const lib = try lang.check(a, &.{.{ .path = "l.skry", .source = "namespace L;\nstruct P { x: u32, y: u32 }" }}, .{ .name = "L" }, &diagnostics);
+    var text: std.Io.Writer.Allocating = .init(a);
+    try lang.skb.write(a, lib, &text.writer);
+    const runtime = rt.skry_rt();
+    defer runtime.drop();
+    const sources = [_]R.Source{.{ .path = .from("t.skry"), .text = .from("namespace T;\nstruct Uses { p: L.P, n: u8 }") }};
+    const libraries = [_]R.Library{.{ .name = .from("L"), .skb = .from(text.written()) }};
+    var problems: skry.String = .empty;
+    const unit = runtime.load(.from(&sources), .from(&libraries), .empty, &problems);
+    errdefer std.debug.print("{s}\n", .{problems.slice()});
+    try testing.expect(unit.table != null);
+    const l: Loaded = .{ .runtime = runtime, .unit = unit };
+    try testing.expectEqual(12, unit.size_of(try l.typeNamed("T.Uses")));
+    try testing.expectEqual(8, unit.size_of(try l.typeNamed("L.P")));
 }
 
 test "types and values by name" {

@@ -130,28 +130,6 @@ pub fn symbol(a: Allocator, n: []const u8) Allocator.Error![]const u8 {
     return out;
 }
 
-/// Bytes as string escapes, `\x1f\x8b`.
-pub const Hex = struct {
-    bytes: []const u8,
-
-    pub fn format(x: Hex, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        for (x.bytes) |b| try w.print("\\x{x:0>2}", .{b});
-    }
-};
-
-/// Bytes as a list, `31,139`.
-pub const Numbers = struct {
-    bytes: []const u8,
-
-    pub fn format(x: Numbers, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        for (x.bytes, 0..) |b, i| {
-            // Some compilers have a line length limit
-            if (i > 0) try w.writeAll(if (i % 64 == 0) ",\n" else ",");
-            try w.print("{d}", .{b});
-        }
-    }
-};
-
 /// Its export on variant `v`.
 pub fn exportOn(e: Unit.Export, v: usize) ?Unit.Export.Name {
     var rest: ?Unit.Export.Name = null;

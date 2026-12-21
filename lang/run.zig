@@ -5,6 +5,7 @@ const Unit = @import("Unit.zig");
 const check = @import("check/check.zig");
 const lex = @import("syntax/lex.zig");
 const json = @import("json.zig");
+const skb = @import("skb.zig");
 const c = @import("gen/c.zig");
 const zig = @import("gen/zig.zig");
 const cpp = @import("gen/cpp.zig");
@@ -17,20 +18,11 @@ const Allocator = std.mem.Allocator;
 
 /// What to make, and from which files.
 pub const Run = struct {
-    /// The unit's own files. Leave empty if `library` is set.
-    files: []const []const u8 = &.{},
+    /// The library to load, with everything it uses. Null for outputs of Skry's own types alone.
+    root: ?library.Root = null,
 
-    /// A library's folder, to load with everything it uses.
-    library: ?[]const u8 = null,
-
-    /// Files of the unit's own that give what its extern declarations are, like `skry zig reflect`'s.
-    imported: []const []const u8 = &.{},
-
-    /// Where to find libraries, by name. Wins over the paths in `skry.json`.
+    /// The libraries the tool gives, by name, for those a `skry.json` lists without a path.
     libraries: []const library.Given = &.{},
-
-    /// Use all of `libraries`, whatever `skry.json` lists.
-    uses_all: bool = false,
 
     /// The `define`s to check with.
     defines: []const []const u8 = &.{},
@@ -50,7 +42,10 @@ pub const Output = struct { path: []const u8, as: As };
 
 /// What to write.
 pub const As = union(enum) {
-    json: json.Options,
+    json,
+
+    /// A folder with the library's `.skb`, and in `deps` the `.skb` of each library it uses.
+    skb,
 
     /// Every declaration's and trait function's hash and name, one per line.
     hashes,
@@ -70,7 +65,7 @@ pub const Problem = struct {
     message: []const u8,
 };
 
-pub const Error = Allocator.Error || std.Io.Writer.Error || std.Io.Dir.WriteFileError || library.Error;
+pub const Error = Allocator.Error || std.Io.Writer.Error || std.Io.Dir.WriteFileError || std.Io.Dir.CreateDirPathError || library.Error;
 
 /// Reads the files, checks them and writes each output. If it fails, `problems` says why.
 pub fn run(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Error!void {
@@ -78,27 +73,32 @@ pub fn run(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) 
     const loaded = try load(a, io, r, problems);
     if (r.depfile) |path| {
         var out: std.Io.Writer.Allocating = .init(a);
-        try out.writer.print("{s}:", .{if (r.outputs.len > 0) r.outputs[0].path else "skry"});
-        for (loaded.inputs) |in| try depPath(&out.writer, in.path);
-        for (loaded.manifests) |m| try depPath(&out.writer, m);
+        const target = if (r.outputs.len == 0) "skry" else if (r.outputs[0].as == .skb) try skbPath(a, r.outputs[0].path, loaded.root().name) else r.outputs[0].path;
+        try out.writer.print("{s}:", .{target});
+        for (loaded.libraries) |l| for (l.inputs) |in| try depPath(&out.writer, in.path);
+        for (loaded.read) |m| try depPath(&out.writer, m);
         try out.writer.writeByte('\n');
         try dir.writeFile(io, .{ .sub_path = path, .data = out.written() });
     }
-    const unit = try unitOf(a, loaded.inputs, .{ .defines = r.defines, .libraries = loaded.libraries }, problems);
+    const all = try units(a, loaded, r.defines, problems);
+    const unit = all[all.len - 1];
     for (r.outputs) |o| switch (o.as) {
-        .json, .hashes => {},
+        .json, .skb, .hashes => {},
         else => {
-            try generable(a, &unit, problems);
+            try generable(a, unit, problems);
             break;
         },
     };
     for (r.outputs) |o| {
-        const data = try made(a, &unit, o.as, loaded.embed, problems);
-        try dir.writeFile(io, .{ .sub_path = o.path, .data = data });
+        if (o.as == .skb) {
+            try skbFolder(a, io, r, loaded, all, o.path, problems);
+            continue;
+        }
+        try dir.writeFile(io, .{ .sub_path = o.path, .data = try made(a, unit, o.as, problems) });
     }
     for (r.reflections) |path| {
         var note: []const u8 = "none of the unit's buffers are in it";
-        const found = slang.check(a, &unit, try dir.readFileAlloc(io, path, a, .limited(64 << 20)), &note) catch |err| switch (err) {
+        const found = slang.check(a, unit, try dir.readFileAlloc(io, path, a, .limited(64 << 20)), &note) catch |err| switch (err) {
             error.Unsupported => 0,
             else => |e| return e,
         };
@@ -110,53 +110,91 @@ pub fn run(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) 
 
 /// Like `run`, but gives the text of `as` instead of writing it.
 pub fn text(a: Allocator, io: std.Io, r: Run, as: As, problems: *std.ArrayList(Problem)) Error![]const u8 {
-    const loaded = try load(a, io, r, problems);
-    const unit = try unitOf(a, loaded.inputs, .{ .defines = r.defines, .libraries = loaded.libraries }, problems);
-    if (as != .json and as != .hashes) try generable(a, &unit, problems);
-    return made(a, &unit, as, loaded.embed, problems);
+    const all = try units(a, try load(a, io, r, problems), r.defines, problems);
+    const unit = all[all.len - 1];
+    if (as != .json and as != .skb and as != .hashes) try generable(a, unit, problems);
+    return made(a, unit, as, problems);
 }
 
-/// Makes the text of `as`. `embed` is what the library's `skry.json` says.
-fn made(a: Allocator, unit: *const Unit, as: As, embed: ?[]const u8, problems: *std.ArrayList(Problem)) Error![]const u8 {
-    var out: std.Io.Writer.Allocating = .init(a);
-    var with = as;
-    switch (with) {
-        .json, .hashes, .slang => {},
-        inline else => |*options| if (options.embed == null) {
-            options.embed = embed;
-        },
+/// Each library's unit, the root's last. With no root, Skry's types alone.
+pub fn units(a: Allocator, loaded: library.Loaded, defines: []const []const u8, problems: *std.ArrayList(Problem)) Error![]const *const Unit {
+    if (loaded.libraries.len == 0) {
+        const alone = try a.create(Unit);
+        alone.* = try unitOf(a, &.{}, .{ .defines = defines }, problems);
+        return a.dupe(*const Unit, &.{alone});
     }
-    try write(a, unit, with, &out.writer, problems);
+    const out = try a.alloc(*const Unit, loaded.libraries.len);
+    for (loaded.libraries, out) |l, *u| {
+        if (l.unit) |given| {
+            u.* = given;
+            continue;
+        }
+        const used = try a.alloc(check.Library, l.uses.len);
+        for (l.uses, used) |i, *x| x.* = .{ .name = loaded.libraries[i].name, .unit = out[i] };
+        const checked = try a.create(Unit);
+        checked.* = try unitOf(a, l.inputs, .{ .defines = defines, .libraries = used, .name = l.name }, problems);
+        u.* = checked;
+    }
+    return out;
+}
+
+fn made(a: Allocator, unit: *const Unit, as: As, problems: *std.ArrayList(Problem)) Error![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    try write(a, unit, as, &out.writer, problems);
     return out.written();
 }
 
-/// Loads `r`'s files, with what's imported.
-fn load(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Error!library.Loaded {
-    var loaded = try loadUnit(a, io, r, problems);
-    if (r.imported.len == 0) return loaded;
+/// Writes `<folder>/<name>.skb`, and in `deps` those of what it uses.
+fn skbFolder(a: Allocator, io: std.Io, r: Run, loaded: library.Loaded, all: []const *const Unit, folder: []const u8, problems: *std.ArrayList(Problem)) Error!void {
     const dir = r.dir orelse std.Io.Dir.cwd();
-    const inputs = try a.alloc(check.Input, loaded.inputs.len + r.imported.len);
-    @memcpy(inputs[0..loaded.inputs.len], loaded.inputs);
-    for (r.imported, inputs[loaded.inputs.len..]) |path, *in| in.* = .{ .path = path, .source = try dir.readFileAlloc(io, path, a, .limited(64 << 20)), .imported = true };
-    loaded.inputs = inputs;
-    return loaded;
+    if (r.root == null) {
+        try problems.append(a, .{ .message = "a .skb is a library's, and there's none" });
+        return error.Failed;
+    }
+    const deps = try std.fs.path.join(a, &.{ folder, "deps" });
+    try dir.createDirPath(io, deps);
+    for (loaded.libraries, all, 0..) |l, u, i| {
+        const data = if (l.skb.len > 0) l.skb else data: {
+            const folders = try a.alloc([]const u8, u.libraries.len);
+            for (u.libraries, folders) |used, *f| f.* = for (loaded.libraries) |x| {
+                if (std.mem.eql(u8, x.name, used.name)) break x.folder;
+            } else "";
+            break :data try made(a, &try fromFolders(a, u, l.folder, folders), .skb, problems);
+        };
+        const to = if (i == all.len - 1) folder else deps;
+        try dir.writeFile(io, .{ .sub_path = try skbPath(a, to, l.name), .data = data });
+    }
 }
 
-fn loadUnit(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Error!library.Loaded {
-    const dir = r.dir orelse std.Io.Dir.cwd();
-    if (r.library) |folder| {
-        var problem: []const u8 = "";
-        return (if (r.uses_all) library.loadAll(a, io, dir, folder, r.libraries, &problem) else library.load(a, io, dir, folder, r.libraries, &problem)) catch |err| switch (err) {
-            error.Failed => {
-                try problems.append(a, .{ .message = problem });
-                return error.Failed;
-            },
-            else => |e| return e,
-        };
+/// `u`, its files' paths from their library's folder, so a `.skb` is the same wherever it's made. `own` is the
+/// unit's own folder, and `folders` those of the libraries it uses.
+fn fromFolders(a: Allocator, u: *const Unit, own: []const u8, folders: []const []const u8) Allocator.Error!Unit {
+    var out = u.*;
+    const files = try a.dupe(Unit.File, u.files);
+    for (files) |*f| {
+        const folder = if (f.library) |l| folders[l] else own;
+        const rest = std.mem.cutPrefix(u8, f.path, folder) orelse continue;
+        if (folder.len > 0 and rest.len > 1 and std.fs.path.isSep(rest[0])) f.path = rest[1..];
     }
-    const inputs = try a.alloc(check.Input, r.files.len);
-    for (r.files, inputs) |path, *in| in.* = .{ .path = path, .source = try dir.readFileAlloc(io, path, a, .limited(64 << 20)) };
-    return .{ .inputs = inputs, .libraries = &.{}, .folders = &.{} };
+    out.files = files;
+    return out;
+}
+
+fn skbPath(a: Allocator, folder: []const u8, name: []const u8) Allocator.Error![]const u8 {
+    return std.fs.path.join(a, &.{ folder, try std.fmt.allocPrint(a, "{s}.skb", .{name}) });
+}
+
+/// Finds `r`'s library and what it uses.
+fn load(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Error!library.Loaded {
+    const root = r.root orelse return .{ .libraries = &.{} };
+    var problem: []const u8 = "";
+    return library.load(a, io, r.dir orelse std.Io.Dir.cwd(), root, r.libraries, &problem) catch |err| switch (err) {
+        error.Failed => {
+            try problems.append(a, .{ .message = problem });
+            return error.Failed;
+        },
+        else => |e| return e,
+    };
 }
 
 /// Reports anything a language's output can't have.
@@ -205,7 +243,11 @@ pub fn unitOf(a: Allocator, inputs: []const check.Input, options: check.Options,
                     try problems.append(a, .{ .message = d.message });
                     continue;
                 }
-                const file = if (d.file < inputs.len) inputs[d.file] else options.prelude;
+                if (d.file >= inputs.len) {
+                    try problems.append(a, .{ .message = d.message });
+                    continue;
+                }
+                const file = inputs[d.file];
                 const at = lex.location(file.source, d.at);
                 try problems.append(a, .{ .path = file.path, .line = at.line, .column = at.column, .message = d.message });
             }
@@ -218,9 +260,12 @@ pub fn unitOf(a: Allocator, inputs: []const check.Input, options: check.Options,
 /// Writes one output of `unit` to `w`.
 pub fn write(a: Allocator, unit: *const Unit, as: As, w: *std.Io.Writer, problems: *std.ArrayList(Problem)) Error!void {
     switch (as) {
-        .json => |options| {
-            try json.write(unit.*, w, options);
+        .json => {
+            try json.write(unit.*, w);
             try w.writeByte('\n');
+        },
+        .skb => {
+            try skb.write(a, unit.*, w);
         },
         .hashes => for (unit.decls, 0..) |d, i| {
             if (unit.isSkry(@fromBackingInt(@intCast(i)))) continue;

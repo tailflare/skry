@@ -182,10 +182,10 @@ pub const Runtime = struct {
         root.letGo();
     }
 
-    pub fn load(rt: *Runtime, sources: skry.ConstSlice(R.Source), tags: skry.ConstSlice(skry.String), problems: *skry.String) R.Unit {
+    pub fn load(rt: *Runtime, sources: skry.ConstSlice(R.Source), libraries: skry.ConstSlice(R.Library), tags: skry.ConstSlice(skry.String), problems: *skry.String) R.Unit {
         rt.problems.clearRetainingCapacity();
         problems.* = .empty;
-        const u = rt.loadUnit(sources.slice(), tags.slice()) catch |err| {
+        const u = rt.loadUnit(sources.slice(), libraries.slice(), tags.slice()) catch |err| {
             if (rt.problems.items.len == 0) rt.problems.appendSlice(rt.gpa, @errorName(err)) catch {};
             problems.* = .from(rt.problems.items);
             return .none;
@@ -193,33 +193,34 @@ pub const Runtime = struct {
         return .from(u);
     }
 
-    fn loadUnit(rt: *Runtime, sources: []const R.Source, tags: []const skry.String) !*Unit {
+    fn loadUnit(rt: *Runtime, sources: []const R.Source, libraries: []const R.Library, tags: []const skry.String) !*Unit {
         const here = platform orelse return error.Unsupported;
         const u = try rt.gpa.create(Unit);
         errdefer rt.gpa.destroy(u);
         u.* = .{ .rt = rt, .arena = .init(rt.gpa), .unit = undefined, .variant = 0 };
         errdefer u.arena.deinit();
         const a = u.arena.allocator();
-        var libraries: std.ArrayList([]const u8) = .empty;
         const inputs = try a.alloc(lang.CheckInput, sources.len);
-        for (sources, inputs) |s, *in| {
-            in.* = .{ .path = try a.dupe(u8, s.path.slice()), .source = try a.dupe(u8, s.text.slice()), .private = s.is_private, .outside = s.is_outside };
-            const lib = s.library.optional() orelse continue;
-            const at = for (libraries.items, 0..) |l, i| {
-                if (std.mem.eql(u8, l, lib)) break i;
-            } else blk: {
-                try libraries.append(a, try a.dupe(u8, lib));
-                break :blk libraries.items.len - 1;
+        for (sources, inputs) |s, *in| in.* = .{ .path = try a.dupe(u8, s.path.slice()), .source = try a.dupe(u8, s.text.slice()), .private = s.is_private, .outside = s.is_outside };
+        const skbs = try a.alloc(lang.skb.Library, libraries.len);
+        for (libraries, skbs) |l, *to| to.* = .{ .name = try a.dupe(u8, l.name.slice()), .text = try a.dupe(u8, l.skb.slice()) };
+        const used = try a.alloc(lang.CheckLibrary, libraries.len);
+        for (skbs, used) |l, *to| {
+            var problem: []const u8 = "";
+            const read = try a.create(lang.Unit);
+            read.* = lang.skb.read(a, l.text, skbs, &problem) catch |err| {
+                try rt.problems.print(rt.gpa, "{s}: {s}\n", .{ l.name, if (err == error.Failed) problem else @errorName(err) });
+                return err;
             };
-            in.library = @intCast(at);
+            to.* = .{ .name = l.name, .unit = read };
         }
         var diagnostics: std.ArrayList(lang.CheckDiagnostic) = .empty;
-        u.unit = lang.check(a, inputs, .{ .libraries = libraries.items }, &diagnostics) catch |err| {
+        u.unit = lang.check(a, inputs, .{ .libraries = used }, &diagnostics) catch |err| {
             if (err == error.CheckFailed) for (diagnostics.items) |d| {
                 if (d.file == lang.no_file) {
                     try rt.problems.print(rt.gpa, "{s}\n", .{d.message});
                 } else {
-                    const f = if (d.file < inputs.len) inputs[d.file] else lang.prelude;
+                    const f = if (d.file < inputs.len) inputs[d.file] else lang.CheckInput{ .path = "", .source = "" };
                     const at = lang.location(f.source, d.at);
                     try rt.problems.print(rt.gpa, "{s}:{d}:{d}: {s}\n", .{ f.path, at.line, at.column, d.message });
                 }

@@ -6,15 +6,11 @@ const Writer = std.Io.Writer;
 
 const Unit = @import("../Unit.zig");
 const shared = @import("shared.zig");
-const embedded = @import("../embedded.zig");
 const Scope = @import("Scope.zig");
 
 pub const Options = struct {
     /// Link exports instead of loading them on first call.
     linked: shared.Linked = .none,
-
-    /// Export the unit's text under this name. See `embedded.zig`.
-    embed: ?[]const u8 = null,
 
     /// Write Skry's own types, the `skry` module, instead of the unit's.
     skry: bool = false,
@@ -63,20 +59,6 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     if (checks.len > 0) try w.print("comptime {{\n{s}}}\n", .{try indent(a, checks, 4, true)});
     for (g.fns.values()) |text| try w.writeAll(text);
     try g.givenTypes();
-    if (options.embed) |name| try w.print(
-        \\
-        \\/// The unit's text, for loaders to compare.
-        \\fn @"embedded text"(len: *usize) callconv(.c) [*]const u8 {{
-        \\    const bytes = "{[bytes]f}";
-        \\    len.* = bytes.len;
-        \\    return bytes;
-        \\}}
-        \\
-        \\comptime {{
-        \\    @export(&@"embedded text", .{{ .name = "{[name]s}" }});
-        \\}}
-        \\
-    , .{ .name = name, .bytes = shared.Hex{ .bytes = try embedded.pack(a, u) } });
 }
 
 const head =
