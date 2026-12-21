@@ -20,6 +20,15 @@ pub const Changes = struct {
 
 /// Compares two units. The result's in `a`.
 pub fn compare(a: Allocator, old: *const Unit, new: *const Unit) Allocator.Error!Changes {
+    return compareWith(a, old, new, false);
+}
+
+/// Compares what's declared in both, as two libraries' units each have their own too.
+pub fn compareShared(a: Allocator, old: *const Unit, new: *const Unit) Allocator.Error!Changes {
+    return compareWith(a, old, new, true);
+}
+
+fn compareWith(a: Allocator, old: *const Unit, new: *const Unit, shared: bool) Allocator.Error!Changes {
     var c: Compare = .{ .a = a, .old = old, .new = new };
     if (!c.sameVariants()) {
         try c.broke("the target sets have changed", .{});
@@ -31,13 +40,13 @@ pub fn compare(a: Allocator, old: *const Unit, new: *const Unit) Allocator.Error
         const x = &old.decls[i];
         const y = &new.decls[
             news.get(key) orelse {
-                if (x.visibility == .public) try c.broke("`{s}` is gone", .{x.name});
+                if (x.visibility == .public and !shared) try c.broke("`{s}` is gone", .{x.name});
                 continue;
             }
         ];
         try c.decl(x, y);
     }
-    for (news.keys(), news.values()) |key, i| if (!olds.contains(key) and new.decls[i].visibility == .public) try c.add("{s}", .{new.decls[i].name});
+    if (!shared) for (news.keys(), news.values()) |key, i| if (!olds.contains(key) and new.decls[i].visibility == .public) try c.add("{s}", .{new.decls[i].name});
     return .{ .breaks = c.breaks.items, .added = c.added.items };
 }
 
@@ -376,6 +385,21 @@ fn expect(old: []const u8, new: []const u8, breaks: []const u8, added: []const u
     const c = try compare(a, &units[0], &units[1]);
     try std.testing.expectEqualStrings(breaks, try std.mem.join(a, "\n", c.breaks));
     try std.testing.expectEqualStrings(added, try std.mem.join(a, "\n", c.added));
+}
+
+test "comparing what's shared leaves out what only one has" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var units: [2]Unit = undefined;
+    for (&units, [_][]const u8{ "struct S { a: u32 }\nstruct Mine { b: u32 }", "struct S { a: u32, c: u32 = 1 }\nstruct Theirs { d: u32 }" }) |*u, source| {
+        var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+        u.* = try check.check(a, &.{.{ .path = "test.skry", .source = source }}, .{}, &diagnostics);
+    }
+    const c = try compareShared(a, &units[0], &units[1]);
+    try std.testing.expectEqual(0, c.breaks.len);
+    try std.testing.expectEqualStrings("S.c", try std.mem.join(a, "\n", c.added));
+    try std.testing.expectEqual(1, (try compareShared(a, &units[1], &units[0])).breaks.len);
 }
 
 test "what isn't compared is the same" {
