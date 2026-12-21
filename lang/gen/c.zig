@@ -69,6 +69,24 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     };
     try w.writeAll("\n");
     for (0..u.decls.len) |i| try g.emit(id(i));
+    // After every type, as they're measured
+    for (u.decls, 0..) |d, i| if (g.written(d) and shapedBy(g.u, d) != null) try g.perVariant(id(i), {}, Gen.shapeOn);
+    for (u.decls, 0..) |d, i| if (u.files[d.source.file].library == null) switch (d.kind) {
+        .function => |f| if (f.found == .entry) try g.entry(id(i), f),
+        else => {},
+    };
+}
+
+/// A function's or function type's signature, which C writes an `X_shape` for.
+fn shapedBy(u: *const Unit, d: Unit.Decl) ?Unit.Signature {
+    return switch (d.kind) {
+        .function => |f| f.signature,
+        .alias => |t| switch (u.typeOf(t)) {
+            .function => |f| f,
+            else => null,
+        },
+        else => null,
+    };
 }
 
 fn id(i: usize) Unit.DeclId {
@@ -127,22 +145,36 @@ pub const conventions =
     \\#      define SKRY_VECTORCALL
     \\#    endif
     \\#  endif
+    \\#  define SKRY_SHAPE_STDCALL Skry_Convention_stdcall
+    \\#  define SKRY_SHAPE_THISCALL Skry_Convention_thiscall
+    \\#  define SKRY_SHAPE_FASTCALL Skry_Convention_fastcall
     \\#  ifdef _WIN32
     \\#    define SKRY_SYSTEM SKRY_STDCALL
+    \\#    define SKRY_SHAPE_SYSTEM Skry_Convention_stdcall
+    \\#    define SKRY_SHAPE_VECTORCALL Skry_Convention_vectorcall
     \\#  else
     \\#    define SKRY_SYSTEM
+    \\#    define SKRY_SHAPE_SYSTEM Skry_Convention_c
+    \\#    define SKRY_SHAPE_VECTORCALL Skry_Convention_c
     \\#  endif
     \\#else
     \\#  define SKRY_CDECL
     \\#  define SKRY_STDCALL
     \\#  define SKRY_THISCALL
     \\#  define SKRY_FASTCALL
+    \\#  define SKRY_SHAPE_STDCALL Skry_Convention_c
+    \\#  define SKRY_SHAPE_THISCALL Skry_Convention_c
+    \\#  define SKRY_SHAPE_FASTCALL Skry_Convention_c
+    \\#  define SKRY_SHAPE_SYSTEM Skry_Convention_c
     \\#  if defined(_MSC_VER) && defined(_M_X64)
     \\#    define SKRY_VECTORCALL __vectorcall
+    \\#    define SKRY_SHAPE_VECTORCALL Skry_Convention_vectorcall
     \\#  elif defined(__x86_64__) && defined(_WIN32)
     \\#    define SKRY_VECTORCALL __attribute__((vectorcall))
+    \\#    define SKRY_SHAPE_VECTORCALL Skry_Convention_vectorcall
     \\#  else
     \\#    define SKRY_VECTORCALL
+    \\#    define SKRY_SHAPE_VECTORCALL Skry_Convention_c
     \\#  endif
     \\#  define SKRY_SYSTEM
     \\#endif
@@ -163,6 +195,18 @@ pub const linking =
     \\#else
     \\#  define SKRY_LINK(symbol) __asm__(symbol)
     \\#  define SKRY_LINK_RAW(symbol) __asm__(symbol)
+    \\#endif
+    \\
+    \\/* What a binary exports, for an entry. */
+    \\#ifdef __cplusplus
+    \\#  define SKRY_ENTRY_C extern "C"
+    \\#else
+    \\#  define SKRY_ENTRY_C
+    \\#endif
+    \\#ifdef _WIN32
+    \\#  define SKRY_ENTRY SKRY_ENTRY_C __declspec(dllexport)
+    \\#else
+    \\#  define SKRY_ENTRY SKRY_ENTRY_C __attribute__((visibility("default")))
     \\#endif
     \\
 ;
@@ -349,6 +393,20 @@ const Gen = struct {
     /// Skry's own types written so far.
     emitted: std.hash_map.String(void) = .empty,
 
+    /// Where a constant's slices' items go, as arrays before it, as C++ has no compound literals.
+    arrays: ?Arrays = null,
+
+    const Arrays = struct { out: *std.ArrayList(u8), name: []const u8, count: usize = 0 };
+
+    /// `v` as an initializer for `to`, and the arrays it needs before it.
+    fn initialized(g: *Gen, to: []const u8, t: Unit.TypeId, v: Unit.Value) Error!struct { []const u8, []const u8 } {
+        var before: std.ArrayList(u8) = .empty;
+        g.arrays = .{ .out = &before, .name = to };
+        defer g.arrays = null;
+        const init = try g.initializer(t, v);
+        return .{ before.items, init };
+    }
+
     fn decl(g: *Gen, d: Unit.DeclId) *const Unit.Decl {
         return &g.u.decls[@backingInt(d)];
     }
@@ -528,6 +586,25 @@ const Gen = struct {
         if (f.params.len == 0 and !f.variadic and first == null) try params.appendSlice(g.a, "void");
         const conv = if (with_convention and f.convention != .c) convention(f.convention) else "";
         return g.declare(f.ret, try std.fmt.allocPrint(g.a, "{s}{s}({s})", .{ conv, inner, params.items }), "");
+    }
+
+    /// An entry, as a macro exporting it: `T_MAIN(self, &table)` for a trait, else `T_MAIN(value)`.
+    fn entry(g: *Gen, d: Unit.DeclId, f: Unit.Function) Error!void {
+        const sig = f.signature;
+        if (sig.params.len > 0 or sig.variadic) return g.unsupported("an entry takes nothing");
+        const x = g.u.decl(d);
+        const macro = try std.ascii.allocUpperString(g.a, x.name);
+        std.mem.replaceScalar(u8, macro, '.', '_');
+        const head = try g.declare(sig.ret, try std.fmt.allocPrint(g.a, "{s}{s}(void)", .{ convention(sig.convention), f.found.entry }), "");
+        const object = switch (g.resolved(sig.ret)) {
+            .decl => |t| g.u.decl(t).kind == .trait and g.u.decl(t).kind.trait.dispatch == .object,
+            else => false,
+        };
+        if (object) {
+            try g.w.print("/* Exports it, like {s}(&state, &table). */\n#define {s}(self, table) SKRY_ENTRY {s} {{ {s} skry_given = {{ (self), (table) }}; return skry_given; }}\n\n", .{ macro, macro, head, try g.declare(sig.ret, "", "") });
+        } else {
+            try g.w.print("/* Exports it, giving x. */\n#define {s}(x) SKRY_ENTRY {s} {{ return (x); }}\n\n", .{ macro, head });
+        }
     }
 
     fn convention(c: Unit.Convention) []const u8 {
@@ -740,7 +817,7 @@ const Gen = struct {
                 try g.needWhole(k.type, &seen);
             },
             .function => |f| switch (f.found) {
-                .table, .made => unreachable,
+                .table, .made, .entry => unreachable,
                 .located => |at| {
                     try g.needSignature(f.signature);
                     try g.emit(x.attributes[at].decl);
@@ -752,7 +829,7 @@ const Gen = struct {
                 switch (s.found) {
                     .located => |at| try g.emit(x.attributes[at].decl),
                     .@"export" => {},
-                    .table, .made => unreachable,
+                    .table, .made, .entry => unreachable,
                 }
             },
             .attribute => |a| if (a.isLocator()) for (a.fields) |f| if (f.type) |t| try g.need(t, true),
@@ -906,14 +983,57 @@ const Gen = struct {
                 const a = g.decl(d).attributes[i];
                 const by = try g.name(a.decl);
                 const values = try std.fmt.allocPrint(g.a, "{s}_where", .{try g.name(d)});
+                var before: std.ArrayList(u8) = .empty;
+                g.arrays = .{ .out = &before, .name = values };
+                defer g.arrays = null;
                 const init = try g.where(a, v) orelse return null;
                 return .{
-                    .before = try std.fmt.allocPrint(g.a, "static const {s} {s} = {s};\n", .{ by, values, init }),
+                    .before = try std.fmt.allocPrint(g.a, "{s}static const {s} {s} = {s};\n", .{ before.items, by, values, init }),
                     .call = try std.fmt.allocPrint(g.a, "{s}_slot(&slot, {s}, &{s})", .{ by, try quoted(g.a, g.decl(d).name), values }),
                 };
             },
-            .table, .made => unreachable,
+            .table, .made, .entry => unreachable,
         }
+    }
+
+    /// Writes `X_shape`, what a function of its type takes and gives, for generics over function types.
+    fn shapeOn(g: *Gen, d: Unit.DeclId, _: void, _: usize) Error!?[]const u8 {
+        const sig = shapedBy(g.u, g.decl(d).*).?;
+        const n = try g.name(d);
+        var out: std.ArrayList(u8) = .empty;
+        if (sig.params.len > 0) {
+            try out.print(g.a, "static const Skry_ValueShape {s}_params[] = {{", .{n});
+            for (sig.params, 0..) |p, i| try out.print(g.a, "{s} {s}", .{ if (i > 0) "," else "", try g.valueShape(p.type) });
+            try out.appendSlice(g.a, " };\n");
+        }
+        const convention_: []const u8 = switch (sig.convention) {
+            .c => "Skry_Convention_c",
+            .system => "SKRY_SHAPE_SYSTEM",
+            .stdcall => "SKRY_SHAPE_STDCALL",
+            .thiscall => "SKRY_SHAPE_THISCALL",
+            .fastcall => "SKRY_SHAPE_FASTCALL",
+            .vectorcall => "SKRY_SHAPE_VECTORCALL",
+        };
+        const params = if (sig.params.len > 0) try std.fmt.allocPrint(g.a, "{s}_params", .{n}) else "NULL";
+        try out.print(g.a, "static const Skry_FnShape {s}_shape = {{ .convention = {s}, .params = {{ .ptr = {s}, .len = {d} }}, .result = {s}, .variadic = {s} }};\n", .{ n, convention_, params, sig.params.len, try g.valueShape(sig.ret), if (sig.variadic) "true" else "false" });
+        return out.items;
+    }
+
+    /// A `Skry_ValueShape` for `t`.
+    fn valueShape(g: *Gen, t: Unit.TypeId) Error![]const u8 {
+        const kind: []const u8 = switch (g.resolved(t)) {
+            .void => return "{ .kind = Skry_ValueKind_none, .size = 0, .alignment = 1 }",
+            .float => "float",
+            .optional => |c| if (g.nullable(c)) "int" else "aggregate",
+            .slice, .string, .error_union, .function => "aggregate",
+            .decl => |x| switch (g.decl(x).kind) {
+                .@"struct", .@"union", .trait, .bitfield => "aggregate",
+                else => if (g.fnOf(t) != null) "aggregate" else "int",
+            },
+            else => "int",
+        };
+        const named = try g.declare(t, "", "");
+        return std.fmt.allocPrint(g.a, "{{ .kind = Skry_ValueKind_{s}, .size = sizeof({s}), .alignment = SKRY_ALIGNOF({s}) }}", .{ kind, named, named });
     }
 
     /// Writes `X_fn`, `X_find` and `X` for a function.
@@ -992,13 +1112,14 @@ const Gen = struct {
             \\    if (at <= 1) at = {s};
             \\    return ({s})at;
             \\}}
-            \\static inline {s} {{
-            \\    {s} = {s}_find();
-            \\    if (!at) SKRY_MISSING({s});
-            \\    return at;
-            \\}}
             \\
-        , .{ l.before, find, l.call, try g.pointer(t, false, false, "", ""), get, try g.pointer(t, false, false, "at", ""), n, try quoted(g.a, g.decl(d).name) });
+        , .{ l.before, find, l.call, try g.pointer(t, false, false, "", "") });
+        const at = try g.pointer(t, false, false, "at", "");
+        if (g.decl(d).kind.static.instance) {
+            try w.print("static inline {s} {{\n    {s} = {s}_find();\n    return at ? *at : NULL;\n}}\n", .{ try g.declare(t, try std.fmt.allocPrint(g.a, "{s}(void)", .{n}), ""), at, n });
+        } else {
+            try w.print("static inline {s} {{\n    {s} = {s}_find();\n    if (!at) SKRY_MISSING({s});\n    return at;\n}}\n", .{ get, at, n, try quoted(g.a, g.decl(d).name) });
+        }
         return out.written();
     }
 
@@ -1236,7 +1357,7 @@ const Gen = struct {
         try w.print("typedef struct {s}_Table {{\n", .{n});
         for (t.bases) |b| {
             const bd = g.resolved(b).decl;
-            if (g.decl(bd).kind.trait.slots > 0) try w.print("    {s}_Table {s};\n", .{ try g.name(bd), try g.name(bd) });
+            if (g.decl(bd).kind.trait.slots > 0) try w.print("    {s}_Table {s};\n", .{ try g.name(bd), try g.baseField(bd) });
         }
         for (t.functions) |m| {
             if (!m.only.contains(v)) {
@@ -1253,7 +1374,7 @@ const Gen = struct {
             const bd = g.resolved(b).decl;
             const bn = try g.name(bd);
             if (g.decl(bd).kind.trait.slots > 0)
-                try w.print("static inline {s} {s}_as_{s}({s} x) {{\n    {s} base = {{ x.self, &x.table->{s} }};\n    return base;\n}}\n", .{ bn, n, bn, n, bn, bn })
+                try w.print("static inline {s} {s}_as_{s}({s} x) {{\n    {s} base = {{ x.self, &x.table->{s} }};\n    return base;\n}}\n", .{ bn, n, bn, n, bn, try g.baseField(bd) })
             else
                 try w.print("static inline {s} {s}_as_{s}({s} x) {{\n    {s} base = {{ x.self, (const {s}_Table *)x.table }};\n    return base;\n}}\n", .{ bn, n, bn, n, bn, bn });
         }
@@ -1269,11 +1390,16 @@ const Gen = struct {
         return out.written();
     }
 
+    /// A trait's table's field for base `d`. Not its name alone, which in C++ would hide its type.
+    fn baseField(g: *Gen, d: Unit.DeclId) Error![]const u8 {
+        return std.fmt.allocPrint(g.a, "base_{s}", .{try g.name(d)});
+    }
+
     /// Writes `X_f(x, ...)`, going through its bases' tables.
     fn objectCall(g: *Gen, w: *Writer, n: []const u8, c: shared.Call) Error!void {
         const m = c.method;
         var path: std.ArrayList(u8) = .empty;
-        for (c.through) |b| try path.print(g.a, "{s}.", .{try g.name(b)});
+        for (c.through) |b| try path.print(g.a, "{s}.", .{try g.baseField(b)});
         const field = try g.member(m.name);
         if (m.signature.variadic) {
             try w.print("#define {s}_{s}(x, ...) ((x).table->{s}{s}({s}__VA_ARGS__))\n", .{ n, m.name, path.items, field, if (m.static) "" else "(x).self, " });
@@ -1512,7 +1638,8 @@ const Gen = struct {
             },
             else => {},
         }
-        return std.fmt.allocPrint(g.a, "static const {s} = {s};\n", .{ try g.declare(k.type, n, ""), try g.initializer(k.type, k.value) });
+        const before, const init = try g.initialized(n, k.type, k.value);
+        return std.fmt.allocPrint(g.a, "{s}static const {s} = {s};\n", .{ before, try g.declare(k.type, n, ""), init });
     }
 
     /// `v` as a C expression, if a macro can hold it.
@@ -1598,15 +1725,20 @@ const Gen = struct {
                     else => unreachable,
                 };
                 if (g.resolved(t) == .slice) {
-                    // A slice's items go in their own array
+                    if (items.len == 0) return "{ 0 }";
+                    // A slice's items go in their own array, before what has it
                     var inner: std.ArrayList(u8) = .empty;
                     for (items, 0..) |item, i| {
                         if (i > 0) try inner.appendSlice(g.a, ", ");
                         try inner.appendSlice(g.a, try g.initializer(child, item));
                     }
+                    const arrays = &g.arrays.?;
+                    const array = try std.fmt.allocPrint(g.a, "{s}_items{d}", .{ arrays.name, arrays.count });
+                    arrays.count += 1;
+                    try arrays.out.print(g.a, "static {s} = {{ {s} }};\n", .{ try g.declare(child, try std.fmt.allocPrint(g.a, "{s}[]", .{array}), "const "), inner.items });
                     // A slice of mutable items still points at a constant's, which are never written
                     const cast = if (g.resolved(t).slice.constant) "" else try std.fmt.allocPrint(g.a, "({s})", .{try g.declare(child, "*", "")});
-                    try out.print(g.a, "{{ {s}({s}[]){{ {s} }}, {d} }}", .{ cast, try g.declare(child, "", "const "), inner.items, items.len });
+                    try out.print(g.a, "{{ {s}{s}, {d} }}", .{ cast, array, items.len });
                 } else {
                     try out.appendSlice(g.a, "{ ");
                     for (items, 0..) |item, i| {

@@ -70,6 +70,32 @@ const head =
     \\
 ;
 
+/// The most parameters a function type a generic takes can have, for Zig's `skry.FnOf`.
+const max_params = 32;
+
+/// `skry.Arity`'s cases, one per number of parameters.
+const arities = blk: {
+    @setEvalBranchQuota(10_000_000);
+    var out: []const u8 = "";
+    for (0..max_params + 1) |n| {
+        var params: []const u8 = "";
+        var args: []const u8 = "";
+        for (0..n) |i| {
+            params = params ++ std.fmt.comptimePrint(", a{d}: P[{d}].?", .{ i, i });
+            args = args ++ std.fmt.comptimePrint("{s}a{d}", .{ if (i > 0) ", " else "", i });
+        }
+        out = out ++ std.fmt.comptimePrint(
+            \\            {d} => struct {{
+            \\                pub fn call(self: ?*anyopaque{s}) callconv(cc) R {{
+            \\                    return run(self, .{{{s}}});
+            \\                }}
+            \\            }},
+            \\
+        , .{ n, params, args });
+    }
+    break :blk out;
+};
+
 /// What Skry's own module needs.
 const helpers =
     \\/// Helpers and types that Skry's output needs.
@@ -137,6 +163,9 @@ const helpers =
     \\            return if (s.ptr) |p| p[0..s.len] else &.{};
     \\        }
     \\
+    \\        pub const skry_idiom = []const u8;
+    \\        pub const idiomatic = slice;
+    \\
     \\        /// The text, or null.
     \\        pub fn optional(s: String) ?[]const u8 {
     \\            return if (s.ptr) |p| p[0..s.len] else null;
@@ -165,6 +194,9 @@ const helpers =
     \\                return if (s.ptr) |p| p[0..s.len] else &.{};
     \\            }
     \\
+    \\            pub const skry_idiom = []T;
+    \\            pub const idiomatic = slice;
+    \\
     \\            pub fn optional(s: @This()) ?[]T {
     \\                return if (s.ptr) |p| p[0..s.len] else null;
     \\            }
@@ -192,6 +224,9 @@ const helpers =
     \\                return if (s.ptr) |p| p[0..s.len] else &.{};
     \\            }
     \\
+    \\            pub const skry_idiom = []const T;
+    \\            pub const idiomatic = slice;
+    \\
     \\            pub fn optional(s: @This()) ?[]const T {
     \\                return if (s.ptr) |p| p[0..s.len] else null;
     \\            }
@@ -212,11 +247,17 @@ const helpers =
     \\                if (X == @This()) return x;
     \\                if (X == @TypeOf(null)) return none;
     \\                if (@typeInfo(X) == .optional) return if (x) |y| from(y) else none;
-    \\                return .{ .value = x, .has = true };
+    \\                return .{ .value = abi(T, x), .has = true };
     \\            }
     \\
     \\            pub fn get(o: @This()) ?T {
     \\                return if (o.has) o.value else null;
+    \\            }
+    \\
+    \\            pub const skry_idiom = ?Idiom(T);
+    \\
+    \\            pub fn idiomatic(o: @This()) ?Idiom(T) {
+    \\                return if (o.has) idiom(o.value) else null;
     \\            }
     \\
     \\            /// A pointer to the value, or null.
@@ -242,14 +283,45 @@ const helpers =
     \\                if (X == @This()) return x;
     \\                if (@typeInfo(X) == .error_union) return if (x) |y| from(y) else |e| from(e);
     \\                if (@typeInfo(X) == .error_set) return .{ .value = std.mem.zeroes(T), .@"error" = E.from(x) };
-    \\                // It can be a Zig optional too
-    \\                return .{ .value = if (@typeInfo(X) == .optional and @typeInfo(T) == .@"struct") .from(x) else x, .@"error" = @fromBackingInt(@intCast(0)) };
+    \\                return .{ .value = abi(T, x), .@"error" = @fromBackingInt(@intCast(0)) };
     \\            }
     \\
     \\            pub fn get(r: @This()) E.Error!T {
     \\                try r.@"error".check();
     \\                return r.value;
     \\            }
+    \\
+    \\            pub const skry_idiom = E.Error!Idiom(T);
+    \\
+    \\            pub fn idiomatic(r: @This()) E.Error!Idiom(T) {
+    \\                try r.@"error".check();
+    \\                return idiom(r.value);
+    \\            }
+    \\        };
+    \\    }
+    \\
+    \\    /// What a call takes and gives for Skry's `X`: Zig's own slices, optionals and error unions.
+    \\    pub fn Idiom(comptime X: type) type {
+    \\        return if ((@typeInfo(X) == .@"struct" or @typeInfo(X) == .@"enum") and @hasDecl(X, "skry_idiom")) X.skry_idiom else X;
+    \\    }
+    \\
+    \\    /// `x` as Zig's own type.
+    \\    pub fn idiom(x: anytype) Idiom(@TypeOf(x)) {
+    \\        const X = @TypeOf(x);
+    \\        return if ((@typeInfo(X) == .@"struct" or @typeInfo(X) == .@"enum") and @hasDecl(X, "skry_idiom")) x.idiomatic() else x;
+    \\    }
+    \\
+    \\    /// What a `SkryRt.Runtime` of type `R` settles promises through.
+    \\    pub fn ResolverOf(comptime R: type) type {
+    \\        return @typeInfo(@typeInfo(@TypeOf(R.promise)).@"fn".param_types[2].?).pointer.child;
+    \\    }
+    \\
+    \\    /// Zig's own `x` as Skry's `T`.
+    \\    pub fn abi(comptime T: type, x: anytype) T {
+    \\        if (@TypeOf(x) == T) return x;
+    \\        return switch (@typeInfo(T)) {
+    \\            .@"struct", .@"enum", .@"union" => if (@hasDecl(T, "from")) T.from(x) else x,
+    \\            else => x,
     \\        };
     \\    }
     \\
@@ -265,6 +337,16 @@ const helpers =
     \\            };
     \\
     \\            pub const none: @This() = .{ .self = null, .table = null };
+    \\
+    \\            /// What `call` takes, in order.
+    \\            pub const params: []const type = blk: {
+    \\                const gives = @hasDecl(Thunk, "give");
+    \\                const all = @typeInfo(if (gives) @TypeOf(Thunk.give) else Call).@"fn".param_types;
+    \\                var out: [all.len - @as(usize, if (gives) 2 else 1)]type = undefined;
+    \\                for (&out, all[all.len - out.len ..]) |*o, p| o.* = p.?;
+    \\                const done = out;
+    \\                break :blk &done;
+    \\            };
     \\
     \\            /// Calls it with `args`, a tuple.
     \\            pub fn call(f: @This(), args: anytype) R {
@@ -304,7 +386,7 @@ const helpers =
     \\                        if (@TypeOf(result) == R) return result;
     \\                        return switch (@typeInfo(R)) {
     \\                            .@"struct", .@"enum", .@"union" => if (@hasDecl(R, "from")) R.from(result) else result,
-    \\                            else => result,
+    \\                            else => idiom(result),
     \\                        };
     \\                    }
     \\
@@ -316,6 +398,68 @@ const helpers =
     \\                };
     \\            }
     \\        };
+    \\    }
+    \\
+    \\    /// A fn value whose call takes `F`'s parameters after `self`, in `F`'s convention.
+    \\    pub fn FnOf(comptime F: type) type {
+    \\        const info = @typeInfo(F).@"fn";
+    \\        var params: [info.param_types.len + 1]type = undefined;
+    \\        params[0] = ?*anyopaque;
+    \\        for (info.param_types, 1..) |p, i| params[i] = p.?;
+    \\        const all = params;
+    \\        const R = info.return_type.?;
+    \\        return Fn(R, @Fn(&all, &@splat(.{}), R, info.attrs), struct {
+    \\            pub fn Of(comptime run: anytype) type {
+    \\                return Arity(F, run);
+    \\            }
+    \\        });
+    \\    }
+    \\
+    \\    /// A call of `F`'s parameters after `self`, giving them to `run` as a tuple.
+    \\    fn Arity(comptime F: type, comptime run: anytype) type {
+    \\        const info = @typeInfo(F).@"fn";
+    \\        const P = info.param_types;
+    \\        const R = info.return_type.?;
+    \\        const cc = info.attrs.@"callconv";
+    \\        return switch (P.len) {
+    \\
+++ arities ++ std.fmt.comptimePrint("            else => @compileError(@typeName(F) ++ \" has more than {d} parameters\"),\n", .{max_params}) ++
+    \\        };
+    \\    }
+    \\
+    \\    /// What a function of type `F` takes and gives, which a generic over function types is passed.
+    \\    pub fn shapeOf(comptime F: type) *const Skry.FnShape {
+    \\        const info = @typeInfo(F).@"fn";
+    \\        return &struct {
+    \\            const params = blk: {
+    \\                var each: [info.param_types.len]Skry.ValueShape = undefined;
+    \\                for (info.param_types, &each) |p, *v| v.* = valueShape(p.?);
+    \\                break :blk each;
+    \\            };
+    \\            const shape: Skry.FnShape = .{
+    \\                .convention = switch (info.attrs.@"callconv") {
+    \\                    .x86_stdcall => .stdcall,
+    \\                    .x86_thiscall => .thiscall,
+    \\                    .x86_fastcall => .fastcall,
+    \\                    .x86_vectorcall, .x86_64_vectorcall => .vectorcall,
+    \\                    else => .c,
+    \\                },
+    \\                .params = .from(&params),
+    \\                .result = valueShape(info.return_type.?),
+    \\                .variadic = info.attrs.varargs,
+    \\            };
+    \\        }.shape;
+    \\    }
+    \\
+    \\    fn valueShape(comptime T: type) Skry.ValueShape {
+    \\        const kind: Skry.ValueKind = switch (@typeInfo(T)) {
+    \\            .void => .none,
+    \\            .float => .float,
+    \\            .@"struct" => |s| if (s.layout == .@"bitpack") .int else .aggregate,
+    \\            .@"union", .array => .aggregate,
+    \\            else => .int,
+    \\        };
+    \\        return .{ .kind = kind, .size = @sizeOf(T), .alignment = if (T == void) 1 else @alignOf(T) };
     \\    }
     \\
     \\    /// Finds `symbol` in `library` and saves it in `slot`. 0 if it isn't there, and `slot` is 1.
@@ -628,10 +772,10 @@ const Gen = struct {
         // An instance calls its generic's function, so it's the same type everywhere
         if (g.decl(d).instance) |inst| {
             var args: std.ArrayList(u8) = .empty;
-            for (inst.args, 0..) |arg, i| {
+            for (inst.args, g.decl(inst.of).generics, 0..) |arg, p, i| {
                 if (i > 0) try args.appendSlice(g.a, ", ");
                 switch (arg) {
-                    .type => |t| try args.appendSlice(g.a, try g.typeText(t)),
+                    .type => |t| try args.appendSlice(g.a, if (p.function) try g.fnTypeText(t) else try g.typeText(t)),
                     .number => |n| try args.print(g.a, "{d}", .{n}),
                 }
             }
@@ -767,6 +911,7 @@ const Gen = struct {
     fn hasNode(g: *Gen, d: Unit.DeclId) Error!bool {
         const x = g.decl(d);
         if (x.instance != null or g.inline_of[@backingInt(d)] != null or !g.owns(x.source.file)) return false;
+        if (x.kind == .function and x.kind.function.found == .entry) return true;
         if (x.generics.len == 0 and !shared.written(g.u, x.*)) return false;
         return switch (x.kind) {
             .attribute => |at| at.isLocator(),
@@ -781,7 +926,7 @@ const Gen = struct {
         return switch (found) {
             .@"export" => true,
             .located => true,
-            .table, .made => false,
+            .table, .made, .entry => false,
         };
     }
 
@@ -1389,6 +1534,8 @@ const Gen = struct {
             try out.print(g.a,
                 \\
                 \\    pub const Error = error{{ {s}Unexpected }};
+                \\    pub const skry_idiom = Error!void;
+                \\    pub const idiomatic = check;
                 \\
                 \\    /// Gives the error, if there is one.
                 \\    pub fn check(e: @This()) Error!void {{
@@ -1544,6 +1691,9 @@ const Gen = struct {
         declared: []const u8,
         ret: []const u8,
 
+        /// What the table gives, which `ret` is made from.
+        raw_ret: []const u8 = "",
+
         /// Its arguments as the table takes them, and its result from `call`.
         passed: []const u8,
 
@@ -1551,7 +1701,7 @@ const Gen = struct {
         unpacked: []const u8,
     };
 
-    /// Writes `sig` from parameter `first` on, using the caller's types in `asked`.
+    /// Writes `sig` from parameter `first` on, using the caller's types in `asked`, with Zig's own types.
     fn writtenOf(g: *Gen, sig: Unit.Signature, first: usize, asked: ?Unit.Signature) Error!Written {
         const used = asked orelse sig;
         var declared: std.ArrayList(u8) = .empty;
@@ -1566,24 +1716,106 @@ const Gen = struct {
             if (p.lent) {
                 const of = try g.typeText(shared.behind(g.u, o.type));
                 const optional = g.typeOf(p.type) == .optional;
-                if (optional) try declared.print(g.a, "{s}{s}: skry.Opt({s})", .{ comma, n, of }) else try declared.print(g.a, "{s}{s}: {s}", .{ comma, n, of });
-                const at = if (optional) try g.print("{s}.at()", .{n}) else try g.print("&{s}", .{n});
+                if (optional) try declared.print(g.a, "{s}{s}: ?{s}", .{ comma, n, of }) else try declared.print(g.a, "{s}{s}: {s}", .{ comma, n, of });
+                const at = if (optional) try g.print("if ({s}) |*@\"skry.v\"| @\"skry.v\" else null", .{n}) else try g.print("&{s}", .{n});
                 if (cast) try passed.print(g.a, "{s}@ptrCast({s})", .{ comma, at }) else try passed.print(g.a, "{s}{s}", .{ comma, at });
-                if (optional) try unpacked.print(g.a, "{s}skry.Opt({s}).copy({s})", .{ comma, of, n }) else try unpacked.print(g.a, "{s}{s}.*", .{ comma, n });
+                if (optional) try unpacked.print(g.a, "{s}if ({s}) |@\"skry.p\"| @\"skry.p\".* else null", .{ comma, n }) else try unpacked.print(g.a, "{s}{s}.*", .{ comma, n });
                 continue;
             }
-            try declared.print(g.a, "{s}{s}: {s}", .{ comma, n, try g.typeText(o.type) });
-            try unpacked.print(g.a, "{s}{s}", .{ comma, n });
-            if (cast) try passed.print(g.a, "{s}skry.cast({s}, {s})", .{ comma, try g.typeText(p.type), n }) else try passed.print(g.a, "{s}{s}", .{ comma, n });
+            if (cast) {
+                try declared.print(g.a, "{s}{s}: {s}", .{ comma, n, try g.typeText(o.type) });
+                try unpacked.print(g.a, "{s}{s}", .{ comma, n });
+                try passed.print(g.a, "{s}skry.cast({s}, {s})", .{ comma, try g.typeText(p.type), n });
+                continue;
+            }
+            try declared.print(g.a, "{s}{s}: {s}", .{ comma, n, try g.idiomType(o.type) });
+            try unpacked.print(g.a, "{s}{s}", .{ comma, try g.toIdiom(o.type, n) });
+            try passed.print(g.a, "{s}{s}", .{ comma, try g.fromIdiom(o.type, n) });
         }
-        var ret = try g.typeText(used.ret);
+        var raw_ret = try g.typeText(used.ret);
+        // A generic's type is only known as it's called
+        var ret = if (asked != null and shared.usesParam(g.u, used.ret)) try g.print("skry.Idiom({s})", .{raw_ret}) else try g.idiomType(used.ret);
         if (sig.result) |by| {
-            ret = try g.typeText(shared.behind(g.u, used.params[used.params.len - 1].type));
-            if (by == .optional) ret = try g.print("skry.Opt({s})", .{ret});
-            if (shared.failing(g.u, sig)) |set| ret = try g.print("skry.Result({s}, {s})", .{ try g.typeText(set), ret });
+            const behind = shared.behind(g.u, used.params[used.params.len - 1].type);
+            raw_ret = try g.typeText(behind);
+            ret = try g.idiomType(behind);
+            if (by == .optional) {
+                raw_ret = try g.print("skry.Opt({s})", .{raw_ret});
+                ret = try g.print("?{s}", .{ret});
+            }
+            if (shared.failing(g.u, sig)) |set| {
+                raw_ret = try g.print("skry.Result({s}, {s})", .{ try g.typeText(set), raw_ret });
+                ret = try g.print("{s}.Error!{s}", .{ try g.typeText(set), ret });
+            }
             try passed.print(g.a, "{s}{s}", .{ if (passed.items.len > 0) ", " else "", if (asked != null) "@ptrCast(&@\"skry.out\")" else "&@\"skry.out\"" });
         }
-        return .{ .declared = declared.items, .ret = ret, .passed = passed.items, .unpacked = unpacked.items };
+        return .{ .declared = declared.items, .ret = ret, .raw_ret = raw_ret, .passed = passed.items, .unpacked = unpacked.items };
+    }
+
+    /// How calls take and give a type as Zig's own.
+    const Idiom = enum {
+        none,
+
+        /// A slice, an optional or an error union.
+        plain,
+
+        /// Text or a list that can be null, as an optional slice.
+        maybe,
+
+        /// An error or nothing, as `E.Error!void`.
+        checked,
+    };
+
+    fn idiomKind(g: *Gen, t: Unit.TypeId) Idiom {
+        return switch (g.typeOf(t)) {
+            .string, .slice => .plain,
+            .optional => |ch| if (!g.u.nullable(ch)) .plain else switch (g.typeOf(ch)) {
+                .string, .slice => .maybe,
+                else => .none,
+            },
+            .error_union => |eu| if (g.typeOf(eu.payload) == .void) .checked else .plain,
+            else => .none,
+        };
+    }
+
+    /// `t` as calls take and give it.
+    fn idiomType(g: *Gen, t: Unit.TypeId) Error![]const u8 {
+        return switch (g.typeOf(t)) {
+            .string => "[]const u8",
+            .slice => |sl| g.print("[]{s}{s}", .{ if (sl.constant) "const " else "", try g.typeText(sl.child) }),
+            .optional => |ch| switch (g.idiomKind(t)) {
+                .plain, .maybe => g.print("?{s}", .{try g.idiomType(ch)}),
+                else => g.typeText(t),
+            },
+            .error_union => |eu| g.print("{s}.Error!{s}", .{
+                try g.typeText(eu.set),
+                switch (g.idiomKind(eu.payload)) {
+                    .none => try g.typeText(eu.payload),
+                    // Null text or a list is empty here
+                    .maybe => try g.idiomType(g.typeOf(eu.payload).optional),
+                    .plain, .checked => try g.idiomType(eu.payload),
+                },
+            }),
+            else => g.typeText(t),
+        };
+    }
+
+    /// `x`, a Skry `t`, as Zig's own.
+    fn toIdiom(g: *Gen, t: Unit.TypeId, x: []const u8) Error![]const u8 {
+        return switch (g.idiomKind(t)) {
+            .none => x,
+            .plain => g.print("skry.idiom({s})", .{x}),
+            .maybe => g.print("{s}.optional()", .{x}),
+            .checked => g.print("{s}.check()", .{x}),
+        };
+    }
+
+    /// `x`, Zig's own, as a Skry `t`.
+    fn fromIdiom(g: *Gen, t: Unit.TypeId, x: []const u8) Error![]const u8 {
+        return switch (g.idiomKind(t)) {
+            .none => x,
+            else => g.print("skry.abi({s}, {s})", .{ try g.typeText(t), x }),
+        };
     }
 
     /// Like `writtenOf`, in a scope beside `sc`, so the names match.
@@ -1595,10 +1827,10 @@ const Gen = struct {
         return g.writtenOf(sig, 0, null);
     }
 
-    /// Turns the table's `call` into what `sig` returns.
-    fn gives(g: *Gen, sig: Unit.Signature, ret: []const u8, call: []const u8) Error![]const u8 {
-        if (sig.result == null) return g.print("return {s};", .{call});
-        return g.print("var @\"skry.out\": {s} = undefined;\n        return skry.given({s}, {s}, &@\"skry.out\");", .{ try g.typeText(shared.behind(g.u, sig.params[sig.params.len - 1].type)), ret, call });
+    /// Turns the table's `call` into what `sig` returns, as Zig's own.
+    fn gives(g: *Gen, sig: Unit.Signature, wr: Written, call: []const u8) Error![]const u8 {
+        if (sig.result == null) return g.print("return {s};", .{try g.toIdiom(sig.ret, call)});
+        return g.print("var @\"skry.out\": {s} = undefined;\n        return skry.idiom(skry.given({s}, {s}, &@\"skry.out\"));", .{ try g.typeText(shared.behind(g.u, sig.params[sig.params.len - 1].type)), wr.raw_ret, call });
     }
 
     /// What to do when a function's missing: give null if it can, else stop.
@@ -1643,7 +1875,7 @@ const Gen = struct {
                     const by = try g.path(a.decl);
                     t.* = try g.print("skry.locate(&struct {{\n    var slot: usize = 0;\n}}.slot, \"{f}\", &@as({s}, {s}))", .{ std.zig.fmtString(x.name), by, where });
                 },
-                .table, .made => unreachable,
+                .table, .made, .entry => unreachable,
             }
         }
         const chosen = try g.select(d, texts);
@@ -1700,6 +1932,7 @@ const Gen = struct {
 
     /// Writes `X_fn`, `X` and `X_find` for a function.
     fn function(g: *Gen, d: Unit.DeclId, f: Unit.Function, out: std.ArrayList(u8)) Error![]const u8 {
+        if (f.found == .entry) return g.entryOf(d, f, out);
         var o = out;
         const n = shared.lastName(g.decl(d).name);
         const sig = f.signature;
@@ -1745,7 +1978,15 @@ const Gen = struct {
         var o = out;
         const n = shared.lastName(g.decl(d).name);
         const find = try g.id(try g.print("{s}_find", .{n}));
-        {
+        if (s.instance) {
+            const sc = try g.enter();
+            defer g.leave(sc);
+            const tags = try g.tagParams(d);
+            const passed = try g.tagArgs(d) orelse "";
+            const t = try g.typeText(s.type);
+            try o.print(g.a, "pub fn {s}({s}) {s} {{\n    return ({s}({s}) orelse return null).*;\n}}\n\n", .{ try g.id(n), tags, t, find, passed });
+            try o.print(g.a, "pub fn {s}OrFail({s}) error{{NotFound}}!{s} {{\n    return {s}({s}) orelse error.NotFound;\n}}\n\n", .{ n, tags, try g.typeText(g.typeOf(s.type).optional), try g.id(n), passed });
+        } else {
             const sc = try g.enter();
             defer g.leave(sc);
             const tags = try g.tagParams(d);
@@ -1968,11 +2209,41 @@ const Gen = struct {
             const wr: Written = if (m.asked == null) try g.writtenBeside(sc, sig) else .{ .declared = "", .ret = "", .passed = "", .unpacked = ps.passed };
             const call = try g.print("Of.{s}({s}{s}{s})", .{ try g.id(m.name), if (m.static) "" else "@ptrCast(@alignCast(self))", if (!m.static and wr.unpacked.len > 0) ", " else "", wr.unpacked });
             try out.print(g.a, "\n            fn @\"impl.{s}\"({s}{s}{s}) callconv({s}) {s} {{\n                return {s};\n            }}\n", .{
-                m.name, if (m.static) "" else "self: ?*anyopaque", comma, ps.declared, convention(sig.convention), ret, if (sig.result == null or m.asked != null) call else try g.print("skry.put({s}, {s}, {s})", .{ ret, try g.id(sig.params[sig.params.len - 1].name), call }),
+                m.name, if (m.static) "" else "self: ?*anyopaque", comma, ps.declared, convention(sig.convention), ret, if (m.asked != null) call else if (sig.result == null) try g.fromIdiom(sig.ret, call) else try g.print("skry.put({s}, {s}, {s})", .{ ret, try g.id(sig.params[sig.params.len - 1].name), call }),
             });
         };
-        try out.appendSlice(g.a, "        };\n    }\n}");
+        try out.appendSlice(g.a, "        };\n    }\n");
+        const named = g.decl(d).name;
+        if (std.mem.eql(u8, named, "Skry.Promise")) try out.appendSlice(g.a, promise_makers) else if (std.mem.eql(u8, named, "Skry.Done")) try out.appendSlice(g.a, done_makers);
+        try out.appendSlice(g.a, "}");
         return out.items;
+    }
+
+    /// An entry, as its name, type and `give`, which exports it.
+    fn entryOf(g: *Gen, d: Unit.DeclId, f: Unit.Function, out: std.ArrayList(u8)) Error![]const u8 {
+        var o = out;
+        const sig = f.signature;
+        const ret = try g.typeText(sig.ret);
+        try o.print(g.a,
+            \\pub const {s} = struct {{
+            \\    pub const name: [:0]const u8 = "{f}";
+            \\
+            \\    pub const Fn = *const {s};
+            \\
+            \\    /// Exports it, giving `x`, like `comptime {{ {s}.give(&state); }}`.
+            \\    pub fn give(comptime x: anytype) void {{
+            \\        const S = struct {{
+            \\            fn entry() callconv({s}) {s} {{
+            \\                return skry.abi({s}, x);
+            \\            }}
+            \\        }};
+            \\        @export(&S.entry, .{{ .name = name }});
+            \\    }}
+            \\}};
+            \\
+            \\
+        , .{ try g.id(shared.lastName(g.decl(d).name)), std.zig.fmtString(f.found.entry), try g.fnType(sig, null), shared.lastName(g.decl(d).name), convention(sig.convention), ret, ret });
+        return o.items;
     }
 
     /// A call on the object, through its bases' tables.
@@ -1989,7 +2260,7 @@ const Gen = struct {
         const self: []const u8 = if (m.static) "" else if (wr.passed.len > 0) "x.self, " else "x.self";
         const call = try g.print("x.table.?.{s}{s}({s}{s})", .{ through.items, try g.id(m.name), self, wr.passed });
         try out.print(g.a, "\n    pub fn {s}(x: @This(){s}{s}) {s} {{\n        {s}\n    }}\n", .{
-            try g.id(m.name), if (wr.declared.len > 0) ", " else "", wr.declared, wr.ret, try g.gives(sig, wr.ret, call),
+            try g.id(m.name), if (wr.declared.len > 0) ", " else "", wr.declared, wr.ret, try g.gives(sig, wr, call),
         });
     }
 
@@ -2009,14 +2280,21 @@ const Gen = struct {
             const named = try g.id(g.scope.use(n));
             const comma: []const u8 = if (i > 0) ", " else "";
             try types.print(g.a, ", comptime {s}: type", .{named});
-            if (t.can_be == .trait) try ids.print(g.a, "{s}{s}.skry_type", .{ comma, named }) else try ids.print(g.a, "{s}@\"skry.typeOf\"({s})", .{ comma, named });
-            if (t.can_be != .trait) g.asks_type = true;
+            switch (t.can_be) {
+                .trait => try ids.print(g.a, "{s}{s}.skry_type", .{ comma, named }),
+                .@"fn" => try ids.print(g.a, "{s}skry.shapeOf({s})", .{ comma, named }),
+                .any, .@"struct" => {
+                    try ids.print(g.a, "{s}@\"skry.typeOf\"({s})", .{ comma, named });
+                    g.asks_type = true;
+                },
+            }
+            if (t.can_be == .@"fn") try checks.print(g.a, "        if (@typeInfo({s}) != .@\"fn\") @compileError(@typeName({s}) ++ \" isn't a function type\");\n", .{ named, named });
             if (t.can_be == .@"struct") try checks.print(g.a, "        if (@typeInfo({s}) != .@\"struct\") @compileError(@typeName({s}) ++ \" isn't a struct\");\n", .{ named, named });
         }
         const call = try g.print("x.table.?.{s}{s}({s}{s}{s}{s})", .{ through, try g.id(m.name), if (m.static) "" else "x.self, ", ids.items, if (wr.passed.len > 0) ", " else "", wr.passed });
         const casts = m.signature.result == null and shared.usesParam(g.u, asked.ret);
         try out.print(g.a, "\n    pub fn {s}(x: @This(){s}{s}{s}) {s} {{\n{s}        {s}\n    }}\n", .{
-            try g.id(m.name), types.items, if (wr.declared.len > 0) ", " else "", wr.declared, wr.ret, checks.items, if (casts) try g.print("return skry.cast({s}, {s});", .{ wr.ret, call }) else try g.gives(asked, wr.ret, call),
+            try g.id(m.name), types.items, if (wr.declared.len > 0) ", " else "", wr.declared, wr.ret, checks.items, if (casts) try g.print("return skry.idiom(skry.cast({s}, {s}));", .{ wr.raw_ret, call }) else try g.gives(asked, wr, call),
         });
     }
 
@@ -2051,12 +2329,38 @@ const Gen = struct {
             .function => |f| g.fnValue(t, f),
             .decl => |d| if (shared.fnOf(g.u, t)) |f| g.fnValue(f, g.typeOf(f).function) else g.path(d),
             .name => unreachable,
-            .of => |x| g.id(g.scope.use(g.asked[x.index])),
-            .param => |p| if (g.params.decl == p.decl) g.id(g.scope.use(g.params.names[p.index])) else g.unsupported("a generic's parameter outside the generic"),
+            // By value, a function type a generic takes is a fn value too
+            .of, .param => if (g.isFnParam(t)) g.print("skry.FnOf({s})", .{try g.paramName(t)}) else g.paramName(t),
         };
     }
 
+    /// A generic's type parameter, by its name.
+    fn paramName(g: *Gen, t: Unit.TypeId) Error![]const u8 {
+        return switch (g.typeOf(t)) {
+            .of => |x| g.id(g.scope.use(g.asked[x.index])),
+            .param => |p| if (g.params.decl == p.decl) g.id(g.scope.use(g.params.names[p.index])) else g.unsupported("a generic's parameter outside the generic"),
+            else => unreachable,
+        };
+    }
+
+    /// Whether `t` is a type parameter that takes function types.
+    fn isFnParam(g: *Gen, t: Unit.TypeId) bool {
+        return switch (g.typeOf(t)) {
+            .of => |x| x.can_be == .@"fn",
+            .param => |p| g.decl(p.decl).generics[p.index].function,
+            else => false,
+        };
+    }
+
+    /// A function type as Zig's, not a fn value, for a generic that takes function types.
+    fn fnTypeText(g: *Gen, t: Unit.TypeId) Error![]const u8 {
+        if (g.isFnParam(t)) return g.paramName(t);
+        if (g.typeOf(t) == .decl and shared.fnOf(g.u, t) != null) return g.path(g.typeOf(t).decl);
+        return g.fnType(g.typeOf(t).function, null);
+    }
+
     fn pointer(g: *Gen, p: Unit.Pointer) Error![]const u8 {
+        if (g.isFnParam(p.child)) return g.print("*const {s}", .{try g.paramName(p.child)});
         // A named function type is a Zig one, so its pointer is a function pointer
         if (g.typeOf(p.child) == .decl and shared.fnOf(g.u, p.child) != null) return g.print("*const {s}", .{try g.path(g.typeOf(p.child).decl)});
         if (g.typeOf(p.child) == .function) return g.print("*const {s}", .{try g.fnType(g.typeOf(p.child).function, null)});
@@ -2148,54 +2452,39 @@ const Gen = struct {
         const sc = try g.enter();
         defer g.leave(sc);
         const ps = try g.paramsOf(f);
-        if (lends) {
-            const wr = try g.writtenBeside(sc, f);
-            const gave = try g.print("@\"skry.f\"(self, .{{{s}}})", .{wr.unpacked});
-            entry.value_ptr.* = try g.print(
-                \\
-                \\const {[n]s} = skry.Fn({[written]s}, {[call]s}, struct {{
-                \\    pub fn Of(comptime @"skry.f": anytype) type {{
-                \\        return struct {{
-                \\            pub fn call(self: ?*anyopaque{[comma]s}{[declared]s}) callconv({[convention]s}) {[ret]s} {{
-                \\                return {[gave]s};
-                \\            }}
-                \\        }};
-                \\    }}
-                \\
-                \\    /// Calls `@"skry.call"` with the real types.
-                \\    pub fn give(@"skry.call": *const {[call]s}, self: ?*anyopaque{[written_comma]s}{[written_declared]s}) {[written]s} {{
-                \\        {[gives]s}
-                \\    }}
-                \\}});
-                \\
-            , .{
-                .n = n,
-                .written = wr.ret,
-                .call = call,
-                .comma = if (ps.declared.len > 0) ", " else "",
-                .declared = ps.declared,
-                .convention = convention(f.convention),
-                .ret = ret,
-                .gave = if (f.result == null) gave else try g.print("skry.put({s}, {s}, {s})", .{ ret, try g.id(f.params[f.params.len - 1].name), gave }),
-                .written_comma = if (wr.declared.len > 0) ", " else "",
-                .written_declared = wr.declared,
-                .gives = try g.gives(f, wr.ret, try g.print("@\"skry.call\"(self{s}{s})", .{ if (wr.passed.len > 0) ", " else "", wr.passed })),
-            });
-            return n;
-        }
+        const wr = try g.writtenBeside(sc, f);
+        const gave = try g.print("@\"skry.f\"(self, .{{{s}}})", .{wr.unpacked});
         entry.value_ptr.* = try g.print(
             \\
-            \\{s}const {s} = skry.Fn({s}, {s}, struct {{
+            \\{[public]s}const {[n]s} = skry.Fn({[written]s}, {[call]s}, struct {{
             \\    pub fn Of(comptime @"skry.f": anytype) type {{
             \\        return struct {{
-            \\            pub fn call(self: ?*anyopaque{s}{s}) callconv({s}) {s} {{
-            \\                return @"skry.f"(self, .{{{s}}});
+            \\            pub fn call(self: ?*anyopaque{[comma]s}{[declared]s}) callconv({[convention]s}) {[ret]s} {{
+            \\                return {[gave]s};
             \\            }}
             \\        }};
             \\    }}
+            \\
+            \\    /// Calls `@"skry.call"` with Zig's own types.
+            \\    pub fn give(@"skry.call": *const {[call]s}, self: ?*anyopaque{[written_comma]s}{[written_declared]s}) {[written]s} {{
+            \\        {[gives]s}
+            \\    }}
             \\}});
             \\
-        , .{ if (shared_name) "pub " else "", n, ret, call, if (ps.declared.len > 0) ", " else "", ps.declared, convention(f.convention), ret, ps.passed });
+        , .{
+            .public = if (shared_name) "pub " else "",
+            .n = n,
+            .written = wr.ret,
+            .call = call,
+            .comma = if (ps.declared.len > 0) ", " else "",
+            .declared = ps.declared,
+            .convention = convention(f.convention),
+            .ret = ret,
+            .gave = if (f.result == null) try g.fromIdiom(f.ret, gave) else try g.print("skry.put({s}, {s}, {s})", .{ ret, try g.id(f.params[f.params.len - 1].name), gave }),
+            .written_comma = if (wr.declared.len > 0) ", " else "",
+            .written_declared = wr.declared,
+            .gives = try g.gives(f, wr, try g.print("@\"skry.call\"(self{s}{s})", .{ if (wr.passed.len > 0) ", " else "", wr.passed })),
+        });
         return n;
     }
 
@@ -2302,6 +2591,56 @@ const Gen = struct {
         };
     }
 };
+
+/// `Promise`'s own makers, through a `SkryRt.Runtime`, so a decl literal makes one.
+const promise_makers =
+    \\
+    \\    const @"skry.Value" = @typeInfo(@typeInfo(@typeInfo(@FieldType(@"skry.This".Table, "take")).pointer.child).@"fn".param_types[1].?).pointer.child;
+    \\
+    \\    /// Settled with `value`, which has to outlive it. `none` if out of memory, which awaits as `gone`.
+    \\    pub fn ready(runtime: anytype, value: skry.Idiom(@"skry.Value")) @This() {
+    \\        var resolver: skry.ResolverOf(@TypeOf(runtime)) = .none;
+    \\        const p = runtime.promise(@sizeOf(@"skry.Value"), &resolver);
+    \\        if (p.table == null) return none;
+    \\        const raw = skry.abi(@"skry.Value", value);
+    \\        resolver.resolve(@ptrCast(&raw));
+    \\        return .{ .self = p.self, .table = @ptrCast(p.table) };
+    \\    }
+    \\
+    \\    /// Failed with `failure`. `none` if out of memory.
+    \\    pub fn failed(runtime: anytype, failure: Skry.Failure.Error) @This() {
+    \\        var resolver: skry.ResolverOf(@TypeOf(runtime)) = .none;
+    \\        const p = runtime.promise(@sizeOf(@"skry.Value"), &resolver);
+    \\        if (p.table == null) return none;
+    \\        resolver.fail(.from(failure));
+    \\        return .{ .self = p.self, .table = @ptrCast(p.table) };
+    \\    }
+    \\
+;
+
+/// `Done`'s own makers, as `Promise`'s.
+const done_makers =
+    \\
+    \\    /// Already done. `none` if out of memory, which awaits as `gone`.
+    \\    pub fn ready(runtime: anytype) @This() {
+    \\        var resolver: skry.ResolverOf(@TypeOf(runtime)) = .none;
+    \\        const d = runtime.done(&resolver);
+    \\        if (d.table == null) return none;
+    \\        const nothing: u8 = 0;
+    \\        resolver.resolve(&nothing);
+    \\        return d;
+    \\    }
+    \\
+    \\    /// Failed with `failure`. `none` if out of memory.
+    \\    pub fn failed(runtime: anytype, failure: Skry.Failure.Error) @This() {
+    \\        var resolver: skry.ResolverOf(@TypeOf(runtime)) = .none;
+    \\        const d = runtime.done(&resolver);
+    \\        if (d.table == null) return none;
+    \\        resolver.fail(.from(failure));
+    \\        return d;
+    \\    }
+    \\
+;
 
 fn convention(c: Unit.Convention) []const u8 {
     return switch (c) {

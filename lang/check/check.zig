@@ -30,8 +30,7 @@ pub const Input = struct {
     /// Everything's private unless marked `public`, instead of the other way round.
     private: bool = false,
 
-    /// Only what it gives other files counts, without code or starting values: its public declarations, and its
-    /// internal ones if it's the unit's own.
+    /// Only its public declarations count, and internal ones in the unit's own.
     outside: bool = false,
 };
 
@@ -822,7 +821,7 @@ pub const Checker = struct {
             .item => |item| item,
             .inline_container => |x| return c.container(p, x.container),
             .table => |a| return calls.table(c, p, a),
-            .instance => |of| return .{ .static = .{ .type = try c.intern(.{ .decl = of }), .found = .{ .located = 0 } } },
+            .instance => |of| return .{ .static = .{ .type = try c.intern(.{ .optional = try c.pointerTo(try c.intern(.{ .decl = of }), false) }), .found = .{ .located = 0 }, .instance = true } },
             .substitute, .imported => unreachable,
         };
         return switch (item.kind) {
@@ -843,7 +842,11 @@ pub const Checker = struct {
                     const sig = try c.signature(p, x.params, x.variadic, x.ret, try calls.convention(c, c.declAttributes()) orelse .c);
                     break :sig if (c.this_of.get(c.current)) |of| try c.withThis(p, sig, of) else sig;
                 },
-                .found = try calls.found(c, c.decls.items[@backingInt(c.current)], p.scope.table, x.code != null) orelse undefined,
+                .found = found: {
+                    const found = try calls.found(c, c.decls.items[@backingInt(c.current)], p.scope.table, x.code != null) orelse undefined;
+                    if (found == .entry and (x.params.len > 0 or x.variadic)) try c.fail(p.file, c.decls.items[@backingInt(c.current)].source.at, "an entry takes nothing", .{});
+                    break :found found;
+                },
                 .code = if (c.inputs[p.file].outside) null else if (x.code) |code| codeOf(code, p.file, c.here()) else null,
             } },
             .static => |x| blk: {
@@ -1429,7 +1432,7 @@ pub const Checker = struct {
                 .trait => |t| t.dispatch == .object,
                 else => false,
             },
-            .of => |x| x.is_trait,
+            .of => |x| x.can_be == .trait or x.can_be == .@"fn",
             else => false,
         };
     }
@@ -1455,7 +1458,7 @@ pub const Checker = struct {
             .pointer => |ptr| try w.print("{d},{},{},{}", .{ @backingInt(ptr.child), ptr.many, ptr.constant, ptr.@"volatile" }),
             .optional => |child| try w.print("{d}", .{@backingInt(child)}),
             .array => |arr| try w.print("{d},{?d},{?s},{d}", .{ arr.len, arr.len_param, arr.count, @backingInt(arr.child) }),
-            .of => |x| try w.print("{d}{}", .{ x.index, x.is_trait }),
+            .of => |x| try w.print("{d}{t}", .{ x.index, x.can_be }),
             .param => |param| try w.print("{d},{d}", .{ @backingInt(param.decl), param.index }),
             .slice => |sl| try w.print("{d},{}", .{ @backingInt(sl.child), sl.constant }),
             .error_union => |eu| try w.print("{d},{d}", .{ @backingInt(eu.set), @backingInt(eu.payload) }),

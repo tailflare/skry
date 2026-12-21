@@ -29,8 +29,8 @@ static unsafe class Test
         if (Example.Globals.IID_Example.data4[7] != 0x46) return 7;
         if (Example.Globals.Flags_busy.Value != 0x101B || !Example.Globals.Flags_enabled.on || Example.Globals.Flags_top.Value != 0xF000) return 8;
         if ((Example.Globals.Flags_top | Example.Globals.Flags_enabled).Value != 0xF001) return 9;
-        var tagged = new Tagged { tag = Kind.@float };
-        tagged.payload.@float = 1.5;
+        var tagged = Tagged.of_float(1.5);
+        if (Tagged.of_none().tag != Kind.none || Tagged.of_int(3).as_int() != 3) return 14;
         if (tagged.as_float() is not 1.5 || tagged.as_int() != null || tagged.as_nums() != null) return 10;
         if (Example.Globals.picked.as_int() != 7 || Example.Globals.unset.tag != Kind.none) return 13;
         var leaves = stackalloc Tree[2];

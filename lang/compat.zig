@@ -126,7 +126,7 @@ const Compare = struct {
             },
             .static => |s| {
                 if (!c.sameType(s.type, y.kind.static.type)) try c.broke("`{s}` is another type", .{n});
-                if (!sameFound(s.found, y.kind.static.found)) try c.broke("`{s}` is found another way", .{n});
+                if (!sameFound(s.found, y.kind.static.found) or s.instance != y.kind.static.instance) try c.broke("`{s}` is found another way", .{n});
             },
             .trait => |t| try c.trait(n, t, y.kind.trait),
             .table => |t| if (!std.mem.eql(u8, c.old.decl(t.loader).name, c.new.decl(y.kind.table.loader).name)) try c.broke("`{s}` is loaded another way", .{n}),
@@ -260,7 +260,7 @@ const Compare = struct {
 
     fn sameGenerics(c: *const Compare, x: []const Unit.Generic, y: []const Unit.Generic) bool {
         if (x.len != y.len) return false;
-        for (x, y) |s, t| if (!c.sameOptional(s.number, t.number)) return false;
+        for (x, y) |s, t| if (s.function != t.function or !c.sameOptional(s.number, t.number)) return false;
         return true;
     }
 

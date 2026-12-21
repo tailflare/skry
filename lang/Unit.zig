@@ -259,6 +259,9 @@ pub const Generic = struct {
 
     /// The number's type, like in `N: usize`. Null for a type.
     number: ?TypeId = null,
+
+    /// `F: fn`, any function type: `*F` is a function pointer and `F` a fn value.
+    function: bool = false,
 };
 
 pub const Instance = struct {
@@ -436,6 +439,9 @@ pub const Found = union(enum) {
 
     /// Nothing to find, a tool makes it. Generators skip it.
     made,
+
+    /// The binary's own, exported as this name. Generators write how to give it.
+    entry: []const u8,
 };
 
 /// A `[Loads(loader)]` namespace. Its functions are looked up by name.
@@ -476,6 +482,9 @@ pub const Static = struct {
 
     /// What it starts as. Null if it's found.
     default: ?Value = null,
+
+    /// A struct's `instance`, of type `?*S`: `X()` reads the pointer there, null if it isn't set or found.
+    instance: bool = false,
 };
 
 pub const Trait = struct {
@@ -541,6 +550,9 @@ pub const OfType = struct {
         any,
         @"struct",
         trait,
+
+        /// Any function type. The table takes its `FnShape` in place of its `TypeId`.
+        @"fn",
     };
 };
 
@@ -680,7 +692,7 @@ pub const Type = union(enum) {
     /// A generic function's type parameter.
     of: Of,
 
-    pub const Of = struct { index: u32, is_trait: bool };
+    pub const Of = struct { index: u32, can_be: OfType.CanBe };
     pub const Int = struct { signed: bool, bits: u8 };
 };
 
@@ -728,7 +740,7 @@ pub fn nullable(u: *const @This(), t: TypeId) bool {
             .trait => |x| x.dispatch == .object,
             else => false,
         },
-        .of => |x| x.is_trait,
+        .of => |x| x.can_be == .trait or x.can_be == .@"fn",
         else => false,
     };
 }

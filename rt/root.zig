@@ -47,8 +47,7 @@ const blobs = @import("blob.zig");
 const Pool = @import("pool.zig");
 const Lending = @import("lending.zig");
 
-/// Closes `o`, waits for its calls to finish, but those this thread is in, and settles what it owes with `gone`.
-/// Blocks the thread.
+/// Closes `o`, waits for its other calls, and settles what it owes with `gone`.
 pub fn close(o: *R.Owner) void {
     const closed_bit: u32 = 1 << 31;
     _ = @atomicRmw(u32, &o.calls, .Or, closed_bit, .acq_rel);
@@ -124,13 +123,13 @@ pub const Runtime = struct {
         rt.readable = if (readable.table == null) null else readable;
     }
 
-    pub fn set_locator(rt: *Runtime, scheme: skry.String, locator: R.Locator) Status {
+    pub fn set_locator(rt: *Runtime, scheme: []const u8, locator: R.Locator) Status {
         if (locator.table == null) {
-            if (rt.locators.fetchRemove(scheme.slice())) |kv| rt.gpa.free(kv.key);
+            if (rt.locators.fetchRemove(scheme)) |kv| rt.gpa.free(kv.key);
             return .ok;
         }
-        const got = rt.locators.getOrPut(rt.gpa, scheme.slice()) catch return .out_of_memory;
-        if (!got.found_existing) got.key_ptr.* = rt.gpa.dupe(u8, scheme.slice()) catch {
+        const got = rt.locators.getOrPut(rt.gpa, scheme) catch return .out_of_memory;
+        if (!got.found_existing) got.key_ptr.* = rt.gpa.dupe(u8, scheme) catch {
             rt.locators.removeByPtr(got.key_ptr);
             return .out_of_memory;
         };
@@ -170,22 +169,22 @@ pub const Runtime = struct {
         return handles.end(handle);
     }
 
-    pub fn explain(_: *Runtime, name: skry.String, message: skry.String) void {
-        root.explain.explain(name.slice(), message.slice());
+    pub fn explain(_: *Runtime, name: []const u8, message: []const u8) void {
+        root.explain.explain(name, message);
     }
 
-    pub fn explanation(_: *Runtime, name: skry.String) skry.String {
-        return .from(root.explain.explanation(name.slice()));
+    pub fn explanation(_: *Runtime, name: []const u8) []const u8 {
+        return root.explain.explanation(name);
     }
 
     pub fn let_go(_: *Runtime) void {
         root.letGo();
     }
 
-    pub fn load(rt: *Runtime, sources: skry.ConstSlice(R.Source), libraries: skry.ConstSlice(R.Library), tags: skry.ConstSlice(skry.String), problems: *skry.String) R.Unit {
+    pub fn load(rt: *Runtime, sources: []const R.Source, libraries: []const R.Library, tags: []const skry.String, problems: *skry.String) R.Unit {
         rt.problems.clearRetainingCapacity();
         problems.* = .empty;
-        const u = rt.loadUnit(sources.slice(), libraries.slice(), tags.slice()) catch |err| {
+        const u = rt.loadUnit(sources, libraries, tags) catch |err| {
             if (rt.problems.items.len == 0) rt.problems.appendSlice(rt.gpa, @errorName(err)) catch {};
             problems.* = .from(rt.problems.items);
             return .none;
@@ -272,8 +271,8 @@ pub const Unit = struct {
 
     // Types
 
-    pub fn type_named(u: *Unit, name: skry.String, out: *R.Type) Status {
-        const d = u.names.get(name.slice()) orelse return .missing;
+    pub fn type_named(u: *Unit, name: []const u8, out: *R.Type) Status {
+        const d = u.names.get(name) orelse return .missing;
         out.* = typeId(u.unit.decl(d).type orelse return .wrong_kind);
         return .ok;
     }
@@ -284,10 +283,10 @@ pub const Unit = struct {
         };
     }
 
-    pub fn type_name(u: *Unit, t: R.Type) skry.String {
+    pub fn type_name(u: *Unit, t: R.Type) []const u8 {
         return switch (u.unit.typeOf(typeOf(t))) {
-            .decl => |d| .from(u.unit.decl(d).name),
-            else => .empty,
+            .decl => |d| u.unit.decl(d).name,
+            else => "",
         };
     }
 
@@ -299,10 +298,10 @@ pub const Unit = struct {
         return @intCast((u.typeView(typeOf(t)).fields() catch return 0).len);
     }
 
-    pub fn field_name(u: *Unit, t: R.Type, index: u32) skry.String {
-        const fields = u.typeView(typeOf(t)).fields() catch return .empty;
-        if (index >= fields.len or !fields[index].only.contains(u.variant)) return .empty;
-        return .from(fields[index].name);
+    pub fn field_name(u: *Unit, t: R.Type, index: u32) []const u8 {
+        const fields = u.typeView(typeOf(t)).fields() catch return "";
+        if (index >= fields.len or !fields[index].only.contains(u.variant)) return "";
+        return fields[index].name;
     }
 
     pub fn member_count(u: *Unit, t: R.Type) u32 {
@@ -310,10 +309,10 @@ pub const Unit = struct {
         return @intCast(e.members.len);
     }
 
-    pub fn member_name(u: *Unit, t: R.Type, index: u32) skry.String {
-        const e = u.enumOf(t) orelse return .empty;
-        if (index >= e.members.len or !e.members[index].only.contains(u.variant)) return .empty;
-        return .from(e.members[index].name);
+    pub fn member_name(u: *Unit, t: R.Type, index: u32) []const u8 {
+        const e = u.enumOf(t) orelse return "";
+        if (index >= e.members.len or !e.members[index].only.contains(u.variant)) return "";
+        return e.members[index].name;
     }
 
     fn enumOf(u: *Unit, t: R.Type) ?U.Enum {
@@ -326,8 +325,8 @@ pub const Unit = struct {
 
     // Declarations
 
-    pub fn constant(u: *Unit, name: skry.String, out: *R.Value) Status {
-        const d = u.names.get(name.slice()) orelse return .missing;
+    pub fn constant(u: *Unit, name: []const u8, out: *R.Value) Status {
+        const d = u.names.get(name) orelse return .missing;
         const c = switch (u.unit.decl(d).kind) {
             .constant => |c| c,
             else => return .wrong_kind,
@@ -343,22 +342,22 @@ pub const Unit = struct {
         return .ok;
     }
 
-    pub fn attribute_count(u: *Unit, decl: skry.String) u32 {
-        const d = u.names.get(decl.slice()) orelse return 0;
+    pub fn attribute_count(u: *Unit, decl: []const u8) u32 {
+        const d = u.names.get(decl) orelse return 0;
         return @intCast(u.unit.decl(d).attributes.len);
     }
 
-    pub fn attribute_name(u: *Unit, decl: skry.String, index: u32) skry.String {
-        const attr = u.attributeOf(decl, index) orelse return .empty;
-        return .from(u.unit.decl(attr.decl).name);
+    pub fn attribute_name(u: *Unit, decl: []const u8, index: u32) []const u8 {
+        const attr = u.attributeOf(decl, index) orelse return "";
+        return u.unit.decl(attr.decl).name;
     }
 
-    pub fn argument(u: *Unit, decl: skry.String, index: u32, named: skry.String, out: *R.Value) Status {
-        const d = u.names.get(decl.slice()) orelse return .missing;
+    pub fn argument(u: *Unit, decl: []const u8, index: u32, named: []const u8, out: *R.Value) Status {
+        const d = u.names.get(decl) orelse return .missing;
         const attr = u.attributeOf(decl, index) orelse return .missing;
         const fields = u.unit.decl(attr.decl).kind.attribute.fields;
         const f: u32 = for (fields, 0..) |x, i| {
-            if (std.mem.eql(u8, x.name, named.slice())) break @intCast(i);
+            if (std.mem.eql(u8, x.name, named)) break @intCast(i);
         } else return .missing;
         const t = fields[f].type orelse return .wrong_kind;
         const got = u.arguments.getOrPut(u.arena.allocator(), .{ .decl = d, .index = index, .field = f }) catch return .out_of_memory;
@@ -374,8 +373,8 @@ pub const Unit = struct {
     }
 
     /// Attribute `index` of `decl`, if it's on this platform.
-    fn attributeOf(u: *Unit, decl: skry.String, index: u32) ?U.Attribute {
-        const d = u.names.get(decl.slice()) orelse return null;
+    fn attributeOf(u: *Unit, decl: []const u8, index: u32) ?U.Attribute {
+        const d = u.names.get(decl) orelse return null;
         const attrs = u.unit.decl(d).attributes;
         if (index >= attrs.len) return null;
         const attr = attrs[index];
@@ -384,8 +383,8 @@ pub const Unit = struct {
         return attr;
     }
 
-    pub fn static_named(u: *Unit, name: skry.String, out: *R.Value) Status {
-        const d = u.names.get(name.slice()) orelse return .missing;
+    pub fn static_named(u: *Unit, name: []const u8, out: *R.Value) Status {
+        const d = u.names.get(name) orelse return .missing;
         const s = switch (u.unit.decl(d).kind) {
             .static => |s| s,
             else => return .wrong_kind,
@@ -395,13 +394,13 @@ pub const Unit = struct {
         return .ok;
     }
 
-    pub fn function(u: *Unit, name: skry.String, out: *R.Function) Status {
+    pub fn function(u: *Unit, name: []const u8, out: *R.Function) Status {
         out.* = .none;
-        if (u.functions.get(name.slice())) |f| {
+        if (u.functions.get(name)) |f| {
             out.* = .from(f);
             return .ok;
         }
-        const d = u.names.get(name.slice()) orelse return .missing;
+        const d = u.names.get(name) orelse return .missing;
         const fd = switch (u.unit.decl(d).kind) {
             .function => |f| f,
             else => return .wrong_kind,
@@ -425,9 +424,9 @@ pub const Unit = struct {
         return f;
     }
 
-    pub fn load_table(u: *Unit, name: skry.String, args: [*]const *anyopaque, out: *R.Table) Status {
+    pub fn load_table(u: *Unit, name: []const u8, args: [*]const *anyopaque, out: *R.Table) Status {
         out.* = .none;
-        const d = u.names.get(name.slice()) orelse return .missing;
+        const d = u.names.get(name) orelse return .missing;
         const t = switch (u.unit.decl(d).kind) {
             .table => |t| t,
             else => return .wrong_kind,
@@ -439,9 +438,9 @@ pub const Unit = struct {
 
     // Values
 
-    pub fn field(u: *Unit, value: R.Value, name: skry.String, out: *R.Value) Status {
+    pub fn field(u: *Unit, value: R.Value, name: []const u8, out: *R.Value) Status {
         const v = u.read(value) catch |err| return statusOf(err);
-        return give(v.get(name.slice()), out);
+        return give(v.get(name), out);
     }
 
     pub fn base(u: *Unit, value: R.Value, out: *R.Value) Status {
@@ -558,22 +557,22 @@ pub const Unit = struct {
         return .ok;
     }
 
-    pub fn set_member(u: *Unit, value: R.Value, name: skry.String) Status {
+    pub fn set_member(u: *Unit, value: R.Value, name: []const u8) Status {
         const v = u.read(value) catch |err| return statusOf(err);
-        v.setMember(name.slice()) catch |err| return statusOf(err);
+        v.setMember(name) catch |err| return statusOf(err);
         return .ok;
     }
 
-    pub fn bits(u: *Unit, value: R.Value, name: skry.String, out: *i64) Status {
+    pub fn bits(u: *Unit, value: R.Value, name: []const u8, out: *i64) Status {
         const v = u.read(value) catch |err| return statusOf(err);
-        const i = (v.fieldIndex(name.slice()) catch |err| return statusOf(err)) orelse return .missing;
+        const i = (v.fieldIndex(name) catch |err| return statusOf(err)) orelse return .missing;
         out.* = std.math.cast(i64, v.bits(i) catch |err| return statusOf(err)) orelse return .out_of_range;
         return .ok;
     }
 
-    pub fn set_bits(u: *Unit, value: R.Value, name: skry.String, to: i64) Status {
+    pub fn set_bits(u: *Unit, value: R.Value, name: []const u8, to: i64) Status {
         const v = u.read(value) catch |err| return statusOf(err);
-        const i = (v.fieldIndex(name.slice()) catch |err| return statusOf(err)) orelse return .missing;
+        const i = (v.fieldIndex(name) catch |err| return statusOf(err)) orelse return .missing;
         v.setBits(i, to) catch |err| return statusOf(err);
         return .ok;
     }
@@ -662,11 +661,11 @@ pub const Unit = struct {
         return .from(j);
     }
 
-    pub fn from_json(u: *Unit, t: R.Type, json: skry.String, out: *R.Value, problem: *skry.String) Owned {
+    pub fn from_json(u: *Unit, t: R.Type, json: []const u8, out: *R.Value, problem: *skry.String) Owned {
         u.problem.clearRetainingCapacity();
         problem.* = .empty;
         var p: dyn.json.Problem = .{};
-        const j = Json.read(u, typeOf(t), json.slice(), &p, out) catch |err| {
+        const j = Json.read(u, typeOf(t), json, &p, out) catch |err| {
             if (p.line != 0) {
                 u.problem.print(u.rt.gpa, "line {d}: not JSON", .{p.line}) catch {};
             } else {
@@ -758,8 +757,8 @@ const Table = struct {
         return table;
     }
 
-    pub fn function(t: *Table, name: skry.String, out: *R.Function) Status {
-        const n = name.slice();
+    pub fn function(t: *Table, name: []const u8, out: *R.Function) Status {
+        const n = name;
         const short = n[if (std.mem.lastIndexOfScalar(u8, n, '.')) |dot| dot + 1 else 0..];
         out.* = .from(t.functions.get(short) orelse {
             out.* = .none;
@@ -956,10 +955,10 @@ fn resolve(u: *Unit, d: U.DeclId, found: U.Found) !usize {
             const scheme = u.unit.decl(attr.decl).name;
             const short = scheme[if (std.mem.lastIndexOfScalar(u8, scheme, '.')) |dot| dot + 1 else 0..];
             const locator = u.rt.locators.get(scheme) orelse u.rt.locators.get(short) orelse return error.Missing;
-            const at = locator.locate(.from(u), .from(u.unit.decl(d).name), i);
+            const at = locator.locate(.from(u), u.unit.decl(d).name, i);
             return if (at == 0) error.Missing else at;
         },
-        .table, .made => return error.Unsupported,
+        .table, .made, .entry => return error.Unsupported,
     }
 }
 

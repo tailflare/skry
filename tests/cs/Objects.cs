@@ -3,16 +3,17 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Objects;
 using Skry;
 
-sealed unsafe class Cube : Solid_Impl
+sealed unsafe class Cube : ISolid
 {
     public float side = 2;
 
     public byte* name() => Skry.Native.Pin("box\0"u8);
 
-    float Shape_Impl.area() => side * side;
+    float IShape.area() => side * side;
 
     public void scale(float by) => side *= by;
 
@@ -22,7 +23,7 @@ sealed unsafe class Cube : Solid_Impl
 }
 
 /// A bus that holds one handler at a time. It's also its streams.
-sealed class Hub : Bus_Impl, Stream_Impl
+sealed class Hub : IBus, IStream
 {
     public Fn_1u32bool handler;
     public uint streamsDropped;
@@ -37,17 +38,17 @@ sealed class Hub : Bus_Impl, Stream_Impl
 
     public Stream open() => Stream.From(this);
 
-    public void drop() => streamsDropped++;
+    public void Dispose() => streamsDropped++;
 
-    public nuint read(Skry.Slice<byte> into)
+    public nuint read(Span<byte> into)
     {
-        into.AsSpan().Fill((byte)'v');
-        return into.len;
+        into.Fill((byte)'v');
+        return (nuint)into.Length;
     }
 }
 
 /// Counts down, for an instance of a generic trait.
-sealed unsafe class Countdown : Source_Impl<uint>
+sealed unsafe class Countdown : ISource<uint>
 {
     public uint at = 3;
     public bool dropped;
@@ -72,11 +73,11 @@ sealed unsafe class Countdown : Source_Impl<uint>
         return seen;
     }
 
-    public void drop() => dropped = true;
+    public void Dispose() => dropped = true;
 }
 
 /// Holds one object of any trait.
-sealed class Keeps : Shelf_Impl
+sealed class Keeps : IShelf
 {
     public Skry.TypeId of;
     public Skry.Any it;
@@ -95,7 +96,7 @@ sealed class Keeps : Shelf_Impl
 }
 
 /// Has four of each, by value.
-sealed unsafe class Four<T> : Cells_Impl<T> where T : unmanaged
+sealed unsafe class Four<T> : ICells<T> where T : unmanaged
 {
     public T* all_ = (T*)NativeMemory.AllocZeroed(4 * (nuint)sizeof(T));
     public Opt<T> read;
@@ -131,7 +132,7 @@ sealed unsafe class Four<T> : Cells_Impl<T> where T : unmanaged
 }
 
 /// Remembers the last value, whatever the key.
-sealed unsafe class Last<K, V> : Both_Impl<K, V> where K : unmanaged where V : unmanaged
+sealed unsafe class Last<K, V> : IBoth<K, V> where K : unmanaged where V : unmanaged
 {
     K key;
     Opt<V> last;
@@ -146,8 +147,33 @@ sealed unsafe class Last<K, V> : Both_Impl<K, V> where K : unmanaged where V : u
     public void each(Both_fn2pc_Ofopc_Vvoid<K, V> visit) => visit.Call(key, last);
 }
 
+/// Sees every function as `fn() void`, and calls it as its shape says.
+sealed unsafe class Hooked : IDetours
+{
+    public bool gave;
+
+    public Result<Gone, Detour_fn0void> add(FnShape* F, delegate* unmanaged[Cdecl]<void> at_, Skry.Fn_0void detour)
+    {
+        var p = F->@params.ptr;
+        if (F->convention != Convention.c || F->@params.len != 1 || p[0].kind != ValueKind.@int || p[0].size != 4 || F->result.kind != ValueKind.@int || F->result.size != 1) return Result<Gone, Detour_fn0void>.Fail(Gone.Missing);
+        var call = (delegate* unmanaged[Cdecl]<void*, uint, bool>)detour.table->call;
+        gave = call(detour.@this, 7);
+        if (at_ == null) return Result<Gone, Detour_fn0void>.Fail(Gone.Missing);
+        return Result<Gone, Detour_fn0void>.Ok(new Detour_fn0void { original = at_, on = true });
+    }
+
+    public Gone fill(FnShape* F, delegate* unmanaged[Cdecl]<void> at_, Detour_fn0void* into)
+    {
+        if (at_ == null) return Gone.Missing;
+        *into = new Detour_fn0void { original = at_, on = true };
+        return 0;
+    }
+
+    public uint shaped(FnShape* F) => (uint)F->@params.len;
+}
+
 /// Only gets the type.
-sealed unsafe class Sells : Store_Impl
+sealed unsafe class Sells : IStore
 {
     public Skry.TypeId asked;
     public Four<Cell> of = new();
@@ -176,7 +202,7 @@ sealed unsafe class Sells : Store_Impl
     }
 }
 
-sealed class Numbers : Feed_Impl
+sealed class Numbers : IFeed
 {
     public Countdown countdown = new();
 
@@ -186,7 +212,7 @@ sealed class Numbers : Feed_Impl
 }
 
 /// A promise that's already done, written by hand.
-unsafe sealed class Counting : Skry.Promise_Impl<uint>
+unsafe sealed class Counting : Skry.IPromise<uint>
 {
     public bool dropped;
     public bool fails;
@@ -208,16 +234,16 @@ unsafe sealed class Counting : Skry.Promise_Impl<uint>
 
     public bool cancel() => dropped = true;
 
-    public void drop() => dropped = true;
+    public void Dispose() => dropped = true;
 }
 
-sealed class Finishing : Skry.Done_Impl
+sealed class Finishing : Skry.IDone
 {
     public bool dropped;
 
     public bool settled() => true;
 
-    public Skry.Failure take() => 0;
+    public void take() { }
 
     public void then(Skry.Fn_0void task, Skry.Queue where)
     {
@@ -227,7 +253,21 @@ sealed class Finishing : Skry.Done_Impl
 
     public bool cancel() => dropped = true;
 
-    public void drop() => dropped = true;
+    public void Dispose() => dropped = true;
+}
+
+/// Async methods, as tasks.
+sealed class Working : IJobs
+{
+    public async Task<uint> count()
+    {
+        await Task.Yield();
+        return 4;
+    }
+
+    public Task finish() => Task.FromException(new SkryException<Failure>(Failure.cancelled));
+
+    public Task<Pair> pair() => Task.FromResult(new Pair { value = 6 });
 }
 
 static unsafe class Promises
@@ -248,13 +288,21 @@ static unsafe class Promises
         count.Free();
         var finishing = new Finishing();
         var finished = Skry.Done.From(finishing);
-        Test.Check(finished.take() == 0 && finished.cancel() && finishing.dropped, "cancel");
+        finished.take();
+        Test.Check(finished.cancel() && finishing.dropped, "cancel");
         finished.Free();
         // Failing
         var failing = new Counting { fails = true };
         var failed = Skry.Promise<uint>.From(failing);
         Test.Check(failed.take(&got) == Skry.Failure.gone, "failure");
         failed.Free();
+        // Tasks made into promises and back
+        var jobs = Jobs.From(new Working());
+        Test.Check(jobs.count().Result == 4 && jobs.pair().Result.value == 6, "tasks");
+        var threw = false;
+        try { jobs.finish().Wait(); } catch (AggregateException e) { threw = e.InnerException is SkryException<Failure> { Error: Failure.cancelled }; }
+        Test.Check(threw, "a task's failure");
+        jobs.Free();
     }
 }
 
@@ -284,7 +332,7 @@ static unsafe class Test
     static WeakReference First(Bus bus, uint[] seen)
     {
         Fn_1u32bool.Body body = code => (seen[0] += code) > 10;
-        bus.subscribe(Fn_1u32bool.Owned(body));
+        bus.subscribe(body);
         Check(bus.emit(4) == 0 && bus.emit(8) == 1 && seen[0] == 12, "owned handler");
         return new WeakReference(body);
     }
@@ -336,6 +384,28 @@ static unsafe class Test
         store.Free();
     }
 
+    static void Hooks()
+    {
+        var hooked = new Hooked();
+        var detours = Detours.From(hooked);
+        uint seen = 0;
+        var detour = Fn_1u32bool.To(code =>
+        {
+            seen = code;
+            return code == 7;
+        });
+        var at = (void*)0x1230;
+        var got = detours.add(at, detour);
+        Check(got.error == 0 && (void*)got.value.original == at && got.value.on && hooked.gave && seen == 7, "add");
+        Check(detours.add(null, detour).error == Gone.Missing, "missing");
+        var filled = new Detour_fn0void();
+        Check(detours.fill<Fn_1u32bool>(at, &filled) == 0 && (void*)filled.original == at && filled.on, "fill");
+        Check(detours.fill<Fn_1u32bool>(null, &filled) == Gone.Missing, "fill missing");
+        Check(detours.shaped<Fn_1u32bool>() == 1 && detours.shaped<Skry.Fn_0void>() == 0 && detours.shaped<Fn_3u32f64Pairu64>() == 3, "shaped");
+        detour.Free();
+        detours.Free();
+    }
+
     static int Main()
     {
         Objects.Globals.CheckLayouts();
@@ -366,15 +436,12 @@ static unsafe class Test
         var firstSeen = new uint[1];
         var first = First(bus, firstSeen);
         var secondSeen = 0u;
-        Fn_1u32bool.Body body = code => { secondSeen += code; return false; };
-        var second = Fn_1u32bool.To(body);
-        bus.subscribe(second);
+        bus.subscribe(code => { secondSeen += code; return false; });
         GC.Collect();
         GC.WaitForPendingFinalizers();
         Check(!first.IsAlive, "owned handler dropped");
-        bus.subscribe(default);
-        Check(secondSeen == 0, "borrowed handler");
-        second.Free();
+        bus.subscribe(null);
+        Check(secondSeen == 0, "second handler");
 
         var numbers = new Numbers();
         var feed = Feed.From(numbers);
@@ -391,14 +458,14 @@ static unsafe class Test
 
         Fn_3Tagu32oTagoTag.Body mark = (_, number, maybe) => number == 7 ? maybe : default;
         var marks = new Marks { mark = Fn_3Tagu32oTagoTag.To(mark) };
-        Check(marks.mark.Call(new Tag(), 7, new Tag()).has && !marks.mark.Call(default, 7, default).has, "a struct with nothing in it");
+        Check(marks.mark.Call(new Tag(), 7, new Tag()).HasValue && !marks.mark.Call(default, 7, null).HasValue, "a struct with nothing in it");
         marks.mark.Free();
 
         var stream = bus.open();
         var buffer = new byte[3];
         fixed (byte* at = buffer)
         {
-            Check(stream.read(Skry.Slice<byte>.Of(at, 3)) == 3 && buffer[2] == 'v', "read");
+            Check(stream.read(buffer) == 3 && buffer[2] == 'v', "read");
             stream.drop();
             Check(hub.streamsDropped == 1, "stream dropped");
             var events = new Events { raw = &IsSeven, data = new Skry.Blob { bytes = Skry.Slice<byte>.Of(at, 3), owner = bus.open() } };
@@ -429,6 +496,7 @@ static unsafe class Test
         // Generic functions with a trait
         var keeps = new Keeps();
         Generics();
+        Hooks();
         var shelf = Shelf.From(keeps);
         var one = Solid.From(new Cube());
         Check(shelf.put(one, 4) && keeps.of.name.ToString() == "Objects.Solid", "put");
@@ -441,5 +509,13 @@ static unsafe class Test
         bus.Free();
         solid.Free();
         return 0;
+    }
+}
+
+namespace Objects
+{
+    public static partial class Entry
+    {
+        public static partial Api api() => default;
     }
 }

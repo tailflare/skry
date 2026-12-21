@@ -30,7 +30,7 @@ macro_rules! try_game {
             pub fn run(address: u64) {
                 let mut fighter = G::Fighter { level: 1, ..unsafe { core::mem::zeroed() } };
                 let party = G::Party { leader: &raw mut fighter, size: 1 };
-                unsafe { G::heal(party.leader, 3) };
+                G::heal(party.leader, 3);
                 assert!(fighter.status.hp == 3 && ASKED.load(Ordering::Relaxed) == address);
             }
         }

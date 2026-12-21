@@ -38,6 +38,7 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     @memset(g.whole, false);
     g.rel = try shared.relevance(a, u) orelse return g.unsupported("C++ writes at most 64 target sets");
     g.names = try shared.names(a, u);
+    g.owner = try owners(a, u);
     if (options.skry) {
         try w.writeAll(skry_header);
     } else {
@@ -58,11 +59,89 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
         try g.openNs("Skry");
         try g.perVariant(id(i), {}, Gen.namedOn);
     };
+    if (options.skry) {
+        try g.openNs("Skry");
+        try w.writeAll(skry_shapes);
+    }
     try g.openNs("");
+    for (u.decls) |x| if (g.u.files[x.source.file].library == null or options.skry) switch (x.kind) {
+        .function => |f| if (f.found == .entry) try g.entry(x, f),
+        else => {},
+    };
 }
+
+/// What Skry's module writes after its types, as it needs `FnShape`.
+const skry_shapes =
+    \\/// A value's shape, which a generic over function types is passed.
+    \\template <class T> struct ValueShapeOf {
+    \\    static constexpr ValueShape value = { __is_class(T) || __is_union(T) ? ValueKind::aggregate : ValueKind::int_, sizeof(T), alignof(T) };
+    \\};
+    \\template <> struct ValueShapeOf<void> {
+    \\    static constexpr ValueShape value = { ValueKind::none, 0, 1 };
+    \\};
+    \\template <> struct ValueShapeOf<float> {
+    \\    static constexpr ValueShape value = { ValueKind::float_, sizeof(float), alignof(float) };
+    \\};
+    \\template <> struct ValueShapeOf<double> {
+    \\    static constexpr ValueShape value = { ValueKind::float_, sizeof(double), alignof(double) };
+    \\};
+    \\
+    \\/// A function type `F`'s shape, and its fn value, for generics over function types.
+    \\template <class F> struct Shaped;
+    \\
+    \\#define SKRY_SHAPED_(CONV, KIND) \
+    \\    template <class R, class... P> struct Shaped<R CONV(P...)> { \
+    \\        using Fn = ::Skry::Fn<R(CONV *)(void *, P...)>; \
+    \\        static constexpr ValueShape params[sizeof...(P) + 1] = { ValueShapeOf<P>::value..., {} }; \
+    \\        static constexpr FnShape shape = { Convention::KIND, { params, sizeof...(P) }, ValueShapeOf<R>::value, false }; \
+    \\    };
+    \\
+    \\#define SKRY_PLAIN_
+    \\SKRY_SHAPED_(SKRY_PLAIN_, c)
+    \\#undef SKRY_PLAIN_
+    \\#if defined(_M_IX86) || defined(__i386__)
+    \\SKRY_SHAPED_(SKRY_STDCALL, stdcall)
+    \\SKRY_SHAPED_(SKRY_FASTCALL, fastcall)
+    \\SKRY_SHAPED_(SKRY_THISCALL, thiscall)
+    \\#endif
+    \\#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__) || defined(_M_X64) || defined(__x86_64__))
+    \\SKRY_SHAPED_(SKRY_VECTORCALL, vectorcall)
+    \\#endif
+    \\#undef SKRY_SHAPED_
+    \\
+    \\/// A fn value calling a function of type `F`.
+    \\template <class F> using FnOf = typename Shaped<F>::Fn;
+    \\
+    \\
+;
 
 fn id(i: usize) Unit.DeclId {
     return @fromBackingInt(@intCast(i));
+}
+
+/// The struct, union or opaque each function or static is declared in, which C++ makes it a member of.
+fn owners(a: Allocator, u: *const Unit) Allocator.Error![]?Unit.DeclId {
+    var types: std.hash_map.String(Unit.DeclId) = .empty;
+    for (u.decls, 0..) |x, i| switch (x.kind) {
+        .@"struct", .@"union", .@"opaque" => if (x.generics.len == 0 and x.instance == null) try types.put(a, x.name, id(i)),
+        else => {},
+    };
+    const out = try a.alloc(?Unit.DeclId, u.decls.len);
+    for (out, u.decls) |*o, x| {
+        const member = switch (x.kind) {
+            .function => |f| f.found != .table,
+            .static => true,
+            else => false,
+        };
+        const dot = std.mem.lastIndexOfScalar(u8, x.name, '.');
+        o.* = if (member and dot != null) types.get(x.name[0..dot.?]) else null;
+    }
+    return out;
+}
+
+/// Whether it takes its type as `this`.
+fn hasThis(sig: Unit.Signature) bool {
+    return sig.params.len > 0 and std.mem.eql(u8, sig.params[0].name, "this");
 }
 
 /// What every header needs. Goes before the prelude's types.
@@ -76,7 +155,11 @@ const skry_header =
     \\#include <cstdio>
     \\#include <cstdlib>
     \\#include <cstring>
+    \\#include <expected>
+    \\#include <optional>
+    \\#include <span>
     \\#include <string_view>
+    \\#include <type_traits>
     \\#include <utility>
     \\
     \\
@@ -129,12 +212,15 @@ const skry_header =
     \\    const char *ptr;
     \\    size_t len;
     \\
-    \\    /// From a C string. Null is empty.
-    \\    static constexpr String from(const char *s) { return s ? from(std::string_view(s)) : String{}; }
+    \\    String() = default;
+    \\    constexpr String(const char *p, size_t n) : ptr(p), len(n) {}
+    \\    constexpr String(std::string_view s) : ptr(s.data()), len(s.size()) {}
     \\
-    \\    static constexpr String from(std::string_view s) { return { s.data(), s.size() }; }
+    \\    /// From a C string. Null is empty.
+    \\    constexpr String(const char *s) : ptr(s), len(s ? std::char_traits<char>::length(s) : 0) {}
     \\
     \\    constexpr std::string_view view() const { return { ptr, len }; }
+    \\    constexpr operator std::string_view() const { return view(); }
     \\};
     \\
     \\/// A pointer and a length.
@@ -142,16 +228,19 @@ const skry_header =
     \\    T *ptr;
     \\    size_t len;
     \\
-    \\    template <size_t N> static constexpr Slice from(T (&items)[N]) { return { items, N }; }
+    \\    Slice() = default;
+    \\    constexpr Slice(T *p, size_t n) : ptr(p), len(n) {}
+    \\    template <size_t N> constexpr Slice(T (&items)[N]) : ptr(items), len(N) {}
     \\
-    \\    /// From a container like `std::vector`.
+    \\    /// From a container like `std::vector` or `std::span`.
     \\    template <class C, class = decltype(static_cast<T *>(std::declval<C &>().data()))>
-    \\    static constexpr Slice from(C &items) { return { items.data(), items.size() }; }
+    \\    constexpr Slice(C &&items) : ptr(items.data()), len(items.size()) {}
     \\
     \\    constexpr T *begin() const { return ptr; }
     \\    constexpr T *end() const { return ptr + len; }
     \\    constexpr size_t size() const { return len; }
     \\    constexpr T &operator[](size_t i) const { return ptr[i]; }
+    \\    constexpr operator std::span<T>() const { return { ptr, len }; }
     \\};
     \\
     \\/// A value that might not be there.
@@ -180,7 +269,171 @@ const skry_header =
     \\    constexpr explicit operator bool() const { return ok(); }
     \\};
     \\
-    \\/// A function and its data. `of<f>()` wraps a function, `to(&x)` borrows `x` and `owned<d>(&x)` hands it over.
+    \\/// The language's own type for a Skry one a call gives.
+    \\template <class T> constexpr T idiom(T x) { return x; }
+    \\constexpr std::string_view idiom(String s) { return s.view(); }
+    \\template <class T> constexpr std::span<T> idiom(Slice<T> s) { return { s.ptr, s.len }; }
+    \\
+    \\template <class T> constexpr auto idiom(Optional<T> o) -> std::optional<decltype(idiom(o.value))> {
+    \\    if (!o.has) return std::nullopt;
+    \\    return idiom(o.value);
+    \\}
+    \\
+    \\template <class E, class T> constexpr auto idiom(Result<E, T> r) -> std::expected<decltype(idiom(r.value)), E> {
+    \\    if (r.error != E()) return std::unexpected(r.error);
+    \\    return idiom(r.value);
+    \\}
+    \\
+    \\/// Error `e`, or nothing.
+    \\template <class E> constexpr std::expected<void, E> checked(E e) {
+    \\    if (e != E()) return std::unexpected(e);
+    \\    return {};
+    \\}
+    \\
+    \\/// A trait object that's handed over, dropped when it goes. It can be moved, not copied.
+    \\template <class T> class [[nodiscard]] Own {
+    \\public:
+    \\    Own() = default;
+    \\    explicit Own(T x) : x_(x) {}
+    \\    Own(Own &&o) noexcept : x_(o.release()) {}
+    \\
+    \\    /// One of a trait it extends, like `Own<Owned>` of an `Own<Stream>`.
+    \\    template <class U, class = std::enable_if_t<!std::is_same_v<U, T> && std::is_convertible_v<U, T>>>
+    \\    Own(Own<U> &&o) noexcept : x_(T(o.release())) {}
+    \\
+    \\    Own(const Own &) = delete;
+    \\    Own &operator=(const Own &) = delete;
+    \\
+    \\    Own &operator=(Own &&o) noexcept {
+    \\        if (this != &o) {
+    \\            reset();
+    \\            x_ = o.release();
+    \\        }
+    \\        return *this;
+    \\    }
+    \\
+    \\    ~Own() { reset(); }
+    \\
+    \\    T *operator->() { return &x_; }
+    \\    const T *operator->() const { return &x_; }
+    \\    T &operator*() { return x_; }
+    \\    const T &operator*() const { return x_; }
+    \\    explicit operator bool() const { return x_.table != nullptr; }
+    \\
+    \\    /// Gives it up without dropping it.
+    \\    T release() {
+    \\        T x = x_;
+    \\        x_ = T{};
+    \\        return x;
+    \\    }
+    \\
+    \\    /// Drops it now.
+    \\    void reset() {
+    \\        if (x_.table) x_.drop();
+    \\        x_ = T{};
+    \\    }
+    \\
+    \\private:
+    \\    T x_{};
+    \\};
+    \\
+    \\template <class T> struct IsOwn : std::false_type {};
+    \\template <class T> struct IsOwn<Own<T>> : std::true_type {};
+    \\
+    \\/// What a call handed over, as an `Own`.
+    \\template <class T> Own<T> own(T x) { return Own<T>(x); }
+    \\
+    \\template <class T, class E> std::expected<Own<T>, E> own(std::expected<T, E> x) {
+    \\    if (!x) return std::unexpected(x.error());
+    \\    return Own<T>(*x);
+    \\}
+    \\
+    \\/// A Skry `R` from the language's own type.
+    \\template <class R> struct Abi {
+    \\    template <class X> static constexpr R from(X &&x) {
+    \\        if constexpr (std::is_enum_v<R> && std::is_same_v<std::remove_cvref_t<X>, std::expected<void, R>>)
+    \\            return x ? R() : x.error();
+    \\        else if constexpr (IsOwn<std::remove_cvref_t<X>>::value)
+    \\            return R(x.release());
+    \\        else
+    \\            return R(std::forward<X>(x));
+    \\    }
+    \\};
+    \\
+    \\template <> struct Abi<String> {
+    \\    static constexpr String from(std::string_view s) { return s; }
+    \\    static constexpr String from(const std::optional<std::string_view> &s) { return s ? String(*s) : String{}; }
+    \\};
+    \\
+    \\template <class T> struct Abi<Slice<T>> {
+    \\    static constexpr Slice<T> from(std::span<T> s) { return { s.data(), s.size() }; }
+    \\    static constexpr Slice<T> from(const std::optional<std::span<T>> &s) { return s ? from(*s) : Slice<T>{}; }
+    \\};
+    \\
+    \\template <class T> struct Abi<Optional<T>> {
+    \\    static constexpr Optional<T> from(Optional<T> o) { return o; }
+    \\    static constexpr Optional<T> from(std::nullopt_t) { return {}; }
+    \\    template <class U> static constexpr Optional<T> from(const std::optional<U> &o) { return o ? Optional<T>{ Abi<T>::from(*o), true } : Optional<T>{}; }
+    \\};
+    \\
+    \\template <class E, class T> struct Abi<Result<E, T>> {
+    \\    static constexpr Result<E, T> from(Result<E, T> r) { return r; }
+    \\    template <class U> static constexpr Result<E, T> from(std::expected<U, E> x) { return x ? Result<E, T>{ Abi<T>::from(std::move(*x)), E() } : Result<E, T>{ T(), x.error() }; }
+    \\};
+    \\
+    \\template <class R, class X> constexpr R abi(X &&x) { return Abi<R>::from(std::forward<X>(x)); }
+    \\
+    \\/// Text or a list that can be null, as an optional.
+    \\constexpr std::optional<std::string_view> maybe(String s) {
+    \\    if (!s.ptr) return std::nullopt;
+    \\    return s.view();
+    \\}
+    \\
+    \\template <class T> constexpr std::optional<std::span<T>> maybe(Slice<T> s) {
+    \\    if (!s.ptr) return std::nullopt;
+    \\    return std::span<T>(s.ptr, s.len);
+    \\}
+    \\
+    \\/// Calls `f` with the language's own types, giving back a Skry `R`.
+    \\template <class R, class F, class... P> R call(F &&f, P... p) {
+    \\    if constexpr (std::is_void_v<R>)
+    \\        std::forward<F>(f)(idiom(p)...);
+    \\    else
+    \\        return abi<R>(std::forward<F>(f)(idiom(p)...));
+    \\}
+    \\
+    \\/// A generic `T` a call gives through `out`, as the language's own type. `said` is what else it returned.
+    \\template <class T, class S> constexpr auto given(S said, T &out) {
+    \\    if constexpr (std::is_same_v<S, bool>)
+    \\        return said ? std::optional<T>(out) : std::nullopt;
+    \\    else if constexpr (std::is_enum_v<S>)
+    \\        return said == S() ? std::expected<T, S>(out) : std::unexpected(said);
+    \\    else
+    \\        return said.error != decltype(said.error)() ? std::expected<std::optional<T>, decltype(said.error)>(std::unexpected(said.error)) : std::expected<std::optional<T>, decltype(said.error)>(said.value ? std::optional<T>(out) : std::nullopt);
+    \\}
+    \\
+    \\/// Puts what an implementation gave in `out`, giving back what else a call returns, an `S`.
+    \\template <class S, class T, class X> S put(T *out, X &&x) {
+    \\    if constexpr (std::is_void_v<S>) {
+    \\        *out = std::forward<X>(x);
+    \\    } else if constexpr (std::is_same_v<S, bool>) {
+    \\        if (!x) return false;
+    \\        *out = *x;
+    \\        return true;
+    \\    } else if constexpr (std::is_enum_v<S>) {
+    \\        if (!x) return x.error();
+    \\        *out = *x;
+    \\        return S();
+    \\    } else {
+    \\        if (!x) return { false, x.error() };
+    \\        if (!*x) return { false, {} };
+    \\        *out = **x;
+    \\        return { true, {} };
+    \\    }
+    \\}
+    \\
+    \\/// A function and its data, made from any function or lambda. One that captures is copied with `new`, and whoever
+    \\/// holds it deletes it with `drop`. `to(&x)` borrows `x` and `owned<d>(&x)` hands it over.
     \\template <class Call> struct Fn;
     \\
     \\#define SKRY_FN_(CONV) \
@@ -189,22 +442,40 @@ const skry_header =
     \\            void (*drop)(void *self); \
     \\            R(CONV *call)(void *self, P... p); \
     \\        }; \
-    \\        void *self; \
-    \\        const Table *table; \
+    \\        void *self = nullptr; \
+    \\        const Table *table = nullptr; \
+    \\        constexpr Fn() = default; \
+    \\        constexpr Fn(void *s, const Table *t) : self(s), table(t) {} \
+    \\        template <class L, class D = std::decay_t<L>, class = std::enable_if_t<!std::is_same_v<D, Fn> && std::is_invocable_v<D &, decltype(::Skry::idiom(std::declval<P>()))...>>> \
+    \\        Fn(L &&l) { \
+    \\            if constexpr (std::is_pointer_v<D>) { \
+    \\                self = reinterpret_cast<void *>(static_cast<D>(l)); \
+    \\                table = &Pointer<D>::table; \
+    \\            } else if constexpr (std::is_empty_v<D> && std::is_default_constructible_v<D>) { \
+    \\                table = &Stateless<D>::table; \
+    \\            } else { \
+    \\                self = new D(std::forward<L>(l)); \
+    \\                table = &Owned<D, &deleted<D>>::table; \
+    \\            } \
+    \\        } \
     \\        R operator()(P... p) const { return table->call(self, p...); } \
     \\        void drop() const { \
     \\            if (table && table->drop) table->drop(self); \
     \\        } \
     \\        explicit operator bool() const { return table != nullptr; } \
-    \\        template <R (*F)(P...)> static Fn of() { return { nullptr, &Plain<F>::table }; } \
     \\        template <class C> static Fn to(C *x) { return { x, &Bound<C>::table }; } \
     \\        template <auto D, class C> static Fn owned(C *x) { return { x, &Owned<C, D>::table }; } \
-    \\        template <R (*F)(P...)> struct Plain { \
-    \\            static R CONV call(void *, P... p) { return F(p...); } \
+    \\        template <class C> static void deleted(C *x) { delete x; } \
+    \\        template <class C> struct Pointer { \
+    \\            static R CONV call(void *self, P... p) { return ::Skry::call<R>(reinterpret_cast<C>(self), p...); } \
+    \\            static constexpr Table table = { nullptr, &call }; \
+    \\        }; \
+    \\        template <class C> struct Stateless { \
+    \\            static R CONV call(void *, P... p) { return ::Skry::call<R>(C(), p...); } \
     \\            static constexpr Table table = { nullptr, &call }; \
     \\        }; \
     \\        template <class C> struct Bound { \
-    \\            static R CONV call(void *self, P... p) { return (*static_cast<C *>(self))(p...); } \
+    \\            static R CONV call(void *self, P... p) { return ::Skry::call<R>(*static_cast<C *>(self), p...); } \
     \\            static constexpr Table table = { nullptr, &call }; \
     \\        }; \
     \\        template <class C, void (*D)(C *)> struct Owned { \
@@ -213,7 +484,10 @@ const skry_header =
     \\        }; \
     \\    };
     \\
-    \\SKRY_FN_()
+    \\// Not empty, as MSVC warns on an empty argument
+    \\#define SKRY_PLAIN_
+    \\SKRY_FN_(SKRY_PLAIN_)
+    \\#undef SKRY_PLAIN_
     \\#if defined(_M_IX86) || defined(__i386__)
     \\SKRY_FN_(SKRY_STDCALL)
     \\SKRY_FN_(SKRY_FASTCALL)
@@ -310,6 +584,9 @@ const Gen = struct {
     /// Type names for the generic function being written.
     asked: []const []const u8 = &.{},
 
+    /// The call being written has `[Lent]`, so gives no `Skry::Own`.
+    lent: bool = false,
+
     /// Which target sets each declaration depends on, one bit each.
     rel: []u64,
 
@@ -335,6 +612,9 @@ const Gen = struct {
 
     /// Set when a constant can't be `constexpr`, like a pointer from a number.
     dynamic: bool = false,
+
+    /// The type each declaration is a member of. See `owners`.
+    owner: []?Unit.DeclId = &.{},
 
     fn decl(g: *Gen, d: Unit.DeclId) *const Unit.Decl {
         return &g.u.decls[@backingInt(d)];
@@ -435,7 +715,17 @@ const Gen = struct {
     }
 
     fn tagged(g: *Gen, d: Unit.DeclId, b: []const u8) Error![]const u8 {
-        const rel = g.rel[@backingInt(d)];
+        return g.taggedBy(b, g.rel[@backingInt(d)]);
+    }
+
+    /// Its name in the type it's a member of, with the tags that type doesn't have.
+    fn memberName(g: *Gen, d: Unit.DeclId, owner: Unit.DeclId) Error![]const u8 {
+        const full = g.decl(d).name;
+        const b = try g.ident(full[std.mem.lastIndexOfScalar(u8, full, '.').? + 1 ..]);
+        return g.taggedBy(b, g.rel[@backingInt(d)] & ~g.rel[@backingInt(owner)]);
+    }
+
+    fn taggedBy(g: *Gen, b: []const u8, rel: u64) Error![]const u8 {
         if (rel == 0) return b;
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(g.a, b);
@@ -451,10 +741,10 @@ const Gen = struct {
         if (x.instance) |inst| {
             var out: std.ArrayList(u8) = .empty;
             try out.print(g.a, "{s}<", .{try g.name(inst.of)});
-            for (inst.args, 0..) |arg, i| {
+            for (inst.args, g.decl(inst.of).generics, 0..) |arg, p, i| {
                 if (i > 0) try out.appendSlice(g.a, ", ");
                 switch (arg) {
-                    .type => |t| try out.appendSlice(g.a, try g.typeId(t)),
+                    .type => |t| try out.appendSlice(g.a, if (p.function) try g.fnTypeId(t) else try g.typeId(t)),
                     .number => |n| try out.print(g.a, "{d}", .{n}),
                 }
             }
@@ -578,6 +868,7 @@ const Gen = struct {
 
     fn pointer(g: *Gen, child: Unit.TypeId, is_const: bool, vol: bool, inner: []const u8, quals: []const u8) Error![]const u8 {
         const child_quals = try g.print("{s}{s}", .{ if (is_const) "const " else "", if (vol) "volatile " else "" });
+        if (g.isFnParam(child)) return base(try g.paramName(child), try g.print("*{s}{s}", .{ quals, inner }), "", g.a);
         // A named function type is a C++ function type
         if (g.typeOf(child) == .decl and shared.fnOf(g.u, child) != null) return base(try g.name(g.typeOf(child).decl), try g.print("*{s}{s}", .{ quals, inner }), "", g.a);
         switch (g.typeOf(child)) {
@@ -646,10 +937,36 @@ const Gen = struct {
             .error_union => |eu| if (g.typeOf(eu.payload) == .void) g.baseName(eu.set) else g.print("::Skry::Result<{s}, {s}>", .{ try g.typeId(eu.set), try g.typeId(eu.payload) }),
             // By value, a function is a fn value
             .function => |f| g.fnValue(f),
-            .of => |x| g.asked[x.index],
-            .param => |p| if (g.params.decl == p.decl) g.params.names[p.index] else g.unsupported("a generic's parameter outside the generic"),
+            // By value, a function type a generic takes is a fn value too
+            .of, .param => if (g.isFnParam(t)) g.print("::Skry::FnOf<{s}>", .{try g.paramName(t)}) else g.paramName(t),
             .name, .pointer, .cstring, .osstring, .array => unreachable,
         };
+    }
+
+    /// A generic's type parameter, by its name.
+    fn paramName(g: *Gen, t: Unit.TypeId) Error![]const u8 {
+        return switch (g.typeOf(t)) {
+            .of => |x| g.asked[x.index],
+            .param => |p| if (g.params.decl == p.decl) g.params.names[p.index] else g.unsupported("a generic's parameter outside the generic"),
+            else => unreachable,
+        };
+    }
+
+    /// Whether `t` is a type parameter that takes function types.
+    fn isFnParam(g: *Gen, t: Unit.TypeId) bool {
+        return switch (g.typeOf(t)) {
+            .of => |x| x.can_be == .@"fn",
+            .param => |p| g.decl(p.decl).generics[p.index].function,
+            else => false,
+        };
+    }
+
+    /// A function type as C++'s, not a fn value, for a generic that takes function types.
+    fn fnTypeId(g: *Gen, t: Unit.TypeId) Error![]const u8 {
+        if (g.isFnParam(t)) return g.paramName(t);
+        if (g.typeOf(t) == .decl and shared.fnOf(g.u, t) != null) return g.name(g.typeOf(t).decl);
+        const f = g.typeOf(t).function;
+        return g.function(f, "", .{ .conv = convention(f.convention) });
     }
 
     /// A fn value as a `Skry::Fn`.
@@ -700,7 +1017,6 @@ const Gen = struct {
         }
     }
 
-    /// Writes what a value of `t` needs.
     /// What a field's default needs: its type whole, and a slice's items.
     fn needDefault(g: *Gen, t: Unit.TypeId) Error!void {
         try g.need(t, true);
@@ -724,6 +1040,17 @@ const Gen = struct {
                 .@"struct", .@"union" => |cn| for (cn.fields) |f| if (f.type) |ft| try g.needValue(ft, seen),
                 else => {},
             },
+            else => {},
+        }
+    }
+
+    /// As `need` by value unless it's waiting, with what a `std::span` points at too.
+    fn needSpanned(g: *Gen, t: Unit.TypeId) Error!void {
+        try g.need(t, !g.waiting(t));
+        switch (g.typeOf(t)) {
+            .slice => |sl| try g.needSpanned(sl.child),
+            .optional => |ch| try g.needSpanned(ch),
+            .error_union => |eu| try g.needSpanned(eu.payload),
             else => {},
         }
     }
@@ -762,6 +1089,8 @@ const Gen = struct {
     fn isWhole(g: *Gen, t: Unit.TypeId, whole_of: Unit.DeclId) bool {
         switch (g.typeOf(t)) {
             .optional => |ch| return g.isWhole(ch, whole_of),
+            // Calls take and give a `std::span`, which needs it whole
+            .slice => |sl| return g.isWhole(sl.child, whole_of),
             .array => |arr| return g.isWhole(arr.child, whole_of),
             .error_union => |eu| return g.isWhole(eu.payload, whole_of) and g.isWhole(eu.set, whole_of),
             .decl => |d| {
@@ -788,6 +1117,8 @@ const Gen = struct {
         // Its table writes it
         if (x.kind == .function and x.kind.function.found == .table) return g.emit(x.kind.function.found.table);
         if (x.generics.len > 0) return g.generic(d);
+        // Its members are defined after it
+        if (g.owner[i]) |o| try g.emit(o);
         const saved = g.v;
         defer g.v = saved;
         // Write what it needs first, for each variant
@@ -817,7 +1148,7 @@ const Gen = struct {
                 try g.needValue(k.type, &seen);
             },
             .function => |f| switch (f.found) {
-                .table, .made => unreachable,
+                .table, .made, .entry => unreachable,
                 .located => |at| {
                     try g.needSignature(f.signature);
                     try g.emit(x.attributes[at].decl);
@@ -829,7 +1160,7 @@ const Gen = struct {
                 switch (s.found) {
                     .located => |at| try g.emit(x.attributes[at].decl),
                     .@"export" => {},
-                    .table, .made => unreachable,
+                    .table, .made, .entry => unreachable,
                 }
             },
             .attribute => |at| if (at.isLocator()) for (at.fields) |f| if (f.type) |t| try g.need(t, true),
@@ -845,8 +1176,8 @@ const Gen = struct {
                 for (t.bases) |b| try g.emit(g.resolved(b).decl);
                 // Function bodies need their types whole, apart from ones waiting on this
                 for (t.functions) |m| {
-                    for (m.signature.params) |p| try g.need(p.type, !g.waiting(p.type));
-                    try g.need(m.signature.ret, !g.waiting(m.signature.ret));
+                    for (m.signature.params) |p| try g.needSpanned(p.type);
+                    try g.needSpanned(m.signature.ret);
                 }
                 if (t.dispatch != .object or g.isLate(d)) return;
                 for (try shared.objectCalls(g.a, g.u, d, g.v)) |cl| {
@@ -877,9 +1208,10 @@ const Gen = struct {
         g.pre_count = 0;
         const text: []const u8 = switch (x.kind) {
             .@"struct", .@"union" => try g.laidOutOn(d, v) orelse return null,
-            .@"opaque" => (if (x.layout.len > 0) try g.laidOutOn(d, v) else null) orelse return null,
+            .@"opaque" => (if (x.layout.len > 0) try g.laidOutOn(d, v) else try g.membersOnly(d, v)) orelse return null,
             .bitfield => |cn| try g.bitfieldOn(d, cn, v) orelse return null,
-            .@"enum", .error_set => |e| try g.enumOn(d, e, v),
+            .@"enum" => |e| try g.enumOn(d, e, v, false),
+            .error_set => |e| try g.enumOn(d, e, v, true),
             .thin => |t| try g.thinOn(d, t, v),
             .alias => |t| if (g.typeOf(t) == .function)
                 try g.print("typedef {s};\n", .{try g.function(g.typeOf(t).function, try g.declaredName(d), .{ .conv = convention(g.typeOf(t).function.convention) })})
@@ -897,7 +1229,8 @@ const Gen = struct {
         };
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(g.a, g.pre.items);
-        try g.docs(&out, x.doc, "");
+        // A member's are in its type
+        if (g.owner[@backingInt(d)] == null) try g.docs(&out, x.doc, "");
         try out.appendSlice(g.a, text);
         return out.items;
     }
@@ -982,9 +1315,9 @@ const Gen = struct {
         const taken = try g.takenBy(d);
         var out: std.ArrayList(u8) = .empty;
         switch (x.kind) {
-            .@"opaque" => try out.print(g.a, "struct {s} {{\n    alignas({d}) uint8_t bytes[{d}];\n}};\n", .{ n, lay.alignment, lay.size }),
+            .@"opaque" => try out.print(g.a, "struct {s} {{\n    alignas({d}) uint8_t bytes[{d}];\n{s}}};\n", .{ n, lay.alignment, lay.size, try g.memberDecls(d, v) }),
             .@"struct" => |cn| {
-                if (lay.size == 0) return "";
+                if (lay.size == 0) return try g.membersOnly(d, v) orelse "";
                 const pack = packing(lay);
                 if (pack) |p| try out.print(g.a, "#pragma pack(push, {d})\n", .{p});
                 try out.print(g.a, "struct {s} {{\n", .{n});
@@ -1027,6 +1360,7 @@ const Gen = struct {
                 }
                 if (lay.size > std.mem.alignForward(u64, cursor, lay.alignment)) try out.print(g.a, "    uint8_t _pad{x}[{d}];\n", .{ cursor, lay.size - cursor });
                 try out.appendSlice(g.a, accessors.items);
+                try out.appendSlice(g.a, try g.memberDecls(d, v));
                 try out.appendSlice(g.a, "};\n");
                 if (pack != null) try out.appendSlice(g.a, "#pragma pack(pop)\n");
             },
@@ -1061,7 +1395,19 @@ const Gen = struct {
                         const m = try g.member(f.name, taken);
                         try out.print(g.a, "\n    /// Null if it's another.\n    const decltype({s}) *as_{s}() const {{ return tag == {s}::{s} ? &{s} : nullptr; }}\n", .{ m, f.name, try g.typeId(b), try g.member(f.name, &.{}), m });
                     }
+                    for (lay.fields) |pl| {
+                        const f = cn.fields[pl.field];
+                        const k = try g.member(f.name, &.{});
+                        if (f.type) |t| {
+                            const m = try g.member(f.name, taken);
+                            // Arrays can't be assigned
+                            const array = g.typeOf(t) == .array;
+                            const set = if (array) try g.print("std::memcpy(made.{s}, value, sizeof value)", .{m}) else try g.print("made.{s} = value", .{m});
+                            try out.print(g.a, "\n    static {s} of_{s}({s}{s}) {{\n        {s} made{{}};\n        made.tag = {s}::{s};\n        {s};\n        return made;\n    }}\n", .{ n, f.name, if (array) "const " else "", try g.declare(t, if (array) "(&value)" else "value", ""), n, try g.typeId(b), k, set });
+                        } else try out.print(g.a, "\n    static {s} of_{s}() {{\n        {s} made{{}};\n        made.tag = {s}::{s};\n        return made;\n    }}\n", .{ n, f.name, n, try g.typeId(b), k });
+                    }
                 }
+                try out.appendSlice(g.a, try g.memberDecls(d, v));
                 try out.appendSlice(g.a, "};\n");
                 if (pack != null) try out.appendSlice(g.a, "#pragma pack(pop)\n");
             },
@@ -1154,7 +1500,7 @@ const Gen = struct {
     }
 
     /// Writes an enum as an `enum class`.
-    fn enumOn(g: *Gen, d: Unit.DeclId, e: Unit.Enum, v: usize) Error![]const u8 {
+    fn enumOn(g: *Gen, d: Unit.DeclId, e: Unit.Enum, v: usize, errors: bool) Error![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "enum class {s} : {s} {{\n", .{ try g.declaredName(d), try g.baseName(e.backing) });
         const int = g.typeOf(e.backing).int;
@@ -1163,6 +1509,7 @@ const Gen = struct {
             try out.print(g.a, "    {s} = {s},\n", .{ try g.member(m.name, &.{}), try intLiteral(g.a, m.value, int) });
         };
         try out.appendSlice(g.a, "};\n");
+        if (errors) try out.print(g.a, "\n/// An error code, for awaiting.\nconstexpr bool skry_error({s}) {{ return true; }}\n", .{try g.declaredName(d)});
         return out.items;
     }
 
@@ -1450,6 +1797,85 @@ const Gen = struct {
         try out.print(g.a, "{s} = {s}; ", .{ path, try g.expr(t, val) });
     }
 
+    // Members
+
+    /// A type with nothing in it but members, or null if it has none.
+    fn membersOnly(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
+        const members = try g.memberDecls(d, v);
+        if (members.len == 0) return null;
+        return try g.print("struct {s} {{{s}}};\n", .{ try g.declaredName(d), members });
+    }
+
+    /// Declares the functions and statics in `d`, for every variant of `v`'s platform that writes it the same.
+    fn memberDecls(g: *Gen, d: Unit.DeclId, v: usize) Error![]const u8 {
+        const saved = g.v;
+        defer g.v = saved;
+        g.v = v;
+        const here = try g.declaredName(d);
+        var lines: std.ArrayList([]const u8) = .empty;
+        for (g.owner, 0..) |o, i| if (o != null and o.? == d) {
+            const m = id(i);
+            if (!g.written(g.decl(m).*)) continue;
+            for (0..g.u.variants.len) |w| if (g.decl(m).only.contains(w) and g.u.variants[w].platform == g.u.variants[v].platform) {
+                g.v = w;
+                if (!std.mem.eql(u8, try g.declaredName(d), here)) continue;
+                const line = try g.memberDecl(m, d, w) orelse continue;
+                for (lines.items) |l| {
+                    if (std.mem.eql(u8, l, line)) break;
+                } else try lines.append(g.a, line);
+            };
+        };
+        var out: std.ArrayList(u8) = .empty;
+        for (lines.items) |l| try out.print(g.a, "\n{s}", .{l});
+        return out.items;
+    }
+
+    /// Declares a member, or null if it isn't found on `v`.
+    fn memberDecl(g: *Gen, m: Unit.DeclId, owner: Unit.DeclId, v: usize) Error!?[]const u8 {
+        const x = g.decl(m);
+        const n = try g.memberName(m, owner);
+        var out: std.ArrayList(u8) = .empty;
+        try g.docs(&out, x.doc, "    ");
+        switch (x.kind) {
+            .function => |f| {
+                if (!try g.isFound(m, f.found, v)) return null;
+                const sig = f.signature;
+                try out.print(g.a, "    using {s}_fn = {s};\n", .{ n, try g.function(sig, try g.print("({s}*)", .{convention(sig.convention)}), .{ .names = .none }) });
+                try out.print(g.a, "    static auto {s}_find() -> {s}_fn;\n", .{ n, n });
+                const sc = try g.enter();
+                defer g.leave(sc);
+                const call = callOf(sig);
+                const head = try g.function(call, n, .{ .names = .{ .given = try g.paramNames(call) }, .rest = if (sig.variadic) "SkryArgs... rest" else null });
+                try out.print(g.a, "    {s}{s}{s};\n", .{ if (sig.variadic) "template <class... SkryArgs>\n    " else "", if (hasThis(sig)) "" else "static ", head });
+            },
+            .static => |s| {
+                if (!try g.isFound(m, s.found, v)) return null;
+                const arr = g.resolved(s.type) == .array;
+                const ptr = try g.declare(s.type, if (arr) "(*)" else "*", "");
+                const ref = try g.declare(s.type, if (arr) "(&)" else "&", "");
+                try out.print(g.a, "    static auto {s}_find() -> {s};\n    static auto {s}() -> {s};\n", .{ n, ptr, n, if (s.instance) try g.declare(s.type, "", "") else ref });
+            },
+            else => unreachable,
+        }
+        return out.items;
+    }
+
+    /// Whether it's found on `v`, so that `functionOn` or `staticOn` writes it.
+    fn isFound(g: *Gen, d: Unit.DeclId, found: Unit.Found, v: usize) Error!bool {
+        return switch (found) {
+            .@"export" => |e| shared.exportOn(e, v) != null,
+            .located => |i| try shared.attributeArgs(g.a, g.u, g.decl(d).attributes[i], v) != null,
+            .table, .made, .entry => false,
+        };
+    }
+
+    /// What a member's called with: without `this`, which C++ passes itself.
+    fn callOf(sig: Unit.Signature) Unit.Signature {
+        var out = sig;
+        if (hasThis(sig)) out.params = sig.params[1..];
+        return out;
+    }
+
     // Functions
 
     /// Declares `sig`'s parameters and gives their names.
@@ -1510,7 +1936,7 @@ const Gen = struct {
                     .call = try g.print("{s}::find(&slot, {s}, &where)", .{ by, try c.quoted(g.a, g.decl(d).name) }),
                 };
             },
-            .table, .made => unreachable,
+            .table, .made, .entry => unreachable,
         }
     }
 
@@ -1534,10 +1960,12 @@ const Gen = struct {
     /// Writes `X_fn`, `X_find` and `X` for a function.
     fn functionOn(g: *Gen, d: Unit.DeclId, context: struct { Unit.Signature, Unit.Found }, v: usize) Error!?[]const u8 {
         const sig, const found = context;
-        const n = try g.declaredName(d);
+        const owner = g.owner[@backingInt(d)];
+        const n = try g.qualifiedName(d);
         var out: std.ArrayList(u8) = .empty;
         const fn_type = try g.print("{s}_fn", .{n});
-        try out.print(g.a, "using {s} = {s};\n", .{ fn_type, try g.function(sig, try g.print("({s}*)", .{convention(sig.convention)}), .{ .names = .none }) });
+        // A member's is in its type
+        if (owner == null) try out.print(g.a, "using {s} = {s};\n", .{ fn_type, try g.function(sig, try g.print("({s}*)", .{convention(sig.convention)}), .{ .names = .none }) });
         var target: []const u8 = "f";
         if (g.options.linked.has(g.u, found)) {
             const name_on = shared.exportOn(found.@"export", v) orelse return null;
@@ -1563,10 +1991,12 @@ const Gen = struct {
         try sc.reserve("f");
         try sc.reserve("SkryArgs");
         const rest = if (sig.variadic) try sc.declare("rest") else "";
-        const names = try g.paramNames(sig);
-        const passed = try g.args(names);
+        const call = if (owner != null) callOf(sig) else sig;
+        const names = try g.paramNames(call);
+        const given = try g.args(names);
+        const passed = if (owner != null and hasThis(sig)) (if (given.len > 0) try g.print("this, {s}", .{given}) else "this") else given;
         const more = if (sig.variadic) try g.print("{s}{s}...", .{ if (passed.len > 0) ", " else "", rest }) else "";
-        const head = try g.function(sig, n, .{ .names = .{ .given = names }, .rest = if (sig.variadic) try g.print("SkryArgs... {s}", .{rest}) else null });
+        const head = try g.function(call, n, .{ .names = .{ .given = names }, .rest = if (sig.variadic) try g.print("SkryArgs... {s}", .{rest}) else null });
         const template: []const u8 = if (sig.variadic) "template <class... SkryArgs>\n" else "";
         if (std.mem.eql(u8, target, "f")) {
             try out.print(g.a, "{s}inline {s} {{\n    {s} f = {s}_find();\n    if (!f) {s}\n    return f({s}{s});\n}}\n", .{ template, head, fn_type, n, try g.missing(d, sig.ret), passed, more });
@@ -1576,10 +2006,16 @@ const Gen = struct {
         return out.items;
     }
 
+    /// Its name, or a member's with its type's, like `Manager::give`.
+    fn qualifiedName(g: *Gen, d: Unit.DeclId) Error![]const u8 {
+        const o = g.owner[@backingInt(d)] orelse return g.declaredName(d);
+        return g.print("{s}::{s}", .{ try g.declaredName(o), try g.memberName(d, o) });
+    }
+
     /// Writes `X_find` and `X` for a static.
     fn staticOn(g: *Gen, d: Unit.DeclId, context: struct { Unit.TypeId, Unit.Found }, v: usize) Error!?[]const u8 {
         const t, const found = context;
-        const n = try g.declaredName(d);
+        const n = try g.qualifiedName(d);
         var out: std.ArrayList(u8) = .empty;
         const arr = g.resolved(t) == .array;
         const ptr = try g.declare(t, if (arr) "(*)" else "*", "");
@@ -1604,6 +2040,22 @@ const Gen = struct {
             return out.items;
         }
         const l = try g.lookup(d, found, v) orelse return null;
+        if (g.decl(d).kind.static.instance) {
+            try out.print(g.a,
+                \\inline auto {s}_find() -> {s} {{
+                \\{s}    static uintptr_t slot;
+                \\    uintptr_t at = SKRY_GET(&slot);
+                \\    if (at <= 1) at = {s};
+                \\    return reinterpret_cast<{s}>(at);
+                \\}}
+                \\inline auto {s}() -> {s} {{
+                \\    auto at = {s}_find();
+                \\    return at ? *at : nullptr;
+                \\}}
+                \\
+            , .{ n, ptr, l.before, l.call, ptr, n, try g.declare(t, "", ""), n });
+            return out.items;
+        }
         try out.print(g.a,
             \\inline auto {s}_find() -> {s} {{
             \\{s}    static uintptr_t slot;
@@ -1799,6 +2251,7 @@ const Gen = struct {
             else
                 try out.print(g.a, "    operator {s}() const {{ return {{ self, reinterpret_cast<const {s}::Table *>(table) }}; }}\n", .{ bn, bn });
         }
+        try out.appendSlice(g.a, try g.interfaceOf(d, v, taken));
         if (shared.hashed(g.u, d)) try out.print(g.a, "\n    /// For RPC peers to compare.\n    static constexpr const char *skry_hash = \"{x:0>16}\";\n\n    /// Its id, for generic functions.\n    static constexpr ::Skry::TypeId skry_type = {{ {{ \"{s}\", {d} }}, 0x{x:0>16}ull }};\n", .{ g.u.decl(d).hash, g.u.decl(d).name, g.u.decl(d).name.len, g.u.decl(d).hash });
         try out.print(g.a,
             \\
@@ -1812,6 +2265,41 @@ const Gen = struct {
             \\}};
             \\
         , .{ n, impls.items, entries.items });
+        return out.items;
+    }
+
+    /// An entry, as a macro exporting it, like `WRAITH_PLUGIN(example);`.
+    fn entry(g: *Gen, x: Unit.Decl, f: Unit.Function) Error!void {
+        const sig = f.signature;
+        if (sig.params.len > 0 or sig.variadic) return g.unsupported("an entry takes nothing");
+        const macro = try std.ascii.allocUpperString(g.a, x.name);
+        std.mem.replaceScalar(u8, macro, '.', '_');
+        const ret = try g.typeId(sig.ret);
+        const object = switch (g.resolved(sig.ret)) {
+            .decl => |d| g.decl(d).kind == .trait and g.decl(d).kind.trait.dispatch == .object,
+            else => false,
+        };
+        var said: std.ArrayList(u8) = .empty;
+        try g.docs(&said, x.doc, "");
+        try g.w.print("{s}/// Exports it, giving `x`, like `{s}(state);`.\n#define {s}(x) SKRY_ENTRY {s} {s}{s}() {{ return {s}; }}\n\n", .{
+            said.items,                                                                                         macro, macro, ret, convention(sig.convention), f.found.entry,
+            if (object) try g.print("{s}::from(&(x))", .{ret}) else try g.print("::Skry::abi<{s}>(x)", .{ret}),
+        });
+    }
+
+    /// Its functions as pure virtuals, to derive from and `override`, then hand over with `from(this)`.
+    fn interfaceOf(g: *Gen, d: Unit.DeclId, v: usize, taken: []const []const u8) Error![]const u8 {
+        const t = g.decl(d).kind.trait;
+        var bases: std.ArrayList(u8) = .empty;
+        for (t.bases) |b| try bases.print(g.a, "{s} {s}::Interface", .{ if (bases.items.len > 0) "," else " :", try g.name(g.resolved(b).decl) });
+        var calls: std.ArrayList(u8) = .empty;
+        for (t.functions) |m| if (m.only.contains(v) and !m.static and m.asked == null) {
+            const head, _ = try g.objectCall(.{ .method = m, .through = &.{} }, "", taken);
+            const plain = if (std.mem.endsWith(u8, head, ") const")) head[0 .. head.len - " const".len] else head;
+            try calls.print(g.a, "        virtual {s} = 0;\n", .{plain});
+        };
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(g.a, "\n    /// Its functions, to derive from and `override`.\n    struct Interface{s} {{\n{s}{s}    protected:\n        ~Interface() = default;\n    }};\n", .{ bases.items, calls.items, if (calls.items.len > 0) "\n" else "" });
         return out.items;
     }
 
@@ -1833,31 +2321,178 @@ const Gen = struct {
 
     /// Whether an object's type already has that name.
     fn objectTaken(g: *Gen, n: []const u8) Error![]const []const u8 {
-        return g.a.dupe([]const u8, &.{ n, "self", "table", "Table", "Impl", "from", "table_of", "skry_hash", "skry_type" });
+        return g.a.dupe([]const u8, &.{ n, "self", "table", "Table", "Impl", "Interface", "from", "table_of", "skry_hash", "skry_type" });
     }
 
     /// A function's declaration and body.
     const Written = struct { []const u8, []const u8 };
 
-    /// Writes `Impl`'s function for `m`.
+    /// Writes `Impl`'s function for `m`, calling one that takes and gives the language's own types.
     fn implOf(g: *Gen, m: Unit.Trait.Method, as: []const u8) Error!Written {
         const sc = try g.enter();
         defer g.leave(sc);
+        const lent = g.lent;
+        defer g.lent = lent;
+        g.lent = shared.isLent(g.u, m);
         try sc.reserve("self");
         try sc.reserve("SkryOf");
-        const names = try g.paramNames(m.signature);
-        const passed = try g.args(names);
-        const call = if (m.static) try g.print("SkryOf::{s}({s})", .{ try g.ident(m.name), passed }) else try g.print("static_cast<SkryOf *>(self)->{s}({s})", .{ try g.ident(m.name), passed });
+        const sig = m.signature;
+        const names = try g.paramNames(sig);
+        // A generic function only gets the type's id, so it takes the table's types
+        const plain = m.asked != null;
+        const count = sig.params.len - @intFromBool(sig.result != null and !plain);
+        var passed: std.ArrayList(u8) = .empty;
+        for (sig.params[0..count], names[0..count], 0..) |p, n, i| {
+            if (i > 0) try passed.appendSlice(g.a, ", ");
+            const used = g.scope.use(n);
+            if (plain) {
+                try passed.appendSlice(g.a, used);
+            } else if (p.lent) {
+                if (g.typeOf(p.type) == .optional) try passed.appendSlice(g.a, used) else try passed.print(g.a, "*{s}", .{used});
+            } else switch (g.idiomKind(p.type)) {
+                .plain => try passed.print(g.a, "::Skry::idiom({s})", .{used}),
+                .maybe => try passed.print(g.a, "::Skry::maybe({s})", .{used}),
+                .none, .checked, .owned => try passed.appendSlice(g.a, used),
+            }
+        }
+        const call = if (m.static) try g.print("SkryOf::{s}({s})", .{ try g.ident(m.name), passed.items }) else try g.print("static_cast<SkryOf *>(self)->{s}({s})", .{ try g.ident(m.name), passed.items });
+        const ret = try g.typeId(sig.ret);
+        const body_ = if (plain)
+            call
+        else if (sig.result != null)
+            try g.print("::Skry::put<{s}>({s}, {s})", .{ ret, g.scope.use(names[names.len - 1]), call })
+        else if (g.idiomKind(sig.ret) != .none)
+            try g.print("::Skry::abi<{s}>({s})", .{ ret, call })
+        else
+            call;
         return .{
-            try g.function(m.signature, as, .{ .conv = convention(m.signature.convention), .first = if (m.static) null else "void *self", .names = .{ .given = names } }),
-            try g.print(" {{ return {s}; }}", .{call}),
+            try g.function(sig, as, .{ .conv = convention(sig.convention), .first = if (m.static) null else "void *self", .names = .{ .given = names } }),
+            try g.print(" {{ return {s}; }}", .{body_}),
         };
+    }
+
+    /// How calls take and give a type as the language's own.
+    const Idiom = enum {
+        none,
+
+        /// `std::string_view`, `std::span`, `std::optional` or `std::expected`.
+        plain,
+
+        /// Text or a list that can be null, as a `std::optional`.
+        maybe,
+
+        /// An error or nothing, as a `std::expected<void, E>`.
+        checked,
+
+        /// A trait object a call hands over, as a `Skry::Own`. Parameters borrow it.
+        owned,
+    };
+
+    fn idiomKind(g: *Gen, t: Unit.TypeId) Idiom {
+        return switch (g.typeOf(t)) {
+            .string, .slice => .plain,
+            .optional => |ch| if (!g.u.nullable(ch)) .plain else switch (g.typeOf(ch)) {
+                .string, .slice => .maybe,
+                else => if (g.isOwned(ch)) .owned else .none,
+            },
+            .error_union => |eu| if (g.typeOf(eu.payload) == .void) .checked else .plain,
+            else => if (g.isOwned(t)) .owned else .none,
+        };
+    }
+
+    /// A Skry trait extending `Skry.Owned`, or an optional one. `Done` and `Promise` are awaited instead.
+    fn isOwned(g: *Gen, t: Unit.TypeId) bool {
+        if (g.lent) return false;
+        const r = switch (g.resolved(t)) {
+            .optional => |ch| g.resolved(ch),
+            else => |r| r,
+        };
+        if (r != .decl) return false;
+        const x = g.decl(r.decl);
+        if (x.kind != .trait or x.kind.trait.dispatch != .object) return false;
+        const named = if (x.instance) |i| g.decl(i.of).name else x.name;
+        if (std.mem.eql(u8, named, "Skry.Done") or std.mem.eql(u8, named, "Skry.Promise")) return false;
+        return g.extendsOwned(r.decl);
+    }
+
+    fn extendsOwned(g: *Gen, d: Unit.DeclId) bool {
+        const x = g.decl(d);
+        if (std.mem.eql(u8, x.name, "Skry.Owned")) return true;
+        for (x.kind.trait.bases) |b| switch (g.resolved(b)) {
+            .decl => |bd| if (g.extendsOwned(bd)) return true,
+            else => {},
+        };
+        return false;
+    }
+
+    /// `t` as calls take and give it.
+    fn idiomType(g: *Gen, t: Unit.TypeId) Error![]const u8 {
+        return switch (g.typeOf(t)) {
+            .string => "std::string_view",
+            .slice => |sl| g.print("std::span<{s}>", .{try g.declare(sl.child, "", if (sl.constant) "const " else "")}),
+            .optional => |ch| switch (g.idiomKind(t)) {
+                .none => g.typeId(t),
+                .owned => g.idiomType(ch),
+                else => g.print("std::optional<{s}>", .{try g.idiomType(ch)}),
+            },
+            .error_union => |eu| g.print("std::expected<{s}, {s}>", .{
+                switch (g.idiomKind(eu.payload)) {
+                    .none => if (g.typeOf(eu.payload) == .void) "void" else try g.typeId(eu.payload),
+                    .owned => try g.idiomType(eu.payload),
+                    // Null text or a list is empty here
+                    .maybe => try g.idiomType(g.typeOf(eu.payload).optional),
+                    .plain, .checked => try g.idiomType(eu.payload),
+                },
+                try g.typeId(eu.set),
+            }),
+            else => if (g.idiomKind(t) == .owned) g.print("::Skry::Own<{s}>", .{try g.typeId(t)}) else g.typeId(t),
+        };
+    }
+
+    /// `x`, which a call gave as a `t`, as calls give it.
+    fn idiomOf(g: *Gen, t: Unit.TypeId, x: []const u8) Error![]const u8 {
+        return switch (g.idiomKind(t)) {
+            .none => x,
+            .plain => if (g.ownedPayload(t)) g.print("::Skry::own(::Skry::idiom({s}))", .{x}) else g.print("::Skry::idiom({s})", .{x}),
+            .maybe => g.print("::Skry::maybe({s})", .{x}),
+            .checked => g.print("::Skry::checked({s})", .{x}),
+            .owned => g.print("::Skry::own({s})", .{x}),
+        };
+    }
+
+    /// An error union of a trait a call hands over.
+    fn ownedPayload(g: *Gen, t: Unit.TypeId) bool {
+        return switch (g.typeOf(t)) {
+            .error_union => |eu| g.idiomKind(eu.payload) == .owned,
+            else => false,
+        };
+    }
+
+    /// Declares parameter `n` as calls take it, and passes it on as `t`.
+    fn idiomParam(g: *Gen, p: Unit.Param, t: Unit.TypeId, n: []const u8, declared: *std.ArrayList(u8), passed: *std.ArrayList(u8)) Error!void {
+        if (p.lent) {
+            const of = try g.typeId(shared.behind(g.u, t));
+            if (g.typeOf(t) == .optional) {
+                try declared.print(g.a, "const {s} *{s}", .{ of, n });
+                try passed.appendSlice(g.a, n);
+            } else {
+                try declared.print(g.a, "const {s} &{s}", .{ of, n });
+                try passed.print(g.a, "&{s}", .{n});
+            }
+        } else if (g.idiomKind(t) == .none or g.idiomKind(t) == .owned) {
+            try declared.appendSlice(g.a, try g.declare(t, n, ""));
+            try passed.appendSlice(g.a, n);
+        } else {
+            try declared.print(g.a, "{s} {s}", .{ try g.idiomType(t), n });
+            try passed.print(g.a, "::Skry::abi<{s}>({s})", .{ try g.typeId(t), n });
+        }
     }
 
     /// Writes a call, going through its bases' tables.
     fn objectCall(g: *Gen, cl: shared.Call, in: []const u8, taken: []const []const u8) Error!Written {
         const m = cl.method;
-        if (m.signature.variadic) return g.unsupported("a trait's function can't be variadic");
+        const sig = m.signature;
+        if (sig.variadic) return g.unsupported("a trait's function can't be variadic");
         var path: std.ArrayList(u8) = .empty;
         for (cl.through) |b| try path.print(g.a, "{s}.", .{try g.member(shared.lastName(g.decl(b).name), &.{})});
         const mn = try g.member(m.name, taken);
@@ -1865,14 +2500,37 @@ const Gen = struct {
         defer g.leave(sc);
         try sc.reserve("self");
         try sc.reserve("table");
+        const lent = g.lent;
+        defer g.lent = lent;
+        g.lent = shared.isLent(g.u, m);
         if (m.asked) |asked| return g.genericCall(m, asked, in, mn, path.items);
-        const names = try g.paramNames(m.signature);
-        const passed = try g.args(names);
-        const self: []const u8 = if (m.static) "" else if (passed.len > 0) "self, " else "self";
-        return .{
-            try g.print("{s} const", .{try g.function(m.signature, try g.print("{s}{s}", .{ in, mn }), .{ .names = .{ .given = names } })}),
-            try g.print(" {{ return table->{s}{s}({s}{s}); }}", .{ path.items, mn, self, passed }),
+        if (sig.result != null) try sc.reserve("out");
+        const params = sig.params[0 .. sig.params.len - @intFromBool(sig.result != null)];
+        var declared: std.ArrayList(u8) = .empty;
+        var passed: std.ArrayList(u8) = .empty;
+        for (params, 0..) |p, i| {
+            const n = g.scope.use(try g.scope.declare(try g.ident(p.name)));
+            if (i > 0) {
+                try declared.appendSlice(g.a, ", ");
+                try passed.appendSlice(g.a, ", ");
+            }
+            try g.idiomParam(p, p.type, n, &declared, &passed);
+        }
+        const self: []const u8 = if (m.static) "" else if (sig.params.len > 0) "self, " else "self";
+        const head = try g.print("{s}{s}({s}) const", .{ in, mn, declared.items });
+        const by = sig.result orelse {
+            const call = try g.print("table->{s}{s}({s}{s})", .{ path.items, mn, self, passed.items });
+            const declared_ret = if (g.idiomKind(sig.ret) == .none) try g.declare(sig.ret, head, "") else try g.print("{s} {s}", .{ try g.idiomType(sig.ret), head });
+            return .{ declared_ret, try g.print(" {{ return {s}; }}", .{try g.idiomOf(sig.ret, call)}) };
         };
+        // A generic `T` comes back through the last parameter
+        const of = try g.typeId(shared.behind(g.u, sig.params[sig.params.len - 1].type));
+        const call = try g.print("table->{s}{s}({s}{s}{s}&out)", .{ path.items, mn, self, passed.items, if (passed.items.len > 0) ", " else "" });
+        const failing = shared.failing(g.u, sig);
+        var ret = if (by == .optional) try g.print("std::optional<{s}>", .{of}) else of;
+        if (failing) |set| ret = try g.print("std::expected<{s}, {s}>", .{ ret, try g.typeId(set) });
+        const body_ = if (by == .value and failing == null) try g.print("{s}; return out;", .{call}) else try g.print("return ::Skry::given({s}, out);", .{call});
+        return .{ try g.print("{s} {s}", .{ ret, head }), try g.print(" {{ {s} out{{}}; {s} }}", .{ of, body_ }) };
     }
 
     /// Writes a generic call, casting to the table's `Skry::Any` and back.
@@ -1884,7 +2542,11 @@ const Gen = struct {
             n.* = try g.scope.declare(try g.ident(t.name));
             const comma: []const u8 = if (i > 0) ", " else "";
             try types.print(g.a, "{s}class {s}", .{ comma, n.* });
-            if (t.can_be == .trait) try passed.print(g.a, "{s}{s}::skry_type", .{ comma, n.* }) else try passed.print(g.a, "{s}::Skry::Named<{s}>::id", .{ comma, n.* });
+            switch (t.can_be) {
+                .trait => try passed.print(g.a, "{s}{s}::skry_type", .{ comma, n.* }),
+                .@"fn" => try passed.print(g.a, "{s}&::Skry::Shaped<{s}>::shape", .{ comma, n.* }),
+                .any, .@"struct" => try passed.print(g.a, "{s}::Skry::Named<{s}>::id", .{ comma, n.* }),
+            }
         }
         const saved = g.asked;
         defer g.asked = saved;
@@ -1892,14 +2554,22 @@ const Gen = struct {
         var declared: std.ArrayList(u8) = .empty;
         for (m.signature.params[of.len..], asked.params[of.len..], 0..) |p, o, i| {
             const n = try g.scope.declare(try g.ident(p.name));
-            try declared.print(g.a, "{s}{s}", .{ if (i > 0) ", " else "", try g.declare(o.type, n, "") });
-            if (shared.usesParam(g.u, o.type)) try passed.print(g.a, ", ::Skry::cast<{s}>({s})", .{ try g.typeId(p.type), n }) else try passed.print(g.a, ", {s}", .{n});
+            if (i > 0) try declared.appendSlice(g.a, ", ");
+            if (shared.usesParam(g.u, o.type)) {
+                try declared.appendSlice(g.a, try g.declare(o.type, n, ""));
+                try passed.print(g.a, ", ::Skry::cast<{s}>({s})", .{ try g.typeId(p.type), n });
+            } else {
+                var to: std.ArrayList(u8) = .empty;
+                try g.idiomParam(o, o.type, n, &declared, &to);
+                try passed.print(g.a, ", {s}", .{to.items});
+            }
         }
-        const ret = try g.typeId(asked.ret);
+        const raw = try g.typeId(asked.ret);
         const call = try g.print("table->{s}{s}({s}{s})", .{ path, mn, if (m.static) "" else "self, ", passed.items });
+        const cast = if (shared.usesParam(g.u, asked.ret)) try g.print("::Skry::cast<{s}>({s})", .{ raw, call }) else call;
         return .{
-            try g.print("template <{s}> {s} {s}{s}({s}) const", .{ types.items, ret, in, mn, declared.items }),
-            if (shared.usesParam(g.u, asked.ret)) try g.print(" {{ return ::Skry::cast<{s}>({s}); }}", .{ ret, call }) else try g.print(" {{ return {s}; }}", .{call}),
+            try g.print("template <{s}> {s}", .{ types.items, if (g.idiomKind(asked.ret) == .none) try g.declare(asked.ret, try g.print("{s}{s}({s}) const", .{ in, mn, declared.items }), "") else try g.print("{s} {s}{s}({s}) const", .{ try g.idiomType(asked.ret), in, mn, declared.items }) }),
+            try g.print(" {{ return {s}; }}", .{try g.idiomOf(asked.ret, cast)}),
         };
     }
 

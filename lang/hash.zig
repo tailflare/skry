@@ -169,7 +169,7 @@ const Spelling = struct {
                 try s.w.writeAll(";\n");
             },
             .static => |st| {
-                try s.w.print("static {s}: ", .{x.name});
+                try s.w.print("{s} {s}: ", .{ if (st.instance) "instance" else "static", x.name });
                 try s.spell(st.type);
                 try s.w.writeAll(";\n");
             },
@@ -184,7 +184,7 @@ const Spelling = struct {
         }
         if (x.generics.len > 0) {
             try s.w.writeAll("<");
-            for (x.generics, 0..) |g, i| try s.w.print("{s}{s}", .{ if (i > 0) ", " else "", g.name });
+            for (x.generics, 0..) |g, i| try s.w.print("{s}{s}{s}", .{ if (i > 0) ", " else "", g.name, if (g.function) ": fn" else "" });
             try s.w.writeAll(">\n");
         }
         if (x.only.written.len > 0) {

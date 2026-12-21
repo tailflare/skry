@@ -2,19 +2,10 @@
 
 using System;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Threading;
 using Skry;
 
 namespace SkryRt;
-
-/// <summary>Why an awaited promise failed.</summary>
-public sealed class FailedException : Exception
-{
-    public Failure Failure { get; }
-
-    public FailedException(Failure failure) : base($"failed: {failure}") => Failure = failure;
-}
 
 public static unsafe class Promises
 {
@@ -22,7 +13,7 @@ public static unsafe class Promises
     public static Promise<T> Make<T>(Runtime rt, out Resolver resolver) where T : unmanaged
     {
         Resolver r = default;
-        var p = rt.promise((nuint)sizeof(T), &r);
+        var p = rt.table->promise(rt.@this, (nuint)sizeof(T), &r);
         resolver = r;
         return Unsafe.BitCast<Promise<byte>, Promise<T>>(p);
     }
@@ -31,7 +22,7 @@ public static unsafe class Promises
     public static Done MakeDone(Runtime rt, out Resolver resolver)
     {
         Resolver r = default;
-        var d = rt.done(&r);
+        var d = rt.table->done(rt.@this, &r);
         resolver = r;
         return d;
     }
@@ -46,28 +37,16 @@ public static unsafe class Promises
         r.resolve(&none);
     }
 
-    /// <summary>Awaits any promise. Throws a `FailedException` if it fails.</summary>
+    /// <summary>Awaits any promise. Throws a `SkryException<Failure>` if it fails.</summary>
     public static PromiseAwaiter<T> GetAwaiter<T>(this Promise<T> p) where T : unmanaged => new(p);
 
     public static DoneAwaiter GetAwaiter(this Done d) => new(d);
 
     /// <summary>Says why this task's call fails with error `name`. The next promise it settles passes it on.</summary>
-    public static void Explain(Runtime rt, string name, string message)
-    {
-        fixed (byte* n = Encoding.UTF8.GetBytes(name), m = Encoding.UTF8.GetBytes(message))
-        {
-            rt.explain(Str.Of(new ReadOnlySpan<byte>(n, Encoding.UTF8.GetByteCount(name))), Str.Of(new ReadOnlySpan<byte>(m, Encoding.UTF8.GetByteCount(message))));
-        }
-    }
+    public static void Explain(Runtime rt, string name, string message) => rt.explain(name, message);
 
     /// <summary>Why error `name` happened, or empty. Clears it.</summary>
-    public static string Explanation(Runtime rt, string name)
-    {
-        fixed (byte* n = Encoding.UTF8.GetBytes(name))
-        {
-            return rt.explanation(Str.Of(new ReadOnlySpan<byte>(n, Encoding.UTF8.GetByteCount(name)))).ToString();
-        }
-    }
+    public static string Explanation(Runtime rt, string name) => rt.explanation(name);
 }
 
 public readonly unsafe struct PromiseAwaiter<T> : ICriticalNotifyCompletion where T : unmanaged
@@ -87,7 +66,7 @@ public readonly unsafe struct PromiseAwaiter<T> : ICriticalNotifyCompletion wher
         T value;
         var f = p.take(&value);
         p.drop();
-        if (f != 0) throw new FailedException(f);
+        if (f != 0) throw new SkryException<Failure>(f);
         return value;
     }
 }
@@ -100,15 +79,20 @@ public readonly unsafe struct DoneAwaiter : ICriticalNotifyCompletion
 
     public bool IsCompleted => d.settled();
 
-    public void OnCompleted(Action continuation) => d.then(Fn_0void.Owned(new Fn_0void.Body(continuation)), default);
+    public void OnCompleted(Action continuation) => d.then(new Fn_0void.Body(continuation), default);
 
     public void UnsafeOnCompleted(Action continuation) => OnCompleted(continuation);
 
     public void GetResult()
     {
-        var f = d.take();
-        d.drop();
-        if (f != 0) throw new FailedException(f);
+        try
+        {
+            d.take();
+        }
+        finally
+        {
+            d.drop();
+        }
     }
 }
 

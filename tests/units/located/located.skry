@@ -9,7 +9,10 @@ namespace Located;
 [Sig("counter", 4)] static counter: u32;
 [Sig("nowhere")] fn nowhere() ?*u8;
 [Sig("gone")] fn gone() void;
-[Sig("manager")] struct Manager { id: u32 }
+[Sig("manager")] struct Manager {
+    id: u32,
+    [Sig("bump")] fn bump(by: u32) u32;
+}
 [Sig("no manager")] struct Missing { id: u32 }
 [Rva(x86: 0x10, 0x20)] fn sum(count: u32, ...) i32;
 [Named("first", "second")] fn named() i32;

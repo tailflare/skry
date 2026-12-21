@@ -416,7 +416,7 @@ const Parser = struct {
         if (p.eat(.l_angle)) while (true) {
             const at = p.tok.start;
             const t = try p.name();
-            const can_be: Ast.Generic.CanBe = if (!p.eat(.colon)) .any else if (p.eatWord("trait")) .trait else if (p.eatWord("struct")) .@"struct" else return p.fail(p.tok.start, "expected trait or struct, like `{s}: trait`", .{t});
+            const can_be: Ast.Generic.CanBe = if (!p.eat(.colon)) .any else if (p.eatWord("trait")) .trait else if (p.eatWord("struct")) .@"struct" else if (p.eatWord("fn")) .@"fn" else return p.fail(p.tok.start, "expected trait, struct or fn, like `{s}: trait`", .{t});
             try generics.append(p.arena, .{ .at = at, .name = t, .can_be = can_be });
             if (p.eat(.r_angle)) break;
             _ = try p.expect(.comma, "',' or '>'");
@@ -454,7 +454,13 @@ const Parser = struct {
         while (!p.eat(.r_angle)) {
             const at = p.tok.start;
             var g: Ast.Generic = .{ .at = at, .name = try p.name() };
-            if (p.eat(.colon)) g.type = try p.typeExpr();
+            // `F: fn` is any function type, and `N: fn(...)` would be a number of one
+            if (p.eat(.colon)) {
+                if (p.isWord("fn") and p.peek().tag != .l_paren) {
+                    p.advance();
+                    g.can_be = .@"fn";
+                } else g.type = try p.typeExpr();
+            }
             try list.append(p.arena, g);
             if (p.tok.tag != .r_angle) _ = try p.expect(.comma, "',' or '>'");
         }

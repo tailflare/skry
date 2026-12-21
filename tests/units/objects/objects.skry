@@ -7,6 +7,9 @@ trait Marker {}
 trait Solid: Named, Shape, Marker { fn volume(depth: f32) f32; fn area() f32; }
 trait Api { static fn version() u32; fn shape() Shape; fn find(name: cstring) ?Shape; }
 
+/// What a binary built with this gives whoever loads it.
+[EntryPoint("objects_api")] fn api() Api;
+
 struct Holder { shape: Shape, maybe: ?Solid }
 
 /// Owned, so whoever gets one drops it.
@@ -16,6 +19,9 @@ type Handler = fn(code: u32) bool;
 struct Tag {}
 struct Marks { mark: fn(tag: Tag, n: u32, maybe: ?Tag) ?Tag }
 trait Bus { fn subscribe(handler: fn(code: u32) bool) void; fn emit(code: u32) u32; fn open() Stream; }
+
+/// Gives a stream that stays its own.
+trait Lender { [Lent] fn stream() Stream; }
 /// A generic trait.
 trait Source<T>: Owned { fn next(out: *T) bool; fn left() u32; fn each(visit: fn(value: T) bool) u32; }
 trait Feed { fn numbers() Source<u32>; fn pairs() Source<Pair>; }
@@ -64,6 +70,17 @@ trait Stages {
     fn run<T: struct>(work: fn() void) ?Made;
     async fn reach<T: struct>() Gone!void;
 }
+
+/// Generic over a function type, like a hook's.
+trait Detours {
+    fn add<F: fn>(at: ?*F, detour: F) Gone!Detour<F>;
+    fn fill<F: fn>(at: ?*F, into: *Detour<F>) Gone!void;
+    fn shaped<F: fn>() u32;
+}
+
+/// A generic struct over a function type.
+struct Detour<F: fn> { original: *F, on: bool }
+type Sum = fn(a: u32, b: f64, pair: Pair) u64;
 
 /// Two type parameters.
 trait Both<Of, V> {

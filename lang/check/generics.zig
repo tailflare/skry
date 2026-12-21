@@ -66,13 +66,20 @@ pub fn function(c: *Checker, p: Pending, f: Ast.Function) Error!struct { Pending
     const asked = try c.a.alloc(Binding, n + p.scope.env.len);
     for ([_][]Binding{ in, asked }) |env| @memcpy(env[n..], p.scope.env);
     for (f.generics, 0..) |g, i| {
-        params[i] = .{ .at = g.at, .name = g.name, .type = try skrys(c, g.at, "TypeId") };
-        types[i] = .{ .name = g.name, .can_be = switch (g.can_be) {
+        const can_be: Unit.OfType.CanBe = switch (g.can_be) {
             inline else => |x| @field(Unit.OfType.CanBe, @tagName(x)),
-        } };
-        const lends = g.can_be != .trait;
-        in[i] = .{ .name = g.name, .value = .{ .type = try c.typeOf(p, try skrys(c, g.at, if (lends) "AnyValue" else "Any"), null) }, .lent = lends };
-        asked[i] = .{ .name = g.name, .value = .{ .type = try c.intern(.{ .of = .{ .index = @intCast(i), .is_trait = !lends } }) }, .lent = lends };
+        };
+        params[i] = .{ .at = g.at, .name = g.name, .type = if (can_be == .@"fn") try shapeOf(c, g.at) else try skrys(c, g.at, "TypeId") };
+        types[i] = .{ .name = g.name, .can_be = can_be };
+        const lends = can_be == .any or can_be == .@"struct";
+        // Its implementer sees any function as `fn() void`, laid out the same
+        const stands_in = switch (can_be) {
+            .trait => try c.typeOf(p, try skrys(c, g.at, "Any"), null),
+            .@"fn" => try c.intern(.{ .function = .{ .params = &.{}, .ret = try c.intern(.void) } }),
+            .any, .@"struct" => try c.typeOf(p, try skrys(c, g.at, "AnyValue"), null),
+        };
+        in[i] = .{ .name = g.name, .value = .{ .type = stands_in }, .lent = lends };
+        asked[i] = .{ .name = g.name, .value = .{ .type = try c.intern(.{ .of = .{ .index = @intCast(i), .can_be = can_be } }) }, .lent = lends };
         for (f.generics[0..i]) |other| if (std.mem.eql(u8, other.name, g.name)) try c.fail(p.file, g.at, "{s} is there twice", .{g.name});
         for (f.params) |x| {
             if (std.mem.eql(u8, x.name, g.name)) try c.fail(p.file, x.at, "{s} is the function's own type parameter", .{g.name});
@@ -84,6 +91,13 @@ pub fn function(c: *Checker, p: Pending, f: Ast.Function) Error!struct { Pending
     var inner = p;
     inner.scope.env = asked;
     return .{ table, params, inner, types };
+}
+
+/// `*const Skry.FnShape`, which a `F: fn` passes in place of its `TypeId`.
+fn shapeOf(c: *Checker, at: u32) Error!*Ast.Type {
+    const t = try c.a.create(Ast.Type);
+    t.* = .{ .at = at, .kind = .{ .pointer = .{ .child = try skrys(c, at, "FnShape"), .constant = true } } };
+    return t;
 }
 
 fn skrys(c: *Checker, at: u32, name: []const u8) Error!*Ast.Type {
@@ -134,7 +148,7 @@ pub fn enter(c: *Checker, p: Pending, params: []const Ast.Generic) Error!Pending
     for (params, env, generics, 0..) |g, *b, *out, i| {
         const number = if (g.type) |t| try c.typeOf(p, t, null) else null;
         if (number) |n| if (c.resolved(n) != .int and c.resolved(n) != .usize) try c.fail(p.file, g.at, "a generic's number has to be a whole number, like N: usize", .{});
-        out.* = .{ .name = g.name, .number = number };
+        out.* = .{ .name = g.name, .number = number, .function = g.can_be == .@"fn" };
         b.* = .{ .name = g.name, .value = .{ .param = .{ .decl = id, .index = @intCast(i), .number = number != null } } };
     }
     c.decls.items[@backingInt(id)].generics = generics;
@@ -144,7 +158,7 @@ pub fn enter(c: *Checker, p: Pending, params: []const Ast.Generic) Error!Pending
 }
 
 /// A generic's parameter, from its source or, for another library's, its declaration.
-const Param = struct { name: []const u8, number: bool };
+const Param = struct { name: []const u8, number: bool, function: bool = false };
 
 fn paramsOf(c: *Checker, id: Unit.DeclId) Error![]const Param {
     const written: []const Ast.Generic = switch (c.pending.items[@backingInt(id)].item) {
@@ -156,13 +170,13 @@ fn paramsOf(c: *Checker, id: Unit.DeclId) Error![]const Param {
         .imported => {
             const given = c.decls.items[@backingInt(id)].generics;
             const out = try c.a.alloc(Param, given.len);
-            for (given, out) |g, *o| o.* = .{ .name = g.name, .number = g.number != null };
+            for (given, out) |g, *o| o.* = .{ .name = g.name, .number = g.number != null, .function = g.function };
             return out;
         },
         else => &.{},
     };
     const out = try c.a.alloc(Param, written.len);
-    for (written, out) |g, *o| o.* = .{ .name = g.name, .number = g.type != null };
+    for (written, out) |g, *o| o.* = .{ .name = g.name, .number = g.type != null, .function = g.can_be == .@"fn" };
     return out;
 }
 
@@ -188,6 +202,10 @@ pub fn instance(c: *Checker, p: Pending, at: u32, id: Unit.DeclId, args: []const
                     return c.intern(.void);
                 },
             };
+            if (param.function and !isFunction(c, t)) {
+                try c.fail(p.file, at, "{s} is a function type, like fn(a: u32) u32", .{param.name});
+                return c.intern(.void);
+            }
             out.* = .{ .type = t };
         } else {
             const e: *const Ast.Expr = switch (arg) {
@@ -212,6 +230,16 @@ pub fn instance(c: *Checker, p: Pending, at: u32, id: Unit.DeclId, args: []const
         }
     }
     return c.intern(.{ .decl = try made(c, id, lowered, p.file, at) });
+}
+
+/// Whether `t` is a function type, or stands for one.
+fn isFunction(c: *Checker, t: Unit.TypeId) bool {
+    return switch (c.resolved(t)) {
+        .function => true,
+        .of => |x| x.can_be == .@"fn",
+        .param => |x| c.decls.items[@backingInt(x.decl)].generics[x.index].function,
+        else => false,
+    };
 }
 
 /// The instance of `id` with `args`, added on first use, where `file` and `at` are.

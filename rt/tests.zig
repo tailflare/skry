@@ -62,10 +62,10 @@ fn symbol(by: i32, name: [*:0]const u8) callconv(.c) ?*anyopaque {
 
 /// Finds `add`, `counter` and `symbol` by their `At`'s number.
 const Finder = struct {
-    pub fn locate(_: *Finder, unit: R.Unit, decl: skry.String, attribute: u32) usize {
+    pub fn locate(_: *Finder, unit: R.Unit, decl: []const u8, attribute: u32) usize {
         var v: R.Value = undefined;
         var n: u64 = 0;
-        if (unit.argument(decl, attribute, .from("n"), &v) != .ok or unit.uint(v, &n) != .ok) return 0;
+        if (unit.argument(decl, attribute, "n", &v) != .ok or unit.uint(v, &n) != .ok) return 0;
         return switch (n) {
             1 => @intFromPtr(&add),
             2 => @intFromPtr(&counter),
@@ -85,13 +85,13 @@ const Loaded = struct {
 
     fn typeNamed(l: Loaded, name: []const u8) !R.Type {
         var t: R.Type = undefined;
-        try ok(l.unit.type_named(.from(name), &t));
+        try ok(l.unit.type_named(name, &t));
         return t;
     }
 
     fn field(l: Loaded, v: R.Value, name: []const u8) !R.Value {
         var out: R.Value = undefined;
-        try ok(l.unit.field(v, .from(name), &out));
+        try ok(l.unit.field(v, name, &out));
         return out;
     }
 
@@ -119,7 +119,7 @@ fn loaded() !Loaded {
     errdefer runtime.drop();
     const sources = [_]R.Source{.{ .path = .from("t.skry"), .text = .from(source) }};
     var problems: skry.String = .empty;
-    const unit = runtime.load(.from(&sources), .empty, .empty, &problems);
+    const unit = runtime.load(&sources, &.{}, &.{}, &problems);
     if (unit.table == null) {
         std.debug.print("{s}\n", .{problems.slice()});
         return error.LoadFailed;
@@ -132,7 +132,7 @@ test "a unit that fails to check says why" {
     defer runtime.drop();
     const sources = [_]R.Source{.{ .path = .from("bad.skry"), .text = .from("struct A { x: Missing }") }};
     var problems: skry.String = .empty;
-    try testing.expectEqual(null, runtime.load(.from(&sources), .empty, .empty, &problems).table);
+    try testing.expectEqual(null, runtime.load(&sources, &.{}, &.{}, &problems).table);
     try testing.expect(std.mem.indexOf(u8, problems.slice(), "bad.skry:1:") != null);
     try testing.expect(std.mem.indexOf(u8, problems.slice(), "Missing") != null);
 }
@@ -150,7 +150,7 @@ test "a unit uses a library given as its .skb" {
     const sources = [_]R.Source{.{ .path = .from("t.skry"), .text = .from("namespace T;\nstruct Uses { p: L.P, n: u8 }") }};
     const libraries = [_]R.Library{.{ .name = .from("L"), .skb = .from(text.written()) }};
     var problems: skry.String = .empty;
-    const unit = runtime.load(.from(&sources), .from(&libraries), .empty, &problems);
+    const unit = runtime.load(&sources, &libraries, &.{}, &problems);
     errdefer std.debug.print("{s}\n", .{problems.slice()});
     try testing.expect(unit.table != null);
     const l: Loaded = .{ .runtime = runtime, .unit = unit };
@@ -164,11 +164,11 @@ test "types and values by name" {
     const u = l.unit;
     const holder = try l.typeNamed("T.Holder");
     try testing.expectEqual(R.Kind.@"struct", u.kind(holder));
-    try testing.expectEqualStrings("T.Holder", u.type_name(holder).slice());
+    try testing.expectEqualStrings("T.Holder", u.type_name(holder));
     try testing.expectEqual(@sizeOf(Holder), u.size_of(holder));
     try testing.expectEqual(6, u.field_count(holder));
-    try testing.expectEqualStrings("mode", u.field_name(holder, 1).slice());
-    try testing.expectEqualStrings("on", u.member_name(try l.typeNamed("T.Mode"), 1).slice());
+    try testing.expectEqualStrings("mode", u.field_name(holder, 1));
+    try testing.expectEqualStrings("on", u.member_name(try l.typeNamed("T.Mode"), 1));
 
     var items = [_]u16{ 7, 8 };
     var next: Holder = std.mem.zeroes(Holder);
@@ -181,9 +181,9 @@ test "types and values by name" {
     try ok(u.set_int(x, 12));
     try testing.expectEqual(12, h.p.x);
     var out: R.Value = undefined;
-    try testing.expectEqual(R.Status.missing, u.field(try l.field(v, "p"), .from("z"), &out));
-    try testing.expectEqual(R.Status.wrong_kind, u.field(x, .from("x"), &out));
-    try testing.expectEqual(R.Status.missing, u.field(at(holder, 0), .from("p"), &out));
+    try testing.expectEqual(R.Status.missing, u.field(try l.field(v, "p"), "z", &out));
+    try testing.expectEqual(R.Status.wrong_kind, u.field(x, "x", &out));
+    try testing.expectEqual(R.Status.missing, u.field(at(holder, 0), "p", &out));
 
     var name: skry.String = .empty;
     try ok(u.member(try l.field(v, "mode"), &name));
@@ -191,7 +191,7 @@ test "types and values by name" {
     try ok(u.text(try l.field(v, "name"), &name));
     try testing.expectEqualStrings("hero", name.slice());
     var n: i64 = 0;
-    try ok(u.bits(try l.field(v, "flags"), .from("b"), &n));
+    try ok(u.bits(try l.field(v, "flags"), "b", &n));
     try testing.expectEqual(5, n);
 
     const list = try l.field(v, "items");
@@ -213,26 +213,26 @@ test "constants are held by the unit" {
     const u = l.unit;
     var v: R.Value = undefined;
     var x: f64 = 0;
-    try ok(u.constant(.from("T.origin"), &v));
+    try ok(u.constant("T.origin", &v));
     try ok(u.float(try l.field(v, "y"), &x));
     try testing.expectEqual(-1.5, x);
     var s: skry.String = .empty;
-    try ok(u.constant(.from("T.title"), &v));
+    try ok(u.constant("T.title", &v));
     try ok(u.text(v, &s));
     try testing.expectEqualStrings("hi", s.slice());
     var item: R.Value = undefined;
     var n: u64 = 0;
-    try ok(u.constant(.from("T.primes"), &v));
+    try ok(u.constant("T.primes", &v));
     try ok(u.element(v, 2, &item));
     try ok(u.uint(item, &n));
     try testing.expectEqual(5, n);
     // Declared inside a bitfield
     var bits: i64 = 0;
-    try ok(u.constant(.from("T.Flags.both"), &v));
-    try ok(u.bits(v, .from("b"), &bits));
+    try ok(u.constant("T.Flags.both", &v));
+    try ok(u.bits(v, "b", &bits));
     try testing.expectEqual(5, bits);
     try testing.expectEqual(1 | (5 << 1), @as(*const u8, @ptrFromInt(v.address)).*);
-    try ok(u.constant(.from("T.Flags.all"), &v));
+    try ok(u.constant("T.Flags.all", &v));
     try testing.expectEqual(0xff, @as(*const u8, @ptrFromInt(v.address)).*);
 }
 
@@ -241,9 +241,9 @@ test "located functions and statics through a locator" {
     defer l.deinit();
     const u = l.unit;
     var finder: Finder = .{};
-    try ok(l.runtime.set_locator(.from("At"), .from(&finder)));
+    try ok(l.runtime.set_locator("At", .from(&finder)));
     var f: R.Function = .none;
-    try ok(u.function(.from("T.add"), &f));
+    try ok(u.function("T.add", &f));
     var a: i32 = 40;
     var b: i32 = 2;
     var result: i32 = 0;
@@ -253,10 +253,10 @@ test "located functions and statics through a locator" {
 
     var v: R.Value = undefined;
     var n: u64 = 0;
-    try ok(u.static_named(.from("T.counter"), &v));
+    try ok(u.static_named("T.counter", &v));
     try ok(u.uint(v, &n));
     try testing.expectEqual(41, n);
-    try testing.expectEqual(R.Status.missing, u.function(.from("T.nothing"), &f));
+    try testing.expectEqual(R.Status.missing, u.function("T.nothing", &f));
 }
 
 test "fn values call their handler, and are dropped" {
@@ -309,7 +309,7 @@ test "what the readable check refuses isn't read, and copies are their own" {
     l.runtime.set_readable(.from(&refuse));
     var f: R.Value = undefined;
     const v = at(try l.typeNamed("T.Point"), @intFromPtr(&p));
-    try testing.expectEqual(R.Status.unreadable, u.field(v, .from("x"), &f));
+    try testing.expectEqual(R.Status.unreadable, u.field(v, "x", &f));
     l.runtime.set_readable(.none);
     try testing.expectEqual(1, try l.int(try l.field(v, "x")));
 
@@ -332,7 +332,7 @@ test "values read from JSON and written as it" {
     const text =
         \\{"p":{"x":3,"y":-1.5},"mode":"on","name":"example","items":[1,2],"flags":{"a":true,"b":5}}
     ;
-    const read = u.from_json(t, .from(text), &v, &problem);
+    const read = u.from_json(t, text, &v, &problem);
     try testing.expect(read.table != null);
     defer read.drop();
     const h: *const Holder = @ptrFromInt(v.address);
@@ -349,9 +349,9 @@ test "values read from JSON and written as it" {
     defer written.drop();
     try testing.expectEqualStrings(text, json.slice());
 
-    try testing.expectEqual(null, u.from_json(t, .from("{\"p\":{\"x\":\"no\"}}"), &v, &problem).table);
+    try testing.expectEqual(null, u.from_json(t, "{\"p\":{\"x\":\"no\"}}", &v, &problem).table);
     try testing.expectEqualStrings(".p.x: WrongKind", problem.slice());
-    try testing.expectEqual(null, u.from_json(t, .from("{\n,"), &v, &problem).table);
+    try testing.expectEqual(null, u.from_json(t, "{\n,", &v, &problem).table);
     try testing.expectEqualStrings("line 2: not JSON", problem.slice());
 }
 
@@ -360,17 +360,17 @@ test "a Loads namespace's functions come from its loader, per load" {
     defer l.deinit();
     const u = l.unit;
     var finder: Finder = .{};
-    try ok(l.runtime.set_locator(.from("At"), .from(&finder)));
+    try ok(l.runtime.set_locator("At", .from(&finder)));
     var f: R.Function = .none;
-    try testing.expectEqual(R.Status.wrong_kind, u.function(.from("T.Ops.scaled"), &f));
+    try testing.expectEqual(R.Status.wrong_kind, u.function("T.Ops.scaled", &f));
 
     var by: i32 = 3;
     var table: R.Table = .none;
-    try ok(u.load_table(.from("T.Ops"), &.{@ptrCast(&by)}, &table));
+    try ok(u.load_table("T.Ops", &.{@ptrCast(&by)}, &table));
     defer table.drop();
     try testing.expectEqual(3, scale);
-    try testing.expectEqual(R.Status.missing, table.function(.from("gone"), &f));
-    try ok(table.function(.from("T.Ops.scaled"), &f));
+    try testing.expectEqual(R.Status.missing, table.function("gone", &f));
+    try ok(table.function("T.Ops.scaled", &f));
     var x: i32 = 7;
     var result: i32 = 0;
     try ok(f.call(&.{@ptrCast(&x)}, &result));
@@ -378,38 +378,38 @@ test "a Loads namespace's functions come from its loader, per load" {
 
     by = 5;
     var again: R.Table = .none;
-    try ok(u.load_table(.from("T.Ops"), &.{@ptrCast(&by)}, &again));
+    try ok(u.load_table("T.Ops", &.{@ptrCast(&by)}, &again));
     defer again.drop();
     try testing.expectEqual(5, scale);
     var not: R.Table = .none;
-    try testing.expectEqual(R.Status.wrong_kind, u.load_table(.from("T.symbol"), &.{}, &not));
+    try testing.expectEqual(R.Status.wrong_kind, u.load_table("T.symbol", &.{}, &not));
 }
 
 test "attribute arguments by platform, one left out none" {
     const l = try loaded();
     defer l.deinit();
     const u = l.unit;
-    const add_ = skry.String.from("T.add");
+    const add_ = "T.add";
     try testing.expectEqual(3, u.attribute_count(add_));
-    try testing.expectEqualStrings("T.Tag", u.attribute_name(add_, 0).slice());
-    try testing.expectEqualStrings("T.At", u.attribute_name(add_, 1).slice());
-    try testing.expectEqualStrings("", u.attribute_name(add_, 3).slice());
+    try testing.expectEqualStrings("T.Tag", u.attribute_name(add_, 0));
+    try testing.expectEqualStrings("T.At", u.attribute_name(add_, 1));
+    try testing.expectEqualStrings("", u.attribute_name(add_, 3));
 
     var v: R.Value = undefined;
-    try ok(u.argument(add_, 0, .from("n"), &v));
+    try ok(u.argument(add_, 0, "n", &v));
     try testing.expectEqual(if (@import("builtin").cpu.arch == .x86) 7 else 8, try l.int(v));
     var again: R.Value = undefined;
-    try ok(u.argument(add_, 0, .from("n"), &again));
+    try ok(u.argument(add_, 0, "n", &again));
     try testing.expectEqual(v.address, again.address);
 
     var text: skry.String = .empty;
-    try ok(u.argument(add_, 2, .from("text"), &v));
+    try ok(u.argument(add_, 2, "text", &v));
     try ok(u.text(v, &text));
     try testing.expectEqualStrings("sums", text.slice());
-    try ok(u.argument(add_, 2, .from("more"), &v));
+    try ok(u.argument(add_, 2, "more", &v));
     try testing.expectEqual(R.Status.missing, u.some(v, &v));
-    try testing.expectEqual(R.Status.missing, u.argument(add_, 0, .from("other"), &v));
-    try testing.expectEqual(R.Status.missing, u.argument(add_, 5, .from("n"), &v));
+    try testing.expectEqual(R.Status.missing, u.argument(add_, 0, "other", &v));
+    try testing.expectEqual(R.Status.missing, u.argument(add_, 5, "n", &v));
 }
 
 test "an owner refuses calls once closed, and closing a parent closes its children" {
@@ -463,8 +463,8 @@ test "what a closing owner owes is settled gone, and only that" {
     paid.resolve(&n);
     runtime.close(&plugin);
     var got: u8 = 0;
-    try testing.expectEqual(api.Skry.Failure.gone, p.take(&got));
-    try testing.expectEqual(@as(api.Skry.Failure, @fromBackingInt(0)), q.take(&got));
+    try testing.expectError(error.gone, p.take(&got));
+    try q.take(&got);
     // Settling it late does nothing
     owed.resolve(&n);
 }
@@ -717,7 +717,7 @@ test "an explanation goes with what settles next, to whoever takes it" {
     t.join();
     try testing.expectEqualStrings("", rtz.explanation(runtime, error.NotFound));
     var got: u8 = 0;
-    try testing.expectEqual(api.Skry.Failure.internal, p.take(&got));
+    try testing.expectError(error.internal, p.take(&got));
     try testing.expectEqualStrings("", rtz.explanation(runtime, error.Other));
     try testing.expectEqualStrings("no apple here", rtz.explanation(runtime, error.NotFound));
     try testing.expectEqualStrings("", rtz.explanation(runtime, error.NotFound));

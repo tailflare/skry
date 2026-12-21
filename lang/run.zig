@@ -166,8 +166,7 @@ fn skbFolder(a: Allocator, io: std.Io, r: Run, loaded: library.Loaded, all: []co
     }
 }
 
-/// `u`, its files' paths from their library's folder, so a `.skb` is the same wherever it's made. `own` is the
-/// unit's own folder, and `folders` those of the libraries it uses.
+/// `u` with paths from each library's folder, so a `.skb` is the same anywhere.
 fn fromFolders(a: Allocator, u: *const Unit, own: []const u8, folders: []const []const u8) Allocator.Error!Unit {
     var out = u.*;
     const files = try a.dupe(Unit.File, u.files);

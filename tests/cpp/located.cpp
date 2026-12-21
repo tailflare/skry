@@ -17,7 +17,11 @@ static int32_t sum_found(uint32_t count, ...) {
     return total;
 }
 
+static uint32_t bump_found(Located::Manager *self, uint32_t by) { return self->id += by; }
+
 static uint32_t data[4] = { 0, 7, 0, 0 };
+static Located::Manager manager = { 7 };
+static Located::Manager *current = &manager;
 static int looked;
 static uintptr_t *twice_slot;
 
@@ -34,7 +38,11 @@ static uintptr_t by_sig(void *context, const char *name, const Located::Sig *whe
     }
     if (where->pattern.view() == "manager") {
         CHECK(std::strcmp(name, "Located.Manager.instance") == 0);
-        return *slot = reinterpret_cast<uintptr_t>(&data[1]);
+        return *slot = reinterpret_cast<uintptr_t>(&current);
+    }
+    if (where->pattern.view() == "bump") {
+        CHECK(std::strcmp(name, "Located.Manager.bump") == 0);
+        return *slot = reinterpret_cast<uintptr_t>(bump_found);
     }
     *slot = 1;
     return 0;
@@ -68,9 +76,15 @@ int main() {
     CHECK(Located::gone_find() == nullptr);
     CHECK(looked == 6);
 
-    CHECK(Located::Manager_instance().id == 7 && Located::Manager_instance_find() == &Located::Manager_instance());
+    CHECK(Located::Manager::instance()->id == 7 && Located::Manager::instance_find() == &current);
     CHECK(looked == 7);
-    CHECK(Located::Missing_instance_find() == nullptr);
+    CHECK(Located::Missing::instance_find() == nullptr && Located::Missing::instance() == nullptr);
+
+    // A struct's functions are its members
+    CHECK(Located::Manager::instance()->bump(2) == 9 && manager.id == 9);
+    CHECK(Located::Manager::bump_find() == &bump_found);
+    current = nullptr;
+    CHECK(Located::Manager::instance() == nullptr);
 
     CHECK(Located::sum(3, 1, 2, 3) == 6);
 

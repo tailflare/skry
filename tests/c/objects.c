@@ -26,8 +26,8 @@ static float box_volume(void *self, float depth) { return box_area(self) * depth
 static float box_solid_area(void *self) { return 6 * box_area(self); }
 
 static const Objects_Solid_Table box_table = {
-    .Objects_Named = { .name = box_name },
-    .Objects_Shape = { .area = box_area, .scale = box_scale },
+    .base_Objects_Named = { .name = box_name },
+    .base_Objects_Shape = { .area = box_area, .scale = box_scale },
     .volume = box_volume,
     .area = box_solid_area,
 };
@@ -48,6 +48,9 @@ static Objects_Shape api_find(void *self, const char *name) {
 
 static const Objects_Api_Table api_table = { .version = api_version, .shape = api_shape, .find = api_find };
 
+static int exported_api;
+OBJECTS_API(&exported_api, &api_table)
+
 /* A bus keeping the handler it's given, and dropping it when another comes. */
 typedef struct Bus {
     Skry_Fn_1u32bool handler;
@@ -67,7 +70,7 @@ static size_t stream_read(void *self, Skry_Slice_u8 into) {
     return into.len;
 }
 static void stream_drop(void *self) { (void)self; streams_dropped++; }
-static const Objects_Stream_Table stream_table = { .Skry_Owned = { .drop = stream_drop }, .read = stream_read };
+static const Objects_Stream_Table stream_table = { .base_Skry_Owned = { .drop = stream_drop }, .read = stream_read };
 static Objects_Stream bus_open(void *self) {
     Objects_Stream s = { self, &stream_table };
     return s;
@@ -99,7 +102,7 @@ static uint32_t countdown_each(void *self, Skry_Fn_1pcu32bool visit) {
 static bool visit_seven(void *self, const uint32_t *code) { (void)self; return *code == 7; }
 static const Skry_Fn_1pcu32bool_Table seven_table = { .drop = NULL, .call = visit_seven };
 static void countdown_drop(void *self) { ((Countdown *)self)->dropped = 1; }
-static const Objects_Source_u32_Table countdown_table = { .Skry_Owned = { .drop = countdown_drop }, .next = countdown_next, .left = countdown_left, .each = countdown_each };
+static const Objects_Source_u32_Table countdown_table = { .base_Skry_Owned = { .drop = countdown_drop }, .next = countdown_next, .left = countdown_left, .each = countdown_each };
 static Objects_Source_u32 feed_numbers(void *self) {
     Objects_Source_u32 s = { self, &countdown_table };
     return s;
@@ -158,6 +161,38 @@ static void shop_both(void *self, Skry_TypeId K, Skry_TypeId V, const Skry_AnyVa
 }
 static const Objects_Store_Table shop_table = { shop_cells, shop_same, shop_called, shop_pairs, shop_both };
 
+/* Sees every function as `void (void)`, and calls it as its shape says. */
+typedef uint64_t (*SumCall)(void *self, uint32_t a, double b, Objects_Pair pair);
+static uint64_t hooked_gave;
+static Skry_Result_Objects_Gone_Objects_Detour_fn0void hooked_add(void *self, const Skry_FnShape *F, void (*at)(void), Skry_Fn_0void detour) {
+    Skry_Result_Objects_Gone_Objects_Detour_fn0void got = { .value = { .original = NULL }, .error = Objects_Gone_Missing };
+    const Skry_ValueShape *p = F->params.ptr;
+    (void)self;
+    if (F->convention != Skry_Convention_c || F->params.len != 3 || p[0].kind != Skry_ValueKind_int || p[0].size != 4 || p[1].kind != Skry_ValueKind_float || p[2].kind != Skry_ValueKind_aggregate || p[2].size != sizeof(Objects_Pair) || F->result.size != 8) return got;
+    Objects_Pair pair = { 0 };
+    pair.value = 3;
+    hooked_gave = ((SumCall)(void (*)(void))detour.table->call)(detour.self, 2, 0.5, pair);
+    if (!at) return got;
+    got.value.original = at;
+    got.value.on = true;
+    got.error = 0;
+    return got;
+}
+static Objects_Gone hooked_fill(void *self, const Skry_FnShape *F, void (*at)(void), Objects_Detour_fn0void *into) {
+    (void)self;
+    (void)F;
+    if (!at) return Objects_Gone_Missing;
+    into->original = at;
+    into->on = true;
+    return 0;
+}
+static uint32_t hooked_shaped(void *self, const Skry_FnShape *F) { (void)self; return (uint32_t)F->params.len; }
+static const Objects_Detours_Table hooked_table = { hooked_add, hooked_fill, hooked_shaped };
+
+static uint64_t sum(uint32_t a, double b, Objects_Pair pair) { return a + (uint64_t)(b * 10) + pair.value; }
+static uint64_t adds(void *self, uint32_t a, double b, Objects_Pair pair) { return *(uint64_t *)self + sum(a, b, pair); }
+static const Skry_Fn_0void_Table adds_table = { NULL, (void (*)(void *))(void (*)(void))adds };
+
 /* Handlers: one counting codes, owned, and one that's borrowed. */
 typedef struct Counting {
     uint32_t seen;
@@ -197,6 +232,7 @@ int main(void) {
     CHECK(Objects_Shape_area(Objects_Api_shape(api)) == 1);
     CHECK(Objects_Api_find(api, "box").table != NULL);
     CHECK(Objects_Api_find(api, "nothing").table == NULL);
+    CHECK(objects_api().self == &exported_api && objects_api().table == &api_table);
 
     Objects_Holder holder = { shape, { 0 } };
     CHECK(holder.maybe.table == NULL && Objects_Shape_area(holder.shape) == 9);
@@ -283,6 +319,18 @@ int main(void) {
     Objects_Suit suit = Objects_Suit_hearts;
     Objects_Store_both(shop, Objects_Cell_skry_type, Objects_Suit_skry_type, (const Skry_AnyValue *)&cell, (const Skry_AnyValue *)&suit, NULL, (Skry_AnyValue *)&back);
     CHECK(back.wide == 9 && !Objects_Store_pairs(shop, Objects_Cell_skry_type, Objects_Suit_skry_type).table);
+
+    /* Generic functions over function types, passed the type's shape */
+    Objects_Detours hooks = { NULL, &hooked_table };
+    uint64_t base = 100;
+    Skry_Fn_0void detour = { &base, &adds_table };
+    Skry_Result_Objects_Gone_Objects_Detour_fn0void hooked = Objects_Detours_add(hooks, &Objects_Sum_shape, (void (*)(void))sum, detour);
+    CHECK(hooked.error == 0 && hooked.value.original == (void (*)(void))sum && hooked.value.on && hooked_gave == 110);
+    CHECK(Objects_Detours_add(hooks, &Objects_Sum_shape, NULL, detour).error == Objects_Gone_Missing);
+    Objects_Detour_fn0void filled = { .original = NULL };
+    CHECK(Objects_Detours_fill(hooks, &Objects_Sum_shape, (void (*)(void))sum, &filled) == 0 && filled.original == (void (*)(void))sum && filled.on);
+    CHECK(Objects_Detours_fill(hooks, &Objects_Sum_shape, NULL, &filled) == Objects_Gone_Missing);
+    CHECK(Objects_Detours_shaped(hooks, &Objects_Sum_shape) == 3 && Objects_Detours_shaped(hooks, &Objects_Handler_shape) == 1);
     CHECK(strcmp(Objects_Jobs_skry_hash, "a7aed566a15dd5a2") == 0);
 
     if (!failed) puts("ok");

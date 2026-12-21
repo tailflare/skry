@@ -29,13 +29,34 @@ const Cube = struct {
     }
 };
 
+const Exported = struct {
+    cube: Cube = .{ .side = 1 },
+
+    pub fn version() u32 {
+        return 3;
+    }
+
+    pub fn shape(e: *Exported) Objects.Shape {
+        return .from(&e.cube);
+    }
+
+    pub fn find(e: *Exported, name: [*:0]const u8) Objects.Shape {
+        return if (std.mem.orderZ(u8, name, "cube") == .eq) e.shape() else .none;
+    }
+};
+
+var exported: Exported = .{};
+
+comptime {
+    Objects.api.give(&exported);
+}
+
 const Reader = struct {
     dropped: u32 = 0,
 
-    pub fn read(_: *Reader, into: skry.Slice(u8)) usize {
-        const bytes = into.slice();
-        @memcpy(bytes, "skry"[0..bytes.len]);
-        return bytes.len;
+    pub fn read(_: *Reader, into: []u8) usize {
+        @memcpy(into, "skry"[0..into.len]);
+        return into.len;
     }
 
     pub fn drop(r: *Reader) void {
@@ -86,13 +107,13 @@ const Numbers = struct {
     }
 };
 
-/// Like `mark`, with Zig's own optional.
-fn markPlainly(_: Objects.Tag, _: u32, maybe: skry.Opt(Objects.Tag)) ?Objects.Tag {
-    return maybe.get();
+/// Like `mark`, giving Skry's own optional.
+fn markPlainly(_: Objects.Tag, n: u32, maybe: ?Objects.Tag) skry.Opt(Objects.Tag) {
+    return if (n == 7) .from(maybe) else .none;
 }
 
-fn mark(_: Objects.Tag, n: u32, maybe: skry.Opt(Objects.Tag)) skry.Opt(Objects.Tag) {
-    return if (n == 7) maybe else .none;
+fn mark(_: Objects.Tag, n: u32, maybe: ?Objects.Tag) ?Objects.Tag {
+    return if (n == 7) maybe else null;
 }
 
 fn isSeven(code: u32) bool {
@@ -140,7 +161,7 @@ const Shelf = struct {
 fn Cells(comptime T: type) type {
     return struct {
         all_: [4]T,
-        read: ?skry.Opt(T) = null,
+        read: ??T = null,
 
         const Self = @This();
 
@@ -162,24 +183,24 @@ fn Cells(comptime T: type) type {
             return if (at < 4) c.all_[at] else if (at == 4) null else error.Missing;
         }
 
-        pub fn first(c: *Self, other: skry.Opt(T)) T {
-            return other.get() orelse c.all_[0];
+        pub fn first(c: *Self, other: ?T) T {
+            return other orelse c.all_[0];
         }
 
         pub fn each(c: *Self, visit: anytype) u32 {
-            for (c.all_, 0..) |x, i| if (!visit.call(.{ @as(u32, @intCast(i)), skry.Opt(T).from(x) })) return @intCast(i);
-            return if (visit.call(.{ 4, skry.Opt(T).none })) 5 else 4;
+            for (c.all_, 0..) |x, i| if (!visit.call(.{ @as(u32, @intCast(i)), x })) return @intCast(i);
+            return if (visit.call(.{ 4, null })) 5 else 4;
         }
 
         pub fn map(c: *Self, read: anytype, write: anytype) void {
             c.read = read.call(.{2});
-            if (write.table != null) write.call(.{ 2, c.all_[2] }).check() catch {
-                c.read = .none;
+            if (write.table != null) write.call(.{ 2, c.all_[2] }) catch {
+                c.read = @as(?T, null);
             };
         }
 
-        pub fn all(c: *Self) skry.ConstSlice(T) {
-            return .from(&c.all_);
+        pub fn all(c: *Self) []const T {
+            return &c.all_;
         }
     };
 }
@@ -189,13 +210,13 @@ const Last = struct {
     key: Objects.Cell = .{ .wide = 0 },
     last: ?Objects.Suit = null,
 
-    pub fn swap(l: *Last, key: Objects.Cell, value: skry.Opt(Objects.Suit)) ?Objects.Suit {
-        defer l.* = .{ .key = key, .last = value.get() };
+    pub fn swap(l: *Last, key: Objects.Cell, value: ?Objects.Suit) ?Objects.Suit {
+        defer l.* = .{ .key = key, .last = value };
         return l.last;
     }
 
     pub fn each(l: *Last, visit: anytype) void {
-        visit.call(.{ l.key, if (l.last) |x| skry.Opt(Objects.Suit).from(x) else skry.Opt(Objects.Suit).none });
+        visit.call(.{ l.key, l.last });
     }
 };
 
@@ -234,14 +255,14 @@ const Seen = struct {
     sum: u64 = 0,
     written: u64 = 0,
 
-    fn visit(s: *Seen, at: u32, value: skry.Opt(Objects.Cell)) bool {
-        const x = value.get() orelse return at != 4;
+    fn visit(s: *Seen, at: u32, value: ?Objects.Cell) bool {
+        const x = value orelse return at != 4;
         s.sum += x.wide;
         return true;
     }
 
-    fn pair(s: *Seen, key: Objects.Cell, value: skry.Opt(Objects.Suit)) void {
-        s.written = if (value.get() == .hearts) key.wide else 0;
+    fn pair(s: *Seen, key: Objects.Cell, value: ?Objects.Suit) void {
+        s.written = if (value == .hearts) key.wide else 0;
     }
 
     fn read(_: *Seen, at: u32) ?Objects.Cell {
@@ -259,28 +280,82 @@ fn generics() !void {
     const cells = store.cells(Objects.Cell);
     if (!std.mem.eql(u8, s.asked.name.slice(), "Objects.Cell")) return error.Asked;
     if (store.cells(Objects.Pair).table != null) return error.Other;
-    try cells.set(1, .{ .wide = 1 << 40, .narrow = 5 }).check();
-    if (cells.set(4, .{ .wide = 0 }) != .Missing) return error.Set;
-    const raw = cells.raw(1).get().?;
-    if (raw.wide != 1 << 40 or raw.narrow != 5 or cells.raw(4).has) return error.Raw;
-    if ((try cells.take(3).get()).wide != 4) return error.Take;
-    if (cells.take(4).get()) |_| return error.Take else |err| if (err != error.Missing) return err;
-    if ((try cells.find(0).get()).get().?.wide != 1 or (try cells.find(4).get()).has) return error.Find;
-    if (cells.find(5).get()) |_| return error.Find else |err| if (err != error.Missing) return err;
-    if (cells.first(.none).wide != 1 or cells.first(.from(Objects.Cell{ .wide = 8 })).wide != 8) return error.First;
+    try cells.set(1, .{ .wide = 1 << 40, .narrow = 5 });
+    if (cells.set(4, .{ .wide = 0 })) |_| return error.Set else |err| if (err != error.Missing) return err;
+    const raw = cells.raw(1).?;
+    if (raw.wide != 1 << 40 or raw.narrow != 5 or cells.raw(4) != null) return error.Raw;
+    if ((try cells.take(3)).wide != 4) return error.Take;
+    if (cells.take(4)) |_| return error.Take else |err| if (err != error.Missing) return err;
+    if ((try cells.find(0)).?.wide != 1 or (try cells.find(4)) != null) return error.Find;
+    if (cells.find(5)) |_| return error.Find else |err| if (err != error.Missing) return err;
+    if (cells.first(null).wide != 1 or cells.first(.{ .wide = 8 }).wide != 8) return error.First;
     var seen: Seen = .{};
     if (cells.each(.init(&seen, Seen.visit)) != 4 or seen.sum != 8 + (1 << 40)) return error.Each;
     cells.map(.init(&seen, Seen.read), .init(&seen, Seen.write));
-    if (s.of.read.?.get().?.narrow != 9 or seen.written != 5) return error.Map;
+    if (s.of.read.?.?.narrow != 9 or seen.written != 5) return error.Map;
     cells.map(.init(&seen, Seen.read), .none);
-    if (cells.all().slice()[1].narrow != 5) return error.All;
-    if (store.same(Objects.Suit, .hearts, .none) != .hearts or store.same(Objects.Cell, .{ .wide = 1 }, .from(Objects.Cell{ .wide = 2 })).wide != 2) return error.Same;
-    if (!std.mem.eql(u8, store.called(Objects.Suit, .clubs).slice(), "Objects.Suit")) return error.Called;
-    if (store.both(Objects.Cell, Objects.Suit, .{ .wide = 6 }, .clubs, .none).wide != 6) return error.Both;
+    if (cells.all()[1].narrow != 5) return error.All;
+    if (store.same(Objects.Suit, .hearts, null) != .hearts or store.same(Objects.Cell, .{ .wide = 1 }, .{ .wide = 2 }).wide != 2) return error.Same;
+    if (!std.mem.eql(u8, store.called(Objects.Suit, .clubs), "Objects.Suit")) return error.Called;
+    if (store.both(Objects.Cell, Objects.Suit, .{ .wide = 6 }, .clubs, null).wide != 6) return error.Both;
     const pairs = store.pairs(Objects.Cell, Objects.Suit);
-    if (store.pairs(Objects.Pair, Objects.Cell).table != null or pairs.swap(.{ .wide = 7 }, .from(.hearts)).has) return error.Pairs;
+    if (store.pairs(Objects.Pair, Objects.Cell).table != null or pairs.swap(.{ .wide = 7 }, .hearts) != null) return error.Pairs;
     pairs.each(.init(&seen, Seen.pair));
-    if (seen.written != 7 or pairs.swap(.{ .wide = 0 }, .none).get() != .hearts) return error.Pair;
+    if (seen.written != 7 or pairs.swap(.{ .wide = 0 }, null) != .hearts) return error.Pair;
+}
+
+/// Sees every function as `fn() void`, and calls it as its shape says.
+const Hooked = struct {
+    gave: u64 = 0,
+
+    pub fn add(h: *Hooked, F: *const unit.Skry.FnShape, at: ?*const fn () callconv(.c) void, detour: anytype) skry.Result(Objects.Gone, Objects.Detour(fn () callconv(.c) void)) {
+        const p = F.params.slice();
+        if (F.convention != .c or p.len != 3 or p[0].kind != .int or p[0].size != 4 or p[1].kind != .float or p[2].kind != .aggregate or p[2].size != @sizeOf(Objects.Pair) or F.result.kind != .int or F.result.size != 8) return .from(error.Missing);
+        const call: *const fn (?*anyopaque, u32, f64, Objects.Pair) callconv(.c) u64 = @ptrCast(detour.table.?.call);
+        h.gave = call(detour.self, 2, 0.5, .{ .value = 3 });
+        return .from(Objects.Detour(fn () callconv(.c) void){ .original = at orelse return .from(error.Missing), .on = true });
+    }
+
+    pub fn fill(_: *Hooked, _: *const unit.Skry.FnShape, at: ?*const fn () callconv(.c) void, into: *Objects.Detour(fn () callconv(.c) void)) Objects.Gone {
+        into.* = .{ .original = at orelse return .Missing, .on = true };
+        return @fromBackingInt(@intCast(0));
+    }
+
+    pub fn shaped(_: *Hooked, F: *const unit.Skry.FnShape) u32 {
+        return @intCast(F.params.len);
+    }
+};
+
+fn sum(a: u32, b: f64, pair: Objects.Pair) callconv(.c) u64 {
+    return a + @as(u64, @intFromFloat(b * 10)) + pair.value;
+}
+
+fn plainSum(a: u32, b: f64, pair: Objects.Pair) u64 {
+    return sum(a, b, pair);
+}
+
+const Adds = struct {
+    base: u64,
+
+    fn add(x: *Adds, a: u32, b: f64, pair: Objects.Pair) u64 {
+        return x.base + sum(a, b, pair);
+    }
+};
+
+fn detours() !void {
+    var h: Hooked = .{};
+    const d: Objects.Detours = .from(&h);
+    var adds: Adds = .{ .base = 100 };
+    const got = try d.add(Objects.Sum, &sum, .init(&adds, Adds.add));
+    if (got.original != &sum or !got.on or h.gave != 110) return error.Detour;
+    _ = try d.add(Objects.Sum, &sum, .from(plainSum));
+    if (h.gave != 10) return error.Plain;
+    if (d.add(Objects.Sum, null, .from(plainSum))) |_| return error.Null else |e| if (e != error.Missing) return e;
+    var filled: Objects.Detour(Objects.Sum) = undefined;
+    try d.fill(Objects.Sum, &sum, &filled);
+    if (filled.original != &sum or !filled.on) return error.Filled;
+    if (d.fill(Objects.Sum, null, &filled)) |_| return error.Null else |e| if (e != error.Missing) return e;
+    if (d.shaped(Objects.Sum) != 3 or d.shaped(fn () callconv(.c) void) != 0) return error.Shaped;
 }
 
 const Jobs = struct {
@@ -350,10 +425,13 @@ pub fn main() !void {
     if (!std.mem.eql(u8, std.mem.span(solid.name()), "cube")) return error.Name;
     if (solid.asShape().area() != 96) return error.Base;
 
+    const given = @extern(Objects.api.Fn, .{ .name = Objects.api.name })();
+    if (given.self != @as(*anyopaque, &exported) or given.shape().area() != 6 or given.find("none").table != null) return error.Entry;
+
     var reader: Reader = .{};
     const stream = Objects.Stream.from(&reader);
     var buffer: [3]u8 = undefined;
-    if (stream.read(.from(&buffer)) != 3 or buffer[2] != 'r') return error.Read;
+    if (stream.read(&buffer) != 3 or buffer[2] != 'r') return error.Read;
     stream.asOwned().drop();
     stream.drop();
     if (reader.dropped != 2) return error.Drop;
@@ -369,11 +447,9 @@ pub fn main() !void {
 
     const marks: Objects.Marks = .{ .mark = .from(mark) };
     const tag: Objects.Tag = .{};
-    const tagged: skry.Opt(Objects.Tag) = .from(tag);
-    const untagged: skry.Opt(Objects.Tag) = .none;
-    if (marks.mark.call(.{ tag, 7, tagged }).get() == null or marks.mark.call(.{ tag, 7, untagged }).get() != null) return error.Empty;
+    if (marks.mark.call(.{ tag, 7, tag }) == null or marks.mark.call(.{ tag, 7, null }) != null) return error.Empty;
     const plain: Objects.Marks = .{ .mark = .from(markPlainly) };
-    if (plain.mark.call(.{ tag, 7, tagged }).get() == null or plain.mark.call(.{ tag, 7, untagged }).get() != null) return error.Plain;
+    if (plain.mark.call(.{ tag, 7, tag }) == null or plain.mark.call(.{ tag, 6, tag }) != null) return error.Plain;
 
     var events: Objects.Events = undefined;
     events.handler = .from(isSeven);
@@ -420,17 +496,17 @@ pub fn main() !void {
     const counted = api.count();
     counted.then(.init(&ran, Ran.hit), .none);
     var got: u32 = 0;
-    try counted.take(&got).check();
+    try counted.take(&got);
     if (ran.n != 1 or !counted.settled() or got != 5) return error.Take;
     counted.drop();
     if (!jobs.counting.dropped) return error.Drop;
     const finished = api.finish();
-    try finished.take().check();
+    try finished.take();
     if (!finished.cancel() or !jobs.finishing.dropped) return error.Cancel;
 
     // Failing, where `check` gives a Zig error
     jobs.counting = .{ .value = 5, .fails = true };
-    if (api.count().take(&got).check()) |_| return error.Failed else |err| if (err != error.gone) return error.Failed;
+    if (api.count().take(&got)) |_| return error.Failed else |err| if (err != error.gone) return error.Failed;
 
     // Generic functions with a trait
     var keeps: Shelf = .{};
@@ -438,10 +514,11 @@ pub fn main() !void {
     var one: Cube = .{ .side = 2 };
     if (!shelf.put(Objects.Solid, .from(&one), 4) or !std.mem.eql(u8, keeps.of.name.slice(), "Objects.Solid")) return error.Put;
     if (shelf.get(Objects.Solid).area() != 24 or shelf.get(Objects.Bus).table != null) return error.Get;
-    if ((try shelf.find(Objects.Solid, 4).get()).volume(3) != 12) return error.Find;
-    if (shelf.find(Objects.Bus, 4).get()) |_| return error.Found else |err| if (err != error.Missing) return error.Found;
+    if ((try shelf.find(Objects.Solid, 4)).volume(3) != 12) return error.Find;
+    if (shelf.find(Objects.Bus, 4)) |_| return error.Found else |err| if (err != error.Missing) return error.Found;
 
     try generics();
+    try detours();
 
     // What `skry hash` says for it
     if (!std.mem.eql(u8, Objects.Jobs.skry_hash, "a7aed566a15dd5a2")) return error.Hash;

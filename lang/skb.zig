@@ -1,5 +1,4 @@
-//! A library's unit as `.skb`: `SKB`, a version, then its JSON compressed. Other libraries' declarations are only
-//! names and hashes, and their files have no text. Reading one fills those in from the `.skb` of each it uses.
+//! A library's unit as `.skb`: `SKB`, a version, then its JSON compressed.
 
 const std = @import("std");
 const Unit = @import("Unit.zig");
@@ -69,8 +68,7 @@ pub const Library = struct { name: []const u8, text: []const u8 };
 
 pub const Error = json.ReadError || check.Error || error{Failed};
 
-/// Reads `text`, the `.skb` of a library, with the declarations of those it uses from `libraries`, into `a`. If it
-/// fails, `problem` says why.
+/// Reads `text`, a library's `.skb`, with what it uses from `libraries`.
 pub fn read(a: Allocator, text: []const u8, libraries: []const Library, problem: *[]const u8) Error!Unit {
     var r: Reader = .{ .a = a, .libraries = libraries, .problem = problem };
     return r.unitOf(text);

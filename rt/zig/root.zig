@@ -38,20 +38,6 @@ pub fn make(rt: Runtime, comptime P: type) error{OutOfMemory}!Pair(P) {
     return .{ .promise = .{ .self = p.self, .table = @ptrCast(p.table) }, .resolver = resolver };
 }
 
-/// A `P` that's already done. What `value` points at has to outlive it, or use `holding`.
-pub fn settled(rt: Runtime, comptime P: type, value: Value(P)) error{OutOfMemory}!P {
-    const pair = try make(rt, P);
-    resolve(pair.resolver, value);
-    return pair.promise;
-}
-
-/// A `P` that already failed.
-pub fn failed(rt: Runtime, comptime P: type, failure: Skry.Failure) error{OutOfMemory}!P {
-    const pair = try make(rt, P);
-    pair.resolver.fail(failure);
-    return pair.promise;
-}
-
 /// Settles with `value`, or `{}` for a `Skry.Done`.
 pub fn resolve(r: Resolver, value: anytype) void {
     const none: u8 = 0;
@@ -75,8 +61,23 @@ fn holdAlloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize
     return @ptrCast(r.hold(len, alignment.toByteUnits()));
 }
 
+/// What awaiting a `P` gives, in Zig's types: a result's own errors join the promise's.
+pub fn Awaited(comptime P: type, comptime E: type) type {
+    const I = api.skry.Idiom(Value(P));
+    return switch (@typeInfo(I)) {
+        .error_union => |u| (Failure || E || u.error_set)!u.payload,
+        else => (Failure || E)!I,
+    };
+}
+
+/// Whether `err` is the promise's own, a `Failure`, cancel or timeout, not its result's.
+pub fn isFailure(err: anyerror) bool {
+    inline for (@typeInfo(Failure || error{ Canceled, Timeout }).error_set.error_names.?) |name| if (err == @field(anyerror, name)) return true;
+    return false;
+}
+
 /// Waits for `p` and gives its result. What that points at lasts until the task's next take. Cancelling cancels `p` too.
-pub fn await(io: std.Io, p: anytype) (Failure || error{Canceled})!Value(@TypeOf(p)) {
+pub fn await(io: std.Io, p: anytype) Awaited(@TypeOf(p), error{Canceled}) {
     return awaitFor(io, p, .none) catch |err| switch (err) {
         error.Timeout => unreachable,
         else => |e| e,
@@ -84,7 +85,7 @@ pub fn await(io: std.Io, p: anytype) (Failure || error{Canceled})!Value(@TypeOf(
 }
 
 /// Like `await`, but gives up after `timeout` and cancels `p`.
-pub fn awaitFor(io: std.Io, p: anytype, timeout: std.Io.Timeout) (Failure || error{ Canceled, Timeout })!Value(@TypeOf(p)) {
+pub fn awaitFor(io: std.Io, p: anytype, timeout: std.Io.Timeout) Awaited(@TypeOf(p), error{ Canceled, Timeout }) {
     if (p.table == null) return error.gone;
     if (!p.settled()) {
         const Waiting = struct {
@@ -106,10 +107,10 @@ pub fn awaitFor(io: std.Io, p: anytype, timeout: std.Io.Timeout) (Failure || err
         };
     }
     defer p.drop();
-    if (@TypeOf(p) == Skry.Done) return p.take().check();
+    if (@TypeOf(p) == Skry.Done) return p.take();
     var out: Value(@TypeOf(p)) = undefined;
-    try p.take(&out).check();
-    return out;
+    try p.take(&out);
+    return api.skry.idiom(out);
 }
 
 /// Gives `err` back after saying why. The next promise this task settles passes it on.
@@ -117,18 +118,18 @@ pub fn explain(rt: Runtime, err: anytype, comptime fmt: []const u8, args: anytyp
     // The runtime frees it, so use its memory
     const made = rt.blob(@intCast(std.fmt.count(fmt, args)));
     if (made.owner.table == null) {
-        rt.explain(.from(@errorName(err)), .empty);
+        rt.explain(@errorName(err), "");
         return err;
     }
     defer made.owner.drop();
     const why = std.fmt.bufPrint(@constCast(made.bytes.slice()), fmt, args) catch unreachable;
-    rt.explain(.from(@errorName(err)), .from(why));
+    rt.explain(@errorName(err), why);
     return err;
 }
 
 /// Why this task's call failed with `err`, or empty. Lasts until the next call.
 pub fn explanation(rt: Runtime, err: anyerror) []const u8 {
-    return rt.explanation(.from(@errorName(err))).slice();
+    return rt.explanation(@errorName(err));
 }
 
 const closed_bit: u32 = 1 << 31;

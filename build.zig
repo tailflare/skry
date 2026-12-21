@@ -197,7 +197,6 @@ pub fn build(b: *std.Build) void {
         .{ "cpp-calls-linked", "calls", &.{hpp.of(b, cli, "calls", true)}, &.{}, true },
         .{ "cpp-located", "located", &.{hpp.of(b, cli, "located", false)}, &.{}, true },
         .{ "cpp-objects", "objects", &.{hpp.of(b, cli, "objects", false)}, &.{}, true },
-        .{ "cpp-objects-20", "objects", &.{hpp.of(b, cli, "objects", false)}, &.{"-std=c++20"}, true },
         .{ "cpp-targets", "targets", &.{hpp.of(b, cli, "targets", false)}, &.{}, true },
         .{ "cpp-stack", "stack", &.{hpp.of(b, cli, "stack", true)}, &.{}, true },
         .{ "cpp-clash", "clash", &.{hpp.of(b, cli, "clash", false)}, &.{}, true },
@@ -210,6 +209,11 @@ pub fn build(b: *std.Build) void {
     for (on[0..if (x86) 2 else 1]) |t| {
         const obj = b.addObject(.{ .name = "types", .root_module = cModule(b, t, optimize, "tests/c/types.c", &.{types}, &.{}) });
         tests.dependOn(&obj.step);
+        // Tail arrays are an extension C++ compilers have, and a union may be left out
+        const as_cpp = b.createModule(.{ .target = t, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+        for ([_]std.Build.LazyPath{ objects, rt_h, types }) |h| as_cpp.addIncludePath(h.dirname());
+        as_cpp.addCSourceFile(.{ .file = b.path("tests/c/as_cpp.cpp"), .flags = &.{ "-std=c++20", "-Wall", "-Wextra", "-pedantic", "-Werror", "-Wno-unused-function", "-Wno-zero-length-array", "-Wno-missing-field-initializers" } });
+        tests.dependOn(&b.addObject(.{ .name = "as_cpp", .root_module = as_cpp }).step);
         const windows = t.result.os.tag == .windows;
         const skry_types = b.createModule(.{ .root_source_file = zig_skry, .target = t, .optimize = optimize });
         const with_skry: []const std.Build.Module.Import = &.{.{ .name = "skry", .module = skry_types }};
@@ -327,7 +331,7 @@ pub fn build(b: *std.Build) void {
         } }) });
         for ([_]struct { []const u8, *std.Build.Module }{
             .{ "c-rt", cModule(b, t, optimize, "tests/c/rt.c", &.{rt_h}, &.{}) },
-            .{ "cpp-rt", cppModule(b, t, optimize, "tests/cpp/rt.cpp", skry_hpp, &.{ rt_hpp, b.path("rt/cpp/skry_rt.hpp") }, &.{"-std=c++20"}) },
+            .{ "cpp-rt", cppModule(b, t, optimize, "tests/cpp/rt.cpp", skry_hpp, &.{ rt_hpp, b.path("rt/cpp/skry_rt.hpp") }, &.{}) },
         }) |rt_test| {
             rt_test[1].linkLibrary(rt_lib);
             const run = b.addRunArtifact(b.addExecutable(.{ .name = rt_test[0], .root_module = rt_test[1] }));
@@ -527,8 +531,7 @@ pub const Reflect = struct {
     name: []const u8 = "reflected.skry",
 };
 
-/// Writes a program's own Zig types as Skry, for `withReflected`: `skry zig reflect`'s program, built for the host
-/// with `r.modules` and run. `skry` has to be built for the host.
+/// Writes a program's own Zig types as Skry, built with `r.modules` and run on the host.
 pub fn reflect(b: *std.Build, skry: *std.Build.Step.Compile, r: Reflect) std.Build.LazyPath {
     const gen = b.addRunArtifact(skry);
     gen.addArgs(&.{ "zig", "reflect" });
@@ -855,7 +858,7 @@ fn cppModule(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.O
     const m = b.createModule(.{ .target = t, .optimize = optimize, .link_libc = true, .link_libcpp = !msvc });
     m.addIncludePath(skry_hpp.dirname());
     for (headers) |h| m.addIncludePath(h.dirname());
-    const base: []const []const u8 = &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror" };
+    const base: []const []const u8 = &.{ "-std=c++23", "-Wall", "-Wextra", "-Werror" };
     // Zig passes `-nostdinc++` there, as it has no libc++
     const extra: []const []const u8 = if (msvc) &.{"-Wno-unused-command-line-argument"} else &.{};
     m.addCSourceFile(.{ .file = b.path(source), .flags = std.mem.concat(b.allocator, []const u8, &.{ base, extra, flags }) catch @panic("OOM") });

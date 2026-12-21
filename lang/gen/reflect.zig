@@ -1,5 +1,4 @@
-//! `skry zig reflect`: a Zig program that writes a program's own types as Skry, to fill extern declarations.
-//! Built with the modules the types are in and run, it writes a file to copy into the library.
+//! `skry zig reflect`: a Zig program writing a program's own types as Skry, filling externs.
 
 const std = @import("std");
 const Writer = std.Io.Writer;

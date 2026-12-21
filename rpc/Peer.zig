@@ -534,7 +534,7 @@ fn replyValue(p: *Peer, id: u64, x: Value) Error!void {
         if ((e.int() catch 0) != 0) {
             const name = (e.member() catch null) orelse "Unexpected";
             // Why it failed, set when we took the promise
-            const why = p.rt.explanation(.from(name)).slice();
+            const why = p.rt.explanation(name);
             return p.replyError(id, -32000, name, if (why.len > 0) why else null);
         }
         given = x.payload() catch unreachable;
@@ -833,7 +833,7 @@ fn onReply(p: *Peer, id: u64, obj: std.json.ObjectMap) Error!void {
                 if ((x.failure() catch unreachable).setMember(n)) |_| {
                     outcome = .{ .value = x };
                     // Settling passes this on to whoever takes the result
-                    if (stringField(fields, "explanation")) |why| p.rt.explain(.from(n), .from(why));
+                    if (stringField(fields, "explanation")) |why| p.rt.explain(n, why);
                 } else |_| {}
             } else |_| {};
         };

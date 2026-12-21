@@ -1,8 +1,9 @@
-// skry_rt for C++20: make promises, `co_await` them, and use owners.
+// skry_rt for C++23: make promises, `co_await` them, return them from coroutines, and use owners.
 
 #pragma once
 
 #include <atomic>
+#include <expected>
 #include <string_view>
 
 #include "skryrt.hpp"
@@ -11,6 +12,23 @@
 #if defined(__cpp_impl_coroutine)
 #  include <coroutine>
 #endif
+
+namespace Skry {
+
+// Why an awaited result has no value: the promise's `Failure`, or the result's own error.
+template <class E> struct Error {
+    Failure failure{};
+    E error{};
+
+    friend constexpr bool operator==(const Error &x, Failure f) { return x.failure == f; }
+    friend constexpr bool operator==(const Error &x, E e)
+        requires(!std::is_same_v<E, Failure>)
+    {
+        return x.failure == Failure{} && x.error == e;
+    }
+};
+
+} // namespace Skry
 
 namespace skry_rt {
 
@@ -45,12 +63,12 @@ inline void resolve(SkryRt::Resolver r) {
 
 // Says why this task's call fails with error `name`. The next promise it settles passes it on.
 inline void explain(SkryRt::Runtime rt, std::string_view name, std::string_view message) {
-    rt.explain(Skry::String::from(name), Skry::String::from(message));
+    rt.explain(name, message);
 }
 
 // Why error `name` happened, or empty. Lasts until the next call.
 inline std::string_view explanation(SkryRt::Runtime rt, std::string_view name) {
-    return rt.explanation(Skry::String::from(name)).view();
+    return rt.explanation(name);
 }
 
 constexpr uint32_t closed_bit = 1u << 31;
@@ -84,18 +102,6 @@ private:
     SkryRt::Owner *o_;
 };
 
-// An awaited promise's value, or why it has none.
-template <class T> struct Taken {
-    Skry::Failure failure;
-    T value;
-    bool ok() const { return static_cast<int32_t>(failure) == 0; }
-};
-
-template <> struct Taken<void> {
-    Skry::Failure failure;
-    bool ok() const { return static_cast<int32_t>(failure) == 0; }
-};
-
 #if defined(__cpp_impl_coroutine)
 
 namespace detail {
@@ -111,44 +117,183 @@ inline Skry::Fn<void (*)(void *)> resuming(std::coroutine_handle<> h) {
     return Skry::Fn<void (*)(void *)>::owned<&Resume::destroy>(new Resume{ h });
 }
 
+// A generated error code.
+template <class T> concept ErrorCode = requires(T e) { skry_error(e); };
+
+// What a coroutine giving `Promise<T>` returns, and what awaiting one gives.
+template <class T> struct Shape {
+    using Returned = decltype(Skry::idiom(std::declval<T>()));
+    using Awaited = std::expected<Returned, Skry::Failure>;
+    static Awaited given(T v) { return Skry::idiom(v); }
+    static Awaited failed(Skry::Failure f) { return std::unexpected(f); }
+};
+
+template <ErrorCode E> struct Shape<E> {
+    using Returned = std::expected<void, E>;
+    using Awaited = std::expected<void, Skry::Error<E>>;
+    static Awaited given(E e) {
+        if (e != E()) return std::unexpected(Skry::Error<E>{ {}, e });
+        return {};
+    }
+    static Awaited failed(Skry::Failure f) { return std::unexpected(Skry::Error<E>{ f, {} }); }
+};
+
+template <class E, class U> struct Shape<Skry::Result<E, U>> {
+    using Returned = decltype(Skry::idiom(std::declval<Skry::Result<E, U>>()));
+    using Awaited = std::expected<decltype(Skry::idiom(std::declval<U>())), Skry::Error<E>>;
+    static Awaited given(Skry::Result<E, U> r) {
+        if (r.error != E()) return std::unexpected(Skry::Error<E>{ {}, r.error });
+        return Skry::idiom(r.value);
+    }
+    static Awaited failed(Skry::Failure f) { return std::unexpected(Skry::Error<E>{ f, {} }); }
+};
+
+// A coroutine's frame as a promise: one count for the promise, one for the coroutine.
+template <class Self> class Frame {
+public:
+    bool settled() const { return bits_.load(std::memory_order_acquire) & settled_bit; }
+
+    void then(Skry::Fn<void (*)(void *)> task, Skry::Queue where) {
+        task_ = task;
+        where_ = where;
+        if (bits_.fetch_or(waiter_bit, std::memory_order_acq_rel) & settled_bit) run();
+    }
+
+    bool cancel() {
+        uint32_t was = bits_.fetch_or(cancelled_bit, std::memory_order_acq_rel);
+        bool runs = (was & settled_bit) && (was & waiter_bit);
+        // It won't run now, so drop it
+        if (!(was & settled_bit) && (was & waiter_bit)) task_.drop();
+        unref();
+        return runs;
+    }
+
+    void drop() { unref(); }
+
+    std::suspend_never initial_suspend() noexcept { return {}; }
+
+    // Settles it, then lets the coroutine go.
+    struct Final {
+        bool await_ready() noexcept { return false; }
+        void await_suspend(std::coroutine_handle<Self> h) noexcept {
+            Self &f = h.promise();
+            f.settle();
+            f.unref();
+        }
+        void await_resume() noexcept {}
+    };
+
+    Final final_suspend() noexcept { return {}; }
+    void unhandled_exception() { failure_ = Skry::Failure::internal; }
+
+protected:
+    static constexpr uint32_t settled_bit = 1, waiter_bit = 2, cancelled_bit = 4;
+
+    Skry::Failure failure_{};
+
+private:
+    void settle() {
+        uint32_t was = bits_.fetch_or(settled_bit, std::memory_order_acq_rel);
+        if ((was & waiter_bit) && !(was & cancelled_bit)) run();
+    }
+
+    void run() {
+        // Posting only fails if memory's out, so run it here
+        if (where_ && where_.post(task_)) return;
+        task_();
+        task_.drop();
+    }
+
+    void unref() {
+        if (refs_.fetch_sub(1, std::memory_order_acq_rel) == 1) std::coroutine_handle<Self>::from_promise(static_cast<Self &>(*this)).destroy();
+    }
+
+    std::atomic<uint32_t> bits_{ 0 };
+    std::atomic<uint32_t> refs_{ 2 };
+    Skry::Fn<void (*)(void *)> task_{};
+    Skry::Queue where_{};
+};
+
+template <class T> class PromiseFrame : public Frame<PromiseFrame<T>> {
+public:
+    Skry::Promise<T> get_return_object() { return Skry::Promise<T>::from(this); }
+    void return_value(typename Shape<T>::Returned x) { value_ = Skry::abi<T>(std::move(x)); }
+
+    Skry::Failure take(T *out) {
+        if (!this->settled()) return Skry::Failure::invalid;
+        if (this->failure_ != Skry::Failure{}) return this->failure_;
+        *out = value_;
+        return {};
+    }
+
+private:
+    T value_{};
+};
+
+class DoneFrame : public Frame<DoneFrame> {
+public:
+    Skry::Done get_return_object() { return Skry::Done::from(this); }
+    void return_void() {}
+
+    Skry::Failure take() {
+        if (!settled()) return Skry::Failure::invalid;
+        return failure_;
+    }
+};
+
+template <class T> struct PromiseAwaiter {
+    Skry::Promise<T> p;
+    bool await_ready() const { return !p || p.settled(); }
+    void await_suspend(std::coroutine_handle<> h) const { p.then(resuming(h), Skry::Queue{}); }
+    typename Shape<T>::Awaited await_resume() const {
+        if (!p) return Shape<T>::failed(Skry::Failure::gone);
+        T out{};
+        auto taken = p.take(&out);
+        p.drop();
+        if (!taken) return Shape<T>::failed(taken.error());
+        return Shape<T>::given(out);
+    }
+};
+
+struct DoneAwaiter {
+    Skry::Done d;
+    bool await_ready() const { return !d || d.settled(); }
+    void await_suspend(std::coroutine_handle<> h) const { d.then(resuming(h), Skry::Queue{}); }
+    std::expected<void, Skry::Failure> await_resume() const {
+        if (!d) return std::unexpected(Skry::Failure::gone);
+        auto taken = d.take();
+        d.drop();
+        return taken;
+    }
+};
+
 } // namespace detail
-
-// `co_await wait(p)` gives a `Taken` and drops `p`.
-template <class P> class Awaiter;
-
-template <class T> class Awaiter<Skry::Promise<T>> {
-public:
-    explicit Awaiter(Skry::Promise<T> p) : p_(p) {}
-    bool await_ready() const { return p_.settled(); }
-    void await_suspend(std::coroutine_handle<> h) const { p_.then(detail::resuming(h), Skry::Queue{}); }
-    Taken<T> await_resume() const {
-        Taken<T> t{};
-        t.failure = p_.take(&t.value);
-        p_.drop();
-        return t;
-    }
-
-private:
-    Skry::Promise<T> p_;
-};
-
-template <> class Awaiter<Skry::Done> {
-public:
-    explicit Awaiter(Skry::Done d) : d_(d) {}
-    bool await_ready() const { return d_.settled(); }
-    void await_suspend(std::coroutine_handle<> h) const { d_.then(detail::resuming(h), Skry::Queue{}); }
-    Taken<void> await_resume() const {
-        Taken<void> t{ d_.take() };
-        d_.drop();
-        return t;
-    }
-
-private:
-    Skry::Done d_;
-};
-
-template <class P> Awaiter<P> wait(P p) { return Awaiter<P>(p); }
 
 #endif
 
 } // namespace skry_rt
+
+namespace Skry {
+
+#if defined(__cpp_impl_coroutine)
+
+// Gives a `std::expected` of C++'s own types, and drops `p`.
+template <class T> skry_rt::detail::PromiseAwaiter<T> operator co_await(Promise<T> p) { return { p }; }
+inline skry_rt::detail::DoneAwaiter operator co_await(Done d) { return { d }; }
+
+#endif
+
+} // namespace Skry
+
+#if defined(__cpp_impl_coroutine)
+
+// A coroutine giving a `Skry::Promise` or `Skry::Done` is one, settled by `co_return`.
+template <class T, class... A> struct std::coroutine_traits<Skry::Promise<T>, A...> {
+    using promise_type = skry_rt::detail::PromiseFrame<T>;
+};
+
+template <class... A> struct std::coroutine_traits<Skry::Done, A...> {
+    using promise_type = skry_rt::detail::DoneFrame;
+};
+
+#endif

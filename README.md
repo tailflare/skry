@@ -16,9 +16,11 @@ fn distance(a: Point, b: Point) f32;
 ```
 
 ```
-skry zig example.zig example.skry
-skry c example.h example.skry
+skry zig example.zig example
+skry c example.h example
 ```
+
+`example` is a folder with its `.skry` and a `skry.json` naming it, `{ "name": "Example" }`.
 
 Generated code is plain types and calls, with layouts checked when you build or run it. There's no runtime.
 
@@ -33,3 +35,7 @@ Windows, Vulkan, OpenGL and other system APIs are in [skry-libs](https://github.
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## AI Policy
+
+Read the [AI policy](https://wraith.io/ai-policy) before you contribute.

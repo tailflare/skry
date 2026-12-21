@@ -121,9 +121,9 @@ const Store = struct {
     last_len: usize = 0,
     tags: [2]skry.String = undefined,
 
-    pub fn find(s: *Store, name: skry.String, limit: u32) Skry.Promise(Rpc.Item) {
+    pub fn find(s: *Store, name: []const u8, limit: u32) Skry.Promise(Rpc.Item) {
         s.tags = .{ .from("red"), .from("ripe") };
-        s.found.value = .{ .name = name, .count = limit * 2, .tags = .from(@as([]skry.String, &s.tags)) };
+        s.found.value = .{ .name = .from(name), .count = limit * 2, .tags = .from(@as([]skry.String, &s.tags)) };
         return .from(&s.found);
     }
 
@@ -133,8 +133,8 @@ const Store = struct {
         return .from(&s.stored);
     }
 
-    pub fn take(s: *Store, name: skry.String) Skry.Promise(skry.Result(Rpc.Lost, u32)) {
-        s.taken.value = if (std.mem.eql(u8, name.slice(), "apple")) .{ .value = 7, .@"error" = @fromBackingInt(@intCast(0)) } else .{ .value = 0, .@"error" = .missing };
+    pub fn take(s: *Store, name: []const u8) Skry.Promise(skry.Result(Rpc.Lost, u32)) {
+        s.taken.value = if (std.mem.eql(u8, name, "apple")) .{ .value = 7, .@"error" = @fromBackingInt(@intCast(0)) } else .{ .value = 0, .@"error" = .missing };
         // Its peer replies from this task, so it can read it
         if (s.taken.value.@"error" == .missing) skry_rt.explain.explain("missing", "no such fruit");
         return .from(&s.taken);
@@ -154,7 +154,7 @@ const Store = struct {
 };
 
 /// What `promise` gives, once the lines are through.
-fn result(p: *Pair, promise: anytype) (rt.Failure || error{Canceled})!rt.Value(@TypeOf(promise)) {
+fn result(p: *Pair, promise: anytype) rt.Awaited(@TypeOf(promise), error{Canceled}) {
     p.pump();
     return rt.await(testing.io, promise);
 }
@@ -232,7 +232,7 @@ test "calls and their results cross, values and errors" {
     try p.b.hello();
     p.pump();
 
-    const found = try result(&p, p.client.find(.from("apple"), 3));
+    const found = try result(&p, p.client.find("apple", 3));
     try testing.expectEqualStrings("apple", found.name.slice());
     try testing.expectEqual(6, found.count);
     try testing.expectEqualStrings("ripe", found.tags.slice()[1].slice());
@@ -241,8 +241,8 @@ test "calls and their results cross, values and errors" {
     try result(&p, p.client.put(.{ .name = .from("pear"), .count = 1 }));
     try testing.expectEqualStrings("pear", p.store.last[0..p.store.last_len]);
 
-    try testing.expectEqual(7, try (try result(&p, p.client.take(.from("apple")))).get());
-    try testing.expectError(error.missing, (try result(&p, p.client.take(.from("plum")))).get());
+    try testing.expectEqual(7, try result(&p, p.client.take("apple")));
+    try testing.expectError(error.missing, result(&p, p.client.take("plum")));
     // The serving peer read it, so only the wire could bring it back
     try testing.expectEqualStrings("no such fruit", rt.explanation(p.rt, error.missing));
     try testing.expectEqualStrings("", rt.explanation(p.rt, error.missing));
@@ -258,11 +258,11 @@ test "serving a failed call lets go of why, once it's replied" {
     p.pump();
 
     skry_rt.letGo();
-    const call = p.client.take(.from("plum"));
+    const call = p.client.take("plum");
     // Only the serving end, which replies from this task
     Pair.deliver(&p.to_b, p.b);
     try testing.expect(!skry_rt.explain.holding());
-    try testing.expectError(error.missing, (try result(&p, call)).get());
+    try testing.expectError(error.missing, result(&p, call));
 }
 
 test "serving allocates nothing, once it's warm" {
@@ -362,7 +362,7 @@ test "a trait the other end serves with another hash is unsupported" {
     try p.b.hello();
     p.to_a.clearRetainingCapacity();
     try p.a.receive("{\"jsonrpc\":\"2.0\",\"method\":\"$/hello\",\"params\":{\"version\":1,\"traits\":{\"Rpc.Store\":\"0000000000000001\"}}}");
-    try testing.expectError(error.unsupported, result(&p, p.client.find(.from("apple"), 3)));
+    try testing.expectError(error.unsupported, result(&p, p.client.find("apple", 3)));
 }
 
 test "bad params and unknown methods come back as errors" {

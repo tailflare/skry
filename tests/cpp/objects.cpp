@@ -17,18 +17,21 @@ struct Box {
 
 static Box shared_box = { 1 };
 
-struct Api {
+struct Api : Objects::Api::Interface {
     static uint32_t version() { return 3; }
-    Objects::Shape shape() { return Objects::Solid::from(&shared_box); }
-    Objects::Shape find(const char *name) { return std::strcmp(name, "box") ? Objects::Shape{} : shape(); }
+    Objects::Shape shape() override { return Objects::Solid::from(&shared_box); }
+    Objects::Shape find(const char *name) override { return std::strcmp(name, "box") ? Objects::Shape{} : shape(); }
 };
+
+static Api exported_api;
+OBJECTS_API(exported_api);
 
 static int streams_dropped;
 
 struct Stream {
-    size_t read(Skry::Slice<uint8_t> into) {
+    size_t read(std::span<uint8_t> into) {
         for (uint8_t &b : into) b = 'v';
-        return into.len;
+        return into.size();
     }
     void drop() { streams_dropped++; }
 };
@@ -43,7 +46,11 @@ struct Bus {
         handler = h;
     }
     uint32_t emit(uint32_t code) { return handler(code) ? 1 : 0; }
-    Objects::Stream open() { return Objects::Stream::from(&shared_stream); }
+    Skry::Own<Objects::Stream> open() { return Skry::own(Objects::Stream::from(&shared_stream)); }
+};
+
+struct Lender {
+    Objects::Stream stream() { return Objects::Stream::from(&shared_stream); }
 };
 
 bool points_at_seven(const uint32_t *code) { return *code == 7; }
@@ -60,6 +67,35 @@ struct Shop {
     void both(Skry::TypeId k, Skry::TypeId v, const Skry::AnyValue *key, const Skry::AnyValue *, const Skry::AnyValue *again, Skry::AnyValue *out) {
         if (v.hash == Skry::Named<Objects::Suit>::id.hash) same(k, key, again, out);
     }
+};
+
+// Sees every function as `void()`, and calls it as its shape says
+struct Hooked {
+    using Got = Skry::Result<Objects::Gone, Objects::Detour<void()>>;
+    uint64_t gave = 0;
+    Got add(const Skry::FnShape *f, void (*at)(), Skry::Fn<void (*)(void *)> detour) {
+        const Skry::ValueShape *p = f->params.ptr;
+        if (f->convention != Skry::Convention::c || f->params.len != 3 || p[0].kind != Skry::ValueKind::int_ || p[0].size != 4 || p[1].kind != Skry::ValueKind::float_ || p[2].kind != Skry::ValueKind::aggregate || p[2].size != sizeof(Objects::Pair) || f->result.size != 8) return Got::fail(Objects::Gone::Missing);
+        auto call = reinterpret_cast<uint64_t (*)(void *, uint32_t, double, Objects::Pair)>(reinterpret_cast<void (*)()>(detour.table->call));
+        Objects::Pair pair{};
+        pair.value = 3;
+        gave = call(detour.self, 2, 0.5, pair);
+        if (!at) return Got::fail(Objects::Gone::Missing);
+        return Got::of({ at, true });
+    }
+    Objects::Gone fill(const Skry::FnShape *, void (*at)(), Objects::Detour<void()> *into) {
+        if (!at) return Objects::Gone::Missing;
+        *into = { at, true };
+        return {};
+    }
+    uint32_t shaped(const Skry::FnShape *f) { return static_cast<uint32_t>(f->params.len); }
+};
+
+static uint64_t sum(uint32_t a, double b, Objects::Pair pair) { return a + static_cast<uint64_t>(b * 10) + pair.value; }
+
+struct Adds {
+    uint64_t base;
+    uint64_t operator()(uint32_t a, double b, Objects::Pair pair) { return base + sum(a, b, pair); }
 };
 
 // Counts down, for an instance of a generic trait
@@ -199,6 +235,7 @@ int main() {
     CHECK(api.version() == 3);
     CHECK(api.shape().area() == 1);
     CHECK(api.find("box") && !api.find("nothing"));
+    CHECK(objects_api().self == &exported_api && objects_api().shape().area() == 1);
 
     Objects::Holder holder = { shape, {} };
     CHECK(!holder.maybe && holder.shape.area() == 9);
@@ -212,30 +249,46 @@ int main() {
     Counting second;
     bus.subscribe(Handler::to(&second));
     CHECK(first.dropped == 1 && first.seen == 12);
-    bus.subscribe(Handler::of<is_seven>());
+    bus.subscribe(is_seven);
     CHECK(second.dropped == 0 && bus.emit(7) == 1);
+    // A lambda that captures is copied, and dropped when the next comes
+    uint32_t wanted = 5;
+    bus.subscribe([wanted](uint32_t code) { return code == wanted; });
+    CHECK(bus.emit(5) == 1 && bus.emit(7) == 0);
+    bus.subscribe([](uint32_t code) { return code == 6; });
+    CHECK(bus.emit(6) == 1);
     bus.subscribe({});
 
-    Objects::Stream stream = bus.open();
+    auto stream = bus.open();
     uint8_t buffer[3];
-    CHECK(stream.read(Skry::Slice<uint8_t>::from(buffer)) == 3 && buffer[2] == 'v');
-    stream.drop();
-    CHECK(streams_dropped == 1);
+    CHECK(stream->read(buffer) == 3 && buffer[2] == 'v');
+    Objects::Stream copy = *stream;
+    stream.reset();
+    CHECK(streams_dropped == 1 && !stream);
+    // One handed on as its base
+    Skry::Own<Skry::Owned> base = bus.open();
+    base.reset();
+    CHECK(streams_dropped == 2);
+    // A lent one isn't dropped
+    Lender lender_state;
+    auto lent = Objects::Lender::from(&lender_state).stream();
+    static_assert(std::is_same_v<decltype(lent), Objects::Stream>);
+    CHECK(lent.read(buffer) == 3 && streams_dropped == 2);
 
     Feed feed_state;
     Objects::Feed feed = Objects::Feed::from(&feed_state);
-    Objects::Source<uint32_t> source = feed.numbers();
+    auto source = feed.numbers();
     uint32_t n = 0;
-    CHECK(source.next(&n) && n == 2 && source.left() == 2);
-    CHECK(source.each(Skry::Fn<bool (*)(void *, const uint32_t *)>::of<points_at_seven>()) == 1 && source.left() == 1);
-    source.drop();
+    CHECK(source->next(&n) && n == 2 && source->left() == 2);
+    CHECK(source->each(points_at_seven) == 1 && source->left() == 1);
+    source.reset();
     CHECK(feed_state.countdown.dropped && !feed.pairs());
 
-    Objects::Events events = { Handler::of<is_seven>(), is_seven, {}, { { buffer, 3 }, stream } };
+    Objects::Events events = { Handler(is_seven), is_seven, {}, { { buffer, 3 }, copy } };
     CHECK(events.handler(7) && events.raw(7) && !(*events.raw)(8));
     CHECK(!events.maybe && events.data.bytes.len == 3);
     events.data.owner.drop();
-    CHECK(streams_dropped == 2);
+    CHECK(streams_dropped == 3);
 
     {
         // Traits that use each other
@@ -272,7 +325,7 @@ int main() {
         Box box = { 2 };
         CHECK(shelf.put(Objects::Solid::from(&box), 4) && keeps.of.name.view() == "Objects.Solid");
         CHECK(shelf.get<Objects::Solid>().volume(3) == 12 && !shelf.get<Objects::Bus>());
-        CHECK(shelf.find<Objects::Solid>(4).value.volume(3) == 12 && shelf.find<Objects::Bus>(4).error == Objects::Gone::Missing);
+        CHECK(shelf.find<Objects::Solid>(4)->volume(3) == 12 && shelf.find<Objects::Bus>(4).error() == Objects::Gone::Missing);
     }
     {
         // Generic functions with any type
@@ -284,9 +337,23 @@ int main() {
         store.same(&cell, &other, &back);
         CHECK(back.wide == 10 && !store.cells<Objects::Cell>());
         auto suit = Objects::Suit::hearts;
-        CHECK(store.called(&suit).view() == "Objects.Suit");
+        CHECK(store.called(&suit) == "Objects.Suit");
         store.both(&cell, &suit, static_cast<const Objects::Cell *>(nullptr), &back);
         CHECK((back.wide == 9 && !store.pairs<Objects::Cell, Objects::Suit>()));
+    }
+    {
+        // Generic functions over function types
+        Hooked hooked;
+        auto detours = Objects::Detours::from(&hooked);
+        Adds adds{ 100 };
+        auto got = detours.add(&sum, Skry::FnOf<Objects::Sum>::to(&adds));
+        CHECK(got && got->original == &sum && got->on && hooked.gave == 110);
+        CHECK(detours.add(&sum, sum) && hooked.gave == 10);
+        CHECK(detours.add(static_cast<Objects::Sum *>(nullptr), sum).error() == Objects::Gone::Missing);
+        Objects::Detour<Objects::Sum> filled{};
+        CHECK(detours.fill(&sum, &filled) && filled.original == &sum && filled.on);
+        CHECK(detours.fill(static_cast<Objects::Sum *>(nullptr), &filled).error() == Objects::Gone::Missing);
+        CHECK(detours.shaped<Objects::Sum>() == 3 && detours.shaped<void()>() == 0);
     }
     CHECK(std::strcmp(Objects::Jobs::skry_hash, "a7aed566a15dd5a2") == 0);
 
@@ -298,14 +365,14 @@ int main() {
         auto counted = api.count();
         counted.then(Skry::Fn<void (*)(void *)>::to(&ran), {});
         uint32_t got = 0;
-        CHECK(counted.settled() && counted.take(&got) == Skry::Failure{} && got == 5 && ran.n == 1);
+        CHECK(counted.settled() && counted.take(&got) && got == 5 && ran.n == 1);
         counted.drop();
         auto finished = api.finish();
-        CHECK(finished.take() == Skry::Failure{} && finished.cancel());
+        CHECK(finished.take() && finished.cancel());
         CHECK(jobs.counting.dropped && jobs.finishing.dropped);
         // Failing
         jobs.counting.fails = true;
-        CHECK(api.count().take(&got) == Skry::Failure::gone);
+        CHECK(api.count().take(&got).error() == Skry::Failure::gone);
     }
 
     return done();

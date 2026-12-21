@@ -9,10 +9,19 @@ unsafe extern "C" fn twice(n: i32) -> i32 {
     2 * n
 }
 
+unsafe extern "C" fn bump(manager: *mut Located::Manager, by: u32) -> u32 {
+    unsafe {
+        (*manager).id += by;
+        (*manager).id
+    }
+}
+
 /// Rust can't define variadics, so `sum` is only found, not called.
 unsafe extern "C" fn sum_stand_in() {}
 
 static mut DATA: [u32; 4] = [0, 7, 0, 0];
+static mut MANAGER: Located::Manager = Located::Manager { id: 7 };
+static mut CURRENT: *mut Located::Manager = core::ptr::null_mut();
 static LOOKED: AtomicU32 = AtomicU32::new(0);
 static TWICE_SLOT: AtomicPtr<usize> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -31,9 +40,15 @@ unsafe extern "C" fn by_sig(context: *mut c_void, name: *const c_char, at: *cons
             assert!(at.offset.get() == Some(4));
             (&raw mut DATA as usize) + 4
         }
+        "bump" => {
+            assert!(name == c"Located.Manager.bump");
+            let found = bump as *const () as usize;
+            unsafe { *slot = found };
+            found
+        }
         "manager" => {
             assert!(name == c"Located.Manager.instance");
-            let found = (&raw mut DATA as usize) + 4;
+            let found = &raw mut CURRENT as usize;
             unsafe { *slot = found };
             found
         }
@@ -74,10 +89,15 @@ fn main() {
         assert!(Located::gone_find().is_none());
         assert!(LOOKED.load(Ordering::Relaxed) == 6);
 
-        assert!((*Located::Manager_instance()).id == 7);
-        assert!((*Located::Manager_instance()).id == 7);
+        CURRENT = &raw mut MANAGER;
+        assert!(Located::Manager::instance().is_some_and(|m| m.id == 7));
+        assert!(Located::Manager::instance().is_some_and(|m| m.id == 7));
         assert!(LOOKED.load(Ordering::Relaxed) == 7);
-        assert!(Located::Missing_instance_find().is_null());
+        assert!(Located::Manager::instance().is_some_and(|m| m.bump(2) == 9) && MANAGER.id == 9);
+        assert!(Located::Manager::bump_find().map(|f| f as usize) == Some(bump as *const () as usize));
+        CURRENT = core::ptr::null_mut();
+        assert!(Located::Manager::instance().is_none());
+        assert!(Located::Missing::instance_find().is_null() && Located::Missing::instance().is_none());
     }
     assert!(Located::sum_find().map(|f| f as usize) == Some(sum_stand_in as *const () as usize));
     println!("ok");

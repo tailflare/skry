@@ -26,13 +26,13 @@ static unsafe class Test
     static int Add(int a, int b) => a + b;
 
     /// Finds `add` by its `At`'s number.
-    sealed class Finder : Locator_Impl
+    sealed class Finder : ILocator
     {
-        public nuint locate(Unit unit, Str decl, uint attribute)
+        public nuint locate(Unit unit, string decl, uint attribute)
         {
             Value v;
             ulong n = 0;
-            if (unit.argument(decl, attribute, Str.Of("n"u8), &v) != Status.ok || unit.@uint(v, &n) != Status.ok) return 0;
+            if (unit.argument(decl, attribute, "n", &v) != Status.ok || unit.@uint(v, &n) != Status.ok) return 0;
             return n == 2 ? (nuint)(delegate* unmanaged[Cdecl]<int, int, int>)&Add : 0;
         }
     }
@@ -51,33 +51,33 @@ static unsafe class Test
         var sources = stackalloc SkryRt.Source[1];
         sources[0] = new SkryRt.Source { path = Str.Of("t.skry"u8), text = Str.Of(Source) };
         Str problems = default;
-        var unit = rt.load(Slice<SkryRt.Source>.Of(sources, 1), default, default, &problems);
+        var unit = rt.load(new ReadOnlySpan<SkryRt.Source>(sources, 1), default, default, &problems);
         Check(!unit.IsNull, problems.ToString());
 
         SkryRt.Type point;
-        Check(unit.type_named(Str.Of("T.Point"u8), &point) == Status.ok, "Point");
+        Check(unit.type_named("T.Point"u8, &point) == Status.ok, "Point");
         Check(unit.size_of(point) == (nuint)sizeof(Point), "Point's size");
 
         var p = new Point { x = 7, y = 2.5f };
         var v = new Value { type = point, address = (nuint)(&p) };
         Value field;
         long n = 0;
-        Check(unit.field(v, Str.Of("x"u8), &field) == Status.ok, "x");
+        Check(unit.field(v, "x"u8, &field) == Status.ok, "x");
         Check(unit.@int(field, &n) == Status.ok && n == 7, "x read");
         Check(unit.set_int(field, 9) == Status.ok && p.x == 9, "x set");
 
         Value origin;
         double y = 0;
-        Check(unit.constant(Str.Of("T.origin"u8), &origin) == Status.ok, "origin");
-        Check(unit.field(origin, Str.Of("y"u8), &field) == Status.ok, "origin's y");
+        Check(unit.constant("T.origin"u8, &origin) == Status.ok, "origin");
+        Check(unit.field(origin, "y"u8, &field) == Status.ok, "origin's y");
         Check(unit.@float(field, &y) == Status.ok && y == -1.5, "origin's y read");
 
         var locator = Locator.From(new Finder());
-        Check(rt.set_locator(Str.Of("At"u8), locator) == Status.ok, "locator");
+        Check(rt.set_locator("At"u8, locator) == Status.ok, "locator");
         Function f;
         int a = 40, b = 2, sum = 0;
         var passed = stackalloc void*[2] { &a, &b };
-        Check(unit.function(Str.Of("T.add"u8), &f) == Status.ok, "add");
+        Check(unit.function("T.add"u8, &f) == Status.ok, "add");
         Check(f.call(passed, &sum) == Status.ok && sum == 42, "add called");
 
         // Awaits promises
@@ -96,9 +96,9 @@ static unsafe class Test
             failing.GetAwaiter().GetResult();
             Check(false, "failed");
         }
-        catch (FailedException e)
+        catch (SkryException<Failure> e)
         {
-            Check(e.Failure == Failure.@internal, "its failure");
+            Check(e.Error == Failure.@internal, "its failure");
         }
         Check(Promises.Explanation(rt, "NotFound") == "no apple", "explained");
         Check(Promises.Explanation(rt, "NotFound") == "", "explained once");

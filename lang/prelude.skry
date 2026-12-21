@@ -44,6 +44,10 @@ attribute Shader {}
 [On(fn, static)]
 attribute Export { name: string }
 
+/// A function a binary built with this exports as `name`, for whoever loads it to call. It takes nothing.
+[On(fn)]
+attribute EntryPoint { name: string }
+
 /// The system's convention: stdcall on 32-bit Windows, C anywhere else.
 [On(fn, method, trait, alias)]
 attribute System {}
@@ -86,6 +90,12 @@ struct Guid { data1: u32, data2: u16, data3: u16, data4: [8]u8 }
 [On(method)]
 attribute Parks {}
 
+// Ownership
+
+/// What it gives stays the giver's, though its trait extends `Owned`. The caller mustn't drop it.
+[On(method)]
+attribute Lent {}
+
 // Deprecation
 
 /// Still works, but will be removed. `why` says what to use instead.
@@ -102,6 +112,37 @@ trait Any {}
 
 /// Any value. Stands in for a generic function's `T`.
 struct AnyValue {}
+
+/// How a native function is called, for code that makes one as it runs. Stands in for a generic function's `F: fn`.
+struct FnShape {
+    convention: Convention,
+    params: []const ValueShape,
+
+    /// `none` for void.
+    result: ValueShape,
+    variadic: bool,
+}
+
+/// How a parameter or result is passed.
+struct ValueShape {
+    kind: ValueKind,
+    size: u32,
+    alignment: u32,
+}
+
+enum ValueKind: u8 {
+    none,
+
+    /// An integer, bool, enum or pointer.
+    int,
+    float,
+
+    /// A struct or union by value.
+    aggregate,
+}
+
+/// The platform's, so the system's is already stdcall or C.
+enum Convention: u8 { c, stdcall, thiscall, fastcall, vectorcall }
 
 /// Says which type a generic function's `T` is.
 struct TypeId {

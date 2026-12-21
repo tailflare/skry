@@ -111,7 +111,7 @@ pub const Generic = struct {
     /// Set if it's a number, like `N: usize`.
     type: ?*Type = null,
 
-    /// Which types a generic function takes.
+    /// Which types it takes. A generic type's is `any` or `fn`.
     can_be: CanBe = .any,
 
     pub const CanBe = enum {
@@ -123,6 +123,9 @@ pub const Generic = struct {
 
         /// `T: trait`.
         trait,
+
+        /// `F: fn`, any function type.
+        @"fn",
     };
 };
 

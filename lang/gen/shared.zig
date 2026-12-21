@@ -32,7 +32,7 @@ pub fn written(u: *const Unit, d: Unit.Decl) bool {
 /// Whether it's only for the tool that makes it, like a function with code or a static with no type.
 pub fn made(u: *const Unit, d: Unit.Decl) bool {
     return switch (d.kind) {
-        .function => |f| f.found == .made,
+        .function => |f| f.found == .made or f.found == .entry,
         .static => |s| s.found == .made or u.typeOf(s.type) == .void,
         else => false,
     };
@@ -105,7 +105,6 @@ pub fn failing(u: *const Unit, sig: Unit.Signature) ?Unit.TypeId {
     };
 }
 
-/// Its name without its namespace.
 /// The member of a tagged union's tag named as its field `field`.
 pub fn tagOf(u: *const Unit, un: Unit.Container, field: u32) ?Unit.Value {
     const e = u.decl(u.resolved(un.base orelse return null).decl).kind.@"enum";
@@ -187,6 +186,12 @@ pub fn slots(a: Allocator, u: *const Unit, d: Unit.DeclId, v: usize) Allocator.E
         };
     }
     return out;
+}
+
+/// Whether `m` has `[Lent]`, so what it gives stays the giver's.
+pub fn isLent(u: *const Unit, m: Unit.Trait.Method) bool {
+    for (m.attributes) |at| if (std.mem.eql(u8, u.decl(at.decl).name, "Skry.Lent")) return true;
+    return false;
 }
 
 /// A call on a Skry trait: its function, and the bases to go through, outermost first.
@@ -380,7 +385,7 @@ fn foundKey(w: *std.Io.Writer, x: Unit.Decl, found: Unit.Found, v: usize) Error!
         .located => |i| for (x.attributes[i].args, 0..) |arg, j| {
             if (arg.when == null or arg.when.?.contains(v)) try w.print("{d},", .{j});
         },
-        .table, .made => {},
+        .table, .made, .entry => {},
     }
 }
 

@@ -33,6 +33,8 @@ fn fixed(count: u32, a: i32, b: i32, c: i32) callconv(.c) i32 {
 }
 
 var data: [4]u32 = .{ 0, 7, 0, 0 };
+var manager: Located.Manager = .{ .id = 7 };
+var current: ?*Located.Manager = &manager;
 var looked: u32 = 0;
 var twice_slot: ?*usize = null;
 
@@ -51,7 +53,7 @@ fn bySig(context: ?*anyopaque, name: [*:0]const u8, where: *const Located.Sig, s
     }
     if (std.mem.eql(u8, pattern, "manager")) {
         check(std.mem.eql(u8, std.mem.span(name), "Located.Manager.instance"), @src());
-        slot.* = @intFromPtr(&data[1]);
+        slot.* = @intFromPtr(&current);
         return slot.*;
     }
     slot.* = 1;
@@ -88,9 +90,13 @@ pub fn main() void {
     check(Located.gone_find() == null, @src());
     check(looked == 6, @src());
 
-    check(Located.Manager.instance().id == 7 and Located.Manager.instance_find() == Located.Manager.instance(), @src());
+    check(Located.Manager.instance().?.id == 7 and Located.Manager.instance_find() == &current, @src());
     check(looked == 7, @src());
-    check(Located.Missing.instance_find() == null, @src());
+    check((Located.Manager.instanceOrFail() catch unreachable).id == 7, @src());
+    current = null;
+    check(Located.Manager.instance() == null, @src());
+    if (Located.Manager.instanceOrFail()) |_| check(false, @src()) else |err| check(err == error.NotFound, @src());
+    check(Located.Missing.instance_find() == null and Located.Missing.instance() == null, @src());
 
     check(Located.sum(3, .{ @as(i32, 1), @as(i32, 2), @as(i32, 3) }) == 6, @src());
 

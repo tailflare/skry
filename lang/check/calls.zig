@@ -32,6 +32,8 @@ pub fn found(c: *Checker, d: Unit.Decl, in: ?Unit.DeclId, made: bool) Error!?Uni
         const attr = c.decls.items[@backingInt(a.decl)];
         const this: Unit.Found = if (std.mem.eql(u8, attr.name, "Skry.Export"))
             .{ .@"export" = try exported(c, d, a) orelse continue }
+        else if (std.mem.eql(u8, attr.name, "Skry.EntryPoint"))
+            .{ .entry = a.args[0].value.string }
         else if (attr.kind.attribute.locates)
             .{ .located = @intCast(i) }
         else

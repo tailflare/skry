@@ -11,7 +11,7 @@ struct Counter {
     sum: Cell<u32>,
 }
 
-impl Calls::IUnknown_Impl for Counter {
+impl Calls::IUnknownInterface for Counter {
     fn QueryInterface(&self, iid: *const Guid, out: *mut *mut u8) -> i32 {
         let iid = unsafe { &*iid };
         if !same(iid, &Calls::ICounter::IID) && !same(iid, &Calls::IUnknown::IID) {
@@ -34,7 +34,7 @@ impl Calls::IUnknown_Impl for Counter {
     }
 }
 
-impl Calls::ICounter_Impl for Counter {
+impl Calls::ICounterInterface for Counter {
     fn add(&self, n: u32) -> u32 {
         self.sum.set(self.sum.get() + n);
         self.sum.get()
@@ -59,7 +59,7 @@ struct Square {
     side: Cell<f32>,
 }
 
-impl Calls::Shape_Impl for Square {
+impl Calls::ShapeInterface for Square {
     fn destroy(&self) {
         self.side.set(0.0);
     }
@@ -106,10 +106,7 @@ fn main() {
         assert!(Calls::processId_find().is_some());
 
         let mut text = [0u8; 32];
-        #[cfg(calls_loaded)]
         Calls::format()(text.as_mut_ptr(), c"%d-%s".as_ptr(), 42, c"x".as_ptr());
-        #[cfg(not(calls_loaded))]
-        Calls::format(text.as_mut_ptr(), c"%d-%s".as_ptr(), 42, c"x".as_ptr());
         assert!(&text[..5] == b"42-x\0");
 
         #[cfg(windows)]
@@ -143,18 +140,16 @@ fn main() {
     }
 
     let square = Square { shape: Calls::Shape::of::<Square>(), side: Cell::new(3.0) };
-    unsafe {
-        let s = &square.shape;
-        assert!(s.area(2.0) == 18.0 && s.bounds().hi == 3);
-        s.destroy();
-    }
+    let s = &square.shape;
+    assert!(s.area(2.0) == 18.0 && s.bounds().hi == 3);
+    s.destroy();
     assert!(square.side.get() == 0.0);
 
     #[cfg(all(windows, skry_oracle))]
     against_msvc();
 
     #[cfg(calls_loaded)]
-    unsafe {
+    {
         assert!(missing::Missing::gone_find().is_none());
         assert!(missing::Missing::maybe().is_null());
         assert!(missing::Missing::nothing_find().is_null());

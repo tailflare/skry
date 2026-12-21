@@ -117,8 +117,8 @@ const NewHost = struct {
         return out;
     }
 
-    pub fn list(h: *NewHost) @FieldType(After.Pack, "items") {
-        return .from(&h.items);
+    pub fn list(h: *NewHost) []const After.Item {
+        return &h.items;
     }
 
     pub fn look(h: *NewHost, seen: After.Seen) After.Seen {
@@ -135,9 +135,9 @@ const NewHost = struct {
         return flat.c == 0.5;
     }
 
-    pub fn find(h: *NewHost, item: *const After.Item) @TypeOf(After.Host.find(undefined, undefined)) {
-        if (item.weight == 0) return .from(@as(After.Wrong.Error!After.Item, error.broken));
-        return .from(@as(After.Wrong.Error!After.Item, h.first(item.weight)));
+    pub fn find(h: *NewHost, item: *const After.Item) After.Wrong.Error!After.Item {
+        if (item.weight == 0) return error.broken;
+        return h.first(item.weight);
     }
 
     pub fn part(_: *NewHost, x: After.Part) After.Part {
@@ -154,8 +154,8 @@ const NewHost = struct {
 
     pub fn guest(h: *NewHost, g: After.Guest) void {
         h.greeted = g.start(.from(h));
-        h.stopped = g.stopped(.from("done"));
-        h.best = if (g.best(.from(&h.items)).get()) |x| x.weight else 0;
+        h.stopped = g.stopped("done");
+        h.best = if (g.best(&h.items)) |x| x.weight else 0;
     }
 };
 
@@ -181,8 +181,8 @@ const OldGuest = struct {
         return host.first(5).weight;
     }
 
-    pub fn best(_: *OldGuest, items: @FieldType(Before.Pack, "items")) @FieldType(Before.Pack, "best") {
-        return .from(@as(?Before.Item, items.slice()[items.slice().len - 1]));
+    pub fn best(_: *OldGuest, items: []const Before.Item) ?Before.Item {
+        return items[items.len - 1];
     }
 };
 
@@ -205,7 +205,7 @@ test "what's old calls what's new, and is called by it" {
     const got = host.first(200);
     try testing.expectEqualStrings("sword", got.name.slice());
     try testing.expectEqual(200, got.weight);
-    const list = host.list().slice();
+    const list = host.list();
     try testing.expectEqual(3, list.len);
     for (list, "abc", 1..) |x, name, weight| {
         try testing.expectEqual(name, x.name.slice()[0]);
@@ -225,9 +225,9 @@ test "what's old calls what's new, and is called by it" {
     try testing.expectEqual(Before.Flat{ .a = 2, .b = 3 }, flat[0]);
     try testing.expectEqual(Before.Flat{ .a = 77, .b = 7 }, flat[1]);
 
-    try testing.expectEqual(10, (try host.find(&items[0]).get()).weight);
+    try testing.expectEqual(10, (try host.find(&items[0])).weight);
     // An error it doesn't know is a number
-    try testing.expectEqual(2, @backingInt(host.find(&.{ .name = .empty, .weight = 0 }).@"error"));
+    try testing.expectError(error.Unexpected, host.find(&.{ .name = .empty, .weight = 0 }));
     try testing.expectEqual(11, host.part(.of(.{ .item = items[0] })).get().?.item.weight);
     try testing.expectEqual(6, host.part(.of(.{ .number = 5 })).get().?.number);
     try testing.expect(host.part(.of(.nothing)).get().? == .nothing);
@@ -238,7 +238,7 @@ test "what's old calls what's new, and is called by it" {
 
     const later = host.later();
     var late: Before.Item = undefined;
-    try testing.expectEqual(0, @backingInt(later.take(&late)));
+    try later.take(&late);
     try testing.expectEqualStrings("late", late.name.slice());
     later.drop();
     try testing.expect(new.promise.dropped);

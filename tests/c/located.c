@@ -30,6 +30,8 @@ static int32_t sum(uint32_t count, ...) {
 }
 
 static uint32_t data[4] = { 0, 7, 0, 0 };
+static Located_Manager manager = { 7 };
+static Located_Manager *current = &manager;
 static int looked;
 static uintptr_t *twice_slot;
 
@@ -46,7 +48,7 @@ static uintptr_t by_sig(void *context, const char *name, const Located_Sig *wher
     }
     if (!strcmp(where->pattern.ptr, "manager")) {
         CHECK(!strcmp(name, "Located.Manager.instance"));
-        return *slot = (uintptr_t)&data[1];
+        return *slot = (uintptr_t)&current;
     }
     *slot = 1;
     return 0;
@@ -79,9 +81,11 @@ int main(void) {
     CHECK(Located_gone_find() == NULL);
     CHECK(looked == 6);
 
-    CHECK(Located_Manager_instance()->id == 7 && Located_Manager_instance_find() == Located_Manager_instance());
+    CHECK(Located_Manager_instance()->id == 7 && Located_Manager_instance_find() == &current);
     CHECK(looked == 7);
-    CHECK(Located_Missing_instance_find() == NULL);
+    current = NULL;
+    CHECK(Located_Manager_instance() == NULL);
+    CHECK(Located_Missing_instance_find() == NULL && Located_Missing_instance() == NULL);
 
     CHECK(Located_sum(3, 1, 2, 3) == 6);
 

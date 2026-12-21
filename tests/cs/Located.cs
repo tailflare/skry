@@ -8,11 +8,15 @@ using Located;
 static unsafe class Test
 {
     static readonly uint* data = (uint*)NativeMemory.AllocZeroed(16);
+    static readonly nint* current = (nint*)NativeMemory.AllocZeroed(8);
     static readonly int* looked = (int*)NativeMemory.AllocZeroed(sizeof(int));
     static nint* twiceSlot;
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     static int Twice(int n) => 2 * n;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static uint Bump(Manager* m, uint by) => m->id += by;
 
     /// C# can't define variadics, so `sum` is only found, not called.
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -38,9 +42,12 @@ static unsafe class Test
             case "counter":
                 Check(at.offset.has && at.offset.Get() == 4, "counter's offset");
                 return (nint)data + 4;
+            case "bump":
+                Check(name == "Located.Manager.bump", "bump's name");
+                return *slot = (nint)(delegate* unmanaged[Cdecl]<Manager*, uint, uint>)&Bump;
             case "manager":
                 Check(name == "Located.Manager.instance", "the manager's name");
-                return *slot = (nint)data + 4;
+                return *slot = (nint)current;
             default:
                 *slot = 1;
                 return 0;
@@ -65,6 +72,7 @@ static unsafe class Test
     static int Main()
     {
         data[1] = 7;
+        *current = (nint)data + 4;
         SigLocator.SetLocator(looked, &BySig);
         RvaLocator.SetLocator(null, &ByRva);
         NamedLocator.SetLocator(null, &ByNamed);
@@ -79,8 +87,11 @@ static unsafe class Test
         Check(Located.Globals.nowhere() == null && Located.Globals.nowhere() == null, "nowhere");
         Check(Located.Globals.gone_find() == null, "gone");
         Check(*looked == 6, "looked for each once");
-        Check(Located.Globals.Manager_instance()->id == 7 && Located.Globals.Manager_instance_find() == Located.Globals.Manager_instance() && *looked == 7, "the manager");
-        Check(Located.Globals.Missing_instance_find() == null, "no manager");
+        Check(Manager.instance()->id == 7 && (nint)Manager.instance_find() == (nint)current && *looked == 7, "the manager");
+        Check(Manager.instance()->bump(2) == 9 && data[1] == 9 && *looked == 8, "bump");
+        *current = 0;
+        Check(Manager.instance() == null, "the manager not there yet");
+        Check(Located.Missing.instance_find() == null && Located.Missing.instance() == null, "no manager");
         Check(Located.Globals.sum_find() == (nint)(delegate* unmanaged[Cdecl]<void>)&SumStandIn, "sum");
         Check((nint)Located.Globals.named_find() == (nint)(delegate* unmanaged[Cdecl]<int, int>)&Twice, "named");
         return 0;

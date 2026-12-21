@@ -21,12 +21,25 @@ test "settles and takes, and a failure is Zig's error" {
     rt.resolve(pair.resolver, @as(u32, 7));
     try testing.expectEqual(7, try rt.await(testing.io, pair.promise));
 
-    const failing = try rt.failed(r, P, .gone);
+    const failing: P = .failed(r, error.gone);
     try testing.expectError(error.gone, rt.await(testing.io, failing));
+
+    const ready: P = .ready(r, 8);
+    try testing.expectEqual(8, try rt.await(testing.io, ready));
+    try rt.await(testing.io, Skry.Done.ready(r));
+    try testing.expectError(error.invalid, rt.await(testing.io, Skry.Done.failed(r, error.invalid)));
 
     const done = try rt.make(r, Skry.Done);
     rt.resolve(done.resolver, {});
     try rt.await(testing.io, done.promise);
+}
+
+test "a result's own errors join the promise's when awaited" {
+    const r = try runtime();
+    defer r.drop();
+    const R = Skry.Promise(rt.api.skry.Result(Skry.Failure, u32));
+    try testing.expectEqual(5, try rt.await(testing.io, R.ready(r, 5)));
+    try testing.expectError(error.unsupported, rt.await(testing.io, R.ready(r, error.unsupported)));
 }
 
 const Settler = struct {
@@ -94,7 +107,7 @@ test "what a result points at is good until the task takes again" {
         source = "dead".*;
     }
     const got = try rt.await(testing.io, first.promise);
-    try testing.expectEqualStrings("beef", got.slice());
+    try testing.expectEqualStrings("beef", got);
 
     // A take on another task doesn't touch it
     const other = try std.Thread.spawn(.{}, struct {
@@ -106,7 +119,7 @@ test "what a result points at is good until the task takes again" {
         }
     }.run, .{r});
     other.join();
-    try testing.expectEqualStrings("beef", got.slice());
+    try testing.expectEqualStrings("beef", got);
 }
 
 test "a task runs once, whichever comes first, on a queue once it's polled" {

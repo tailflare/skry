@@ -332,7 +332,10 @@ test "a struct that's located has the one there is" {
     try testing.expectEqual(0, one.kind.static.found.located);
     try testing.expectEqualStrings("here", one.attributes[0].args[0].value.string);
     try testing.expectEqual(1, one.attributes.len);
-    try testing.expectEqualStrings("Manager", c.unit.decl(c.typeOf(one.kind.static.type).decl).name);
+    // A pointer to it is there
+    try testing.expect(one.kind.static.instance);
+    const pointer = c.typeOf(c.typeOf(one.kind.static.type).optional).pointer;
+    try testing.expectEqualStrings("Manager", c.unit.decl(c.typeOf(pointer.child).decl).name);
     const at = "[Locates] attribute At { n: u32 }\n";
     try fails(at ++ "[At(1)] struct S { instance: u32 }", "a field can't have its name");
     try fails(at ++ "[At(1)] struct S { x: u32, const instance: u32 = 1 }", "S.instance is declared twice");
@@ -351,7 +354,7 @@ test "a trait's generic function has its type's id first, and any object where i
     const asked = put.asked.?;
     try testing.expectEqual(put.signature.params.len, asked.params.len);
     const it = c.typeOf(asked.params[2].type).of;
-    try testing.expect(it.index == 0 and it.is_trait);
+    try testing.expect(it.index == 0 and it.can_be == .trait);
     try testing.expect(get.asked != null);
     try testing.expectEqualStrings("Skry.TypeId", c.unit.decl(c.typeOf(put.signature.params[0].type).decl).name);
     try testing.expectEqualStrings("Skry.Any", c.unit.decl(c.typeOf(put.signature.params[2].type).decl).name);
@@ -641,6 +644,8 @@ test "calls: conventions and how a function is found" {
     try fails("fn f() void;", "f needs to say where it is");
     try fails("[Export(\"a.dll\"), Export(\"b.dll\")] fn f() void;", "Skry.Export is on it twice");
     try fails("[Locates] attribute L { at: u64 }\n[Export(\"a.dll\"), L(1)] fn f() void;", "f is found two ways");
+    try fails("[EntryPoint(\"f\"), Export(\"a.dll\")] fn f() void;", "f is found two ways");
+    try fails("[EntryPoint(\"f\")] fn f(n: u32) void;", "an entry takes nothing");
     try fails("[Locates(static)] attribute L {}", "Locates takes nothing");
     try fails("[Export(\"a.dll\"), Cdecl, System] fn f() void;", "two conventions");
     try fails("[Export(\"!f\")] fn f() void;", "an export needs a library, and can have a symbol");
@@ -978,6 +983,22 @@ test "generics: a template, and an instance per use" {
     try fails("struct R<N: usize> { x: [N]u8 }\nstruct S { r: R<u8> }", "N is a number");
     try fails("struct R<N: usize> { x: [N]u8 }\nstruct S { r: R<*u8> }", "N is a number");
     try fails("struct V<T> { x: T }\nstruct S { v: V<4> }", "T is a type");
+}
+
+test "a generic over function types takes its shape, and a function pointer and fn value of its type" {
+    var c = try ok(
+        \\struct Detour<F: fn> { original: *F, call: F }
+        \\type Add = fn(a: u32) u32;
+        \\struct Uses { d: Detour<Add> }
+        \\trait Hooks { fn add<F: fn>(at: ?*F, detour: F) Detour<F>; }
+    );
+    defer c.deinit();
+    try testing.expect(c.decl("Detour").generics[0].function);
+    try testing.expectEqual(24, lay(&c, "Detour<Add>", .linux_x64).size);
+    const add = c.decl("Hooks").kind.trait.functions[0];
+    try testing.expectEqualStrings("Skry.FnShape", c.unit.decl(c.typeOf(c.typeOf(add.signature.params[0].type).pointer.child).decl).name);
+    try testing.expect(c.typeOf(add.asked.?.params[2].type).of.can_be == .@"fn");
+    try fails("struct D<F: fn> { f: *F }\nstruct S { d: D<u32> }", "F is a function type");
 }
 
 const trails =

@@ -72,6 +72,16 @@ pub fn explanation(name: []const u8) []const u8 {
     return t.message();
 }
 
+/// What this task was last told, whatever the error. Lasts until the next call.
+pub fn last() ?*Told {
+    const s = slots.there() orelse return null;
+    const t = s.pending orelse return null;
+    Told.free(s.read);
+    s.read = t;
+    s.pending = null;
+    return t;
+}
+
 /// Frees what this task was told and read.
 pub fn letGo() void {
     const s = slots.there() orelse return;
