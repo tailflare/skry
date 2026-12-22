@@ -586,6 +586,8 @@ fn main() {
     let got = detours.add(Some(sum as Sum), Objects::Sum::to(&raw mut adds)).get().unwrap();
     assert!(got.original as usize == (sum as Sum) as usize && got.on && hooked.gave.load(Ordering::Relaxed) == 110);
     assert!(detours.add(None, Objects::Sum::to(&raw mut adds)).get().err() == Some(Objects::Gone::Missing));
+    assert_eq!(skry::ErrorCode::name(Objects::Gone::Missing), "Missing");
+    assert_eq!(format!("{} {:?} {:?}", Objects::Gone::Missing, Objects::Gone::Missing, Objects::Gone(99)), "Missing Missing 99");
     let mut filled = core::mem::MaybeUninit::<Objects::Detour<Objects::Sum>>::uninit();
     assert!(detours.fill::<Objects::Sum>(Some(sum as Sum), filled.as_mut_ptr()) == Ok(()));
     let filled = unsafe { filled.assume_init() };

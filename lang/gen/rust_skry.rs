@@ -68,7 +68,18 @@ pub fn code<E: ErrorCode>(r: core::result::Result<(), E>) -> E {
 }
 
 /// An error set. Its default is no error.
-pub unsafe trait ErrorCode: Copy + PartialEq + Default {}
+pub unsafe trait ErrorCode: Copy + PartialEq + Default + core::error::Error {
+    /// As it's declared, or empty for a number that's none of its errors.
+    fn name(self) -> &'static str;
+}
+
+/// Writes an error's name, or its number if it has none.
+pub fn show_error<E: ErrorCode>(e: E, number: &dyn core::fmt::Debug, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match e.name() {
+        "" => number.fmt(f),
+        name => f.pad(name),
+    }
+}
 
 /// Why awaiting failed: the promise's own failure, or the result's error.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

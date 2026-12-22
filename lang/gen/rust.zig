@@ -927,7 +927,8 @@ const Gen = struct {
             .@"struct", .@"union" => try g.laidOut(x, v) orelse return null,
             .@"opaque" => try g.opaque_(x, v) orelse return null,
             .bitfield => |c| try g.bitfield(x, c, v) orelse return null,
-            .@"enum", .error_set => |e| try g.enumOn(x, e, v),
+            .@"enum" => |e| try g.enumOn(x, e, v),
+            .error_set => |e| try g.print("{s}{s}", .{ try g.enumOn(x, e, v), try g.errorNames(x, e, v) }),
             .thin => |t| try g.thin(x, t),
             .alias => |t| try g.print("pub type {s} = {s};\n", .{ try g.shortName(x), try g.ty(t) }),
             .constant => |k| try g.print("pub const {s}: {s} = {s};\n", .{ try g.shortName(x), try g.ty(k.type), try g.expr(k.type, k.value) }),
@@ -955,8 +956,6 @@ const Gen = struct {
         return switch (g.d(x).kind) {
             .@"struct", .@"union", .bitfield, .@"enum", .thin => g.print("\nimpl {s}::Plain for {s} {{}}\n", .{ skry, n }),
             .error_set => g.print(
-                \\
-                \\unsafe impl {[skry]s}::ErrorCode for {[n]s} {{}}
                 \\
                 \\impl {[skry]s}::Idiom for {[n]s} {{
                 \\    type Value = ::core::result::Result<(), {[n]s}>;
@@ -1371,13 +1370,44 @@ const Gen = struct {
     fn enumOn(g: *Gen, x: Unit.DeclId, e: Unit.Enum, v: usize) Error![]const u8 {
         const n = try g.shortName(x);
         var out: std.ArrayList(u8) = .empty;
-        try out.print(g.a, "#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]\npub struct {s}(pub {s});\n\nimpl {s} {{\n", .{ n, try g.ty(e.backing), n });
+        try out.print(g.a, "#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Default{s})]\npub struct {s}(pub {s});\n\nimpl {s} {{\n", .{ if (g.d(x).kind == .error_set) "" else ", Debug", n, try g.ty(e.backing), n });
         const int = g.typeOf(e.backing).int;
         for (e.members) |m| if (m.only.contains(v)) {
             try g.docs(&out, m.doc, "    ");
             try out.print(g.a, "    pub const {s}: {s} = {s}({s});\n", .{ try g.member(m.name), n, n, try intLiteral(g.a, m.value, int) });
         };
         try out.appendSlice(g.a, "}\n");
+        return out.items;
+    }
+
+    /// An error's name, which it's printed as, and explained by.
+    fn errorNames(g: *Gen, x: Unit.DeclId, e: Unit.Enum, v: usize) Error![]const u8 {
+        const n = try g.shortName(x);
+        const skry = g.skryCrate();
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(g.a, "\nunsafe impl {s}::ErrorCode for {s} {{\n    fn name(self) -> &'static str {{\n        match self {{\n", .{ skry, n });
+        for (e.members) |m| if (m.only.contains(v)) try out.print(g.a, "            Self::{s} => \"{s}\",\n", .{ try g.member(m.name), m.name });
+        try out.print(g.a,
+            \\            _ => "",
+            \\        }}
+            \\    }}
+            \\}}
+            \\
+            \\impl ::core::fmt::Debug for {[n]s} {{
+            \\    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {{
+            \\        {[skry]s}::show_error(*self, &self.0, f)
+            \\    }}
+            \\}}
+            \\
+            \\impl ::core::fmt::Display for {[n]s} {{
+            \\    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {{
+            \\        ::core::fmt::Debug::fmt(self, f)
+            \\    }}
+            \\}}
+            \\
+            \\impl ::core::error::Error for {[n]s} {{}}
+            \\
+        , .{ .n = n, .skry = skry });
         return out.items;
     }
 
