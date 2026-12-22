@@ -20,7 +20,8 @@ pub const Options = struct {
 pub const Error = Writer.Error || Allocator.Error || error{Unsupported};
 
 /// Writes `u` as a header. If it can't, `note` says why.
-pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *[]const u8) Error!void {
+pub fn write(a: Allocator, given: *const Unit, options: Options, w: *Writer, note: *[]const u8) Error!void {
+    const u = try shared.asyncFirst(a, given);
     var g: Gen = .{
         .a = a,
         .u = u,
@@ -2246,7 +2247,7 @@ const Gen = struct {
         const taken = try g.objectTaken(n);
         const late = g.isLate(d);
         var out: std.ArrayList(u8) = .empty;
-        try out.print(g.a, "struct {s} {{\n    struct Table {{\n", .{n});
+        try out.print(g.a, "struct {s}{s} {{\n    struct Table {{\n", .{ if (shared.isAwaited(g.u, d)) "[[nodiscard]] " else "", n });
         var entries: std.ArrayList(u8) = .empty;
         for (t.bases) |b| {
             const bd = g.resolved(b).decl;

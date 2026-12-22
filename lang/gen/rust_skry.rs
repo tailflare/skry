@@ -490,6 +490,7 @@ impl<P: Settles> Start for Move<P> {
 }
 
 /// Starts once it's awaited, then carries on where it ends up. Dropping it early cancels it.
+#[must_use]
 pub struct Moving<P: Settles> {
     shared: Arc<Move<P>>,
     asked: bool,

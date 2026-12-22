@@ -9,6 +9,31 @@ pub const Error = Allocator.Error || std.Io.Writer.Error;
 
 pub const fileName = @import("../library.zig").fileName;
 
+/// `u` for languages whose main version of a `[Parks]` function is the async one: `read` is async, and `readSync` waits.
+pub fn asyncFirst(a: Allocator, u: *const Unit) Allocator.Error!*const Unit {
+    const decls = try a.dupe(Unit.Decl, u.decls);
+    for (decls) |*d| if (d.kind == .trait) {
+        const functions = d.kind.trait.functions;
+        const named = try a.dupe(Unit.Trait.Method, functions);
+        for (named) |*m| {
+            if (m.async_version != null) m.name = try std.fmt.allocPrint(a, "{s}Sync", .{m.name});
+            if (m.async_of) |of| m.name = functions[of].name;
+        }
+        d.kind.trait.functions = named;
+    };
+    const out = try a.create(Unit);
+    out.* = u.*;
+    out.decls = decls;
+    return out;
+}
+
+/// Whether it's `Skry.Promise` or `Skry.Done`, which does nothing for whoever ignores it.
+pub fn isAwaited(u: *const Unit, d: Unit.DeclId) bool {
+    const x = u.decl(d);
+    const name = if (x.instance) |i| u.decl(i.of).name else x.name;
+    return std.mem.eql(u8, name, "Skry.Promise") or std.mem.eql(u8, name, "Skry.Done");
+}
+
 /// The function type `t` is, looking through aliases.
 pub fn fnOf(u: *const Unit, t: Unit.TypeId) ?Unit.TypeId {
     var at = t;

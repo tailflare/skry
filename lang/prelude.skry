@@ -86,7 +86,7 @@ struct Guid { data1: u32, data2: u16, data3: u16, data4: [8]u8 }
 
 // Async
 
-/// Adds an async version of the method, with `Async` after its name. Arguments have to last until it's done.
+/// The method can wait, and has an async version too. Arguments have to last until it's done.
 [On(method)]
 attribute Parks { resumes: Resumes = Here }
 

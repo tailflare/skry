@@ -315,25 +315,25 @@ sealed unsafe class Given<T> : Skry.IPromise<T> where T : unmanaged
 
 sealed class Moved : IMovers
 {
-    public void hop() { }
+    public void hopSync() { }
 
-    public Task hopAsync() => Task.CompletedTask;
+    public Task hop() => Task.CompletedTask;
 
-    public uint step(uint by) => by == 0 ? throw new SkryException<Gone>(Gone.Missing) : by + 1;
+    public uint stepSync(uint by) => by == 0 ? throw new SkryException<Gone>(Gone.Missing) : by + 1;
 
-    public async Task<uint> stepAsync(uint by)
+    public async Task<uint> step(uint by)
     {
         await Task.Yield();
-        return step(by);
+        return stepSync(by);
     }
 
-    public Gone reach(Skry.TypeId T) => Gone.Missing;
+    public Gone reachSync(Skry.TypeId T) => Gone.Missing;
 
-    public Skry.Promise<Gone> reachAsync(Skry.TypeId T) => Skry.Promise<Gone>.From(new Given<Gone> { value = Gone.Missing });
+    public Skry.Promise<Gone> reach(Skry.TypeId T) => Skry.Promise<Gone>.From(new Given<Gone> { value = Gone.Missing });
 
-    public Gone rest(Skry.TypeId T) => Gone.Missing;
+    public Gone restSync(Skry.TypeId T) => Gone.Missing;
 
-    public Skry.Promise<Gone> restAsync(Skry.TypeId T) => reachAsync(T);
+    public Skry.Promise<Gone> rest(Skry.TypeId T) => reach(T);
 }
 
 /// Async methods, as tasks.
@@ -374,11 +374,11 @@ static class Moves
     {
         Test.Check(await Hops(), "moved");
         var movers = Movers.From(new Moved());
-        await movers.hopAsync();
-        Test.Check(await movers.stepAsync(3) == 4, "a move's result");
-        Test.Check(await Fails(async () => await movers.stepAsync(0)), "a move's error");
-        Test.Check(await Fails(async () => await movers.reachAsync<Cell>()), "a generic move's error");
-        Test.Check(await Fails(() => movers.restAsync<Cell>()), "a generic task's error");
+        await movers.hop();
+        Test.Check(await movers.step(3) == 4, "a move's result");
+        Test.Check(await Fails(async () => await movers.step(0)), "a move's error");
+        Test.Check(await Fails(async () => await movers.reach<Cell>()), "a generic move's error");
+        Test.Check(await Fails(() => movers.rest<Cell>()), "a generic task's error");
         movers.Free();
     }
 }

@@ -18,7 +18,8 @@ pub const Options = struct {
 pub const Error = Writer.Error || Allocator.Error || error{Unsupported};
 
 /// Writes `u` as a crate's root. If it can't, `note` says why.
-pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *[]const u8) Error!void {
+pub fn write(a: Allocator, given: *const Unit, options: Options, w: *Writer, note: *[]const u8) Error!void {
+    const u = try shared.asyncFirst(a, given);
     var g: Gen = .{
         .a = a,
         .u = u,
@@ -1908,7 +1909,7 @@ const Gen = struct {
         const copy = if (is_generic) "#[repr(C)]\n" else "#[repr(C)]\n#[derive(Clone, Copy)]\n";
         var out: std.ArrayList(u8) = .empty;
         // The object
-        try out.print(g.a, "{s}pub struct {s}{s} {{\n    pub this: *mut ::core::ffi::c_void,\n    pub table: *const {s}_Table{s},\n}}\n\n", .{ copy, n, head, n, args });
+        try out.print(g.a, "{s}{s}pub struct {s}{s} {{\n    pub this: *mut ::core::ffi::c_void,\n    pub table: *const {s}_Table{s},\n}}\n\n", .{ if (shared.isAwaited(g.u, x)) "#[must_use]\n" else "", copy, n, head, n, args });
         // Its objects are called from any thread
         try out.print(g.a, "unsafe impl{s} Send for {s}{s} {{}}\nunsafe impl{s} Sync for {s}{s} {{}}\n\n", .{ head, n, args, head, n, args });
         // Its table, with its bases' first

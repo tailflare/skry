@@ -198,6 +198,21 @@ struct Jobs {
     Skry::Promise<Objects::Pair> pair() { return {}; }
 };
 
+// The plain names are the async versions
+struct Movers {
+    Finishing hopping;
+    Ready<Skry::Result<Objects::Gone, uint32_t>> stepping{Skry::abi<Skry::Result<Objects::Gone, uint32_t>>(std::expected<uint32_t, Objects::Gone>(4))};
+    Ready<Objects::Gone> reaching{Objects::Gone::Missing};
+    void hopSync() {}
+    Skry::Done hop() { return Skry::Done::from(&hopping); }
+    std::expected<uint32_t, Objects::Gone> stepSync(uint32_t by) { return by + 1; }
+    Skry::Promise<Skry::Result<Objects::Gone, uint32_t>> step(uint32_t) { return Skry::Promise<Skry::Result<Objects::Gone, uint32_t>>::from(&stepping); }
+    Objects::Gone reachSync(Skry::TypeId) { return Objects::Gone::Missing; }
+    Skry::Promise<Objects::Gone> reach(Skry::TypeId) { return Skry::Promise<Objects::Gone>::from(&reaching); }
+    Objects::Gone restSync(Skry::TypeId) { return Objects::Gone{}; }
+    Skry::Promise<Objects::Gone> rest(Skry::TypeId) { return Skry::Promise<Objects::Gone>::from(&reaching); }
+};
+
 struct Ran {
     int n = 0;
     void operator()() { n++; }
@@ -370,6 +385,12 @@ int main() {
         auto finished = api.finish();
         CHECK(finished.take() && finished.cancel());
         CHECK(jobs.counting.dropped && jobs.finishing.dropped);
+        Movers movers;
+        auto moving = Objects::Movers::from(&movers);
+        moving.hopSync();
+        CHECK(moving.stepSync(4) == 5u && moving.hop().take() && !moving.reachSync<Objects::Cell>() && moving.restSync<Objects::Cell>());
+        auto stepped = Skry::abi<Skry::Result<Objects::Gone, uint32_t>>(std::expected<uint32_t, Objects::Gone>(0));
+        CHECK(moving.step(1).take(&stepped) && Skry::idiom(stepped) == 4u);
         // Failing
         jobs.counting.fails = true;
         CHECK(api.count().take(&got).error() == Skry::Failure::gone);

@@ -1099,8 +1099,13 @@ pub const Checker = struct {
                 version.attributes = if (c.attributeNamed(lowered.list, "Skry.Deprecated")) |d| try c.a.dupe(Unit.Attribute, &.{d}) else &.{};
                 version.slot = next;
                 version.async_of = at_index;
-                for (x.members) |o| if (o.kind == .function and std.mem.eql(u8, o.kind.function.name[o.kind.function.name.len - 1], version.name))
-                    try c.fail(p.file, o.at, "{s} is already the async version of {s}", .{ version.name, method.name });
+                // What languages where the async one has the plain name call the other
+                const waiting = try std.fmt.allocPrint(c.a, "{s}Sync", .{method.name});
+                for (x.members) |o| if (o.kind == .function) {
+                    const n = o.kind.function.name[o.kind.function.name.len - 1];
+                    if (std.mem.eql(u8, n, version.name)) try c.fail(p.file, o.at, "{s} is already the async version of {s}", .{ n, method.name });
+                    if (std.mem.eql(u8, n, waiting)) try c.fail(p.file, o.at, "{s} is already what waits for {s} in some languages", .{ n, method.name });
+                };
                 try functions.append(c.a, version);
                 next += 1;
             },

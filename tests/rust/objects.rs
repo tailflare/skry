@@ -278,32 +278,32 @@ fn hop() -> (&'static Hop, skry::Moving<skry::Done>) {
 struct Moved;
 
 impl Objects::MoversInterface for Moved {
-    fn hop(&self) {}
+    fn hopSync(&self) {}
 
-    async fn hopAsync(&self) {}
+    async fn hop(&self) {}
 
-    fn step(&self, by: u32) -> Result<u32, Objects::Gone> {
+    fn stepSync(&self, by: u32) -> Result<u32, Objects::Gone> {
         if by == 0 { Err(Objects::Gone::Missing) } else { Ok(by + 1) }
     }
 
-    async fn stepAsync(&self, by: u32) -> Result<u32, Objects::Gone> {
-        self.step(by)
+    async fn step(&self, by: u32) -> Result<u32, Objects::Gone> {
+        self.stepSync(by)
     }
 
-    fn reach(&self, _: skry::TypeId) -> Result<(), Objects::Gone> {
+    fn reachSync(&self, _: skry::TypeId) -> Result<(), Objects::Gone> {
         Err(Objects::Gone::Missing)
     }
 
-    async fn reachAsync(&self, t: skry::TypeId) -> Result<(), Objects::Gone> {
-        self.reach(t)
+    async fn reach(&self, t: skry::TypeId) -> Result<(), Objects::Gone> {
+        self.reachSync(t)
     }
 
-    fn rest(&self, _: skry::TypeId) -> Result<(), Objects::Gone> {
+    fn restSync(&self, _: skry::TypeId) -> Result<(), Objects::Gone> {
         Ok(())
     }
 
-    async fn restAsync(&self, t: skry::TypeId) -> Result<(), Objects::Gone> {
-        self.rest(t)
+    async fn rest(&self, t: skry::TypeId) -> Result<(), Objects::Gone> {
+        self.restSync(t)
     }
 }
 
@@ -563,9 +563,9 @@ fn main() {
     drop(moving);
     assert!(h.cancelled.load(Ordering::Acquire) && !h.settled.load(Ordering::Acquire));
     let movers = Objects::Movers::from(&Moved);
-    assert!(block_on(movers.hopAsync()) == Ok(()) && block_on(movers.stepAsync(3)) == Ok(4));
-    assert!(block_on(movers.stepAsync(0)) == Err(skry::Error::Error(Objects::Gone::Missing)));
-    assert!(block_on(movers.reachAsync::<Objects::Cell>()).is_err() && block_on(movers.restAsync::<Objects::Cell>()).is_ok());
+    assert!(block_on(movers.hop()) == Ok(()) && block_on(movers.step(3)) == Ok(4));
+    assert!(block_on(movers.step(0)) == Err(skry::Error::Error(Objects::Gone::Missing)));
+    assert!(block_on(movers.reach::<Objects::Cell>()).is_err() && block_on(movers.rest::<Objects::Cell>()).is_ok());
 
     // Generic functions with a trait
     let store = Objects::Store::from(&Shop);
