@@ -55,3 +55,6 @@ attribute Clash { name: string }
 
 [Clash("found")]
 fn found(holder: *Holder) u32;
+
+/// Functions and statics named as the namespace's.
+struct Mob { hp: u32, [Export("example.dll")] fn echo(by: u32) u32; [Export("example.dll")] static apply: u32; }

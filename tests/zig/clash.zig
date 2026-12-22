@@ -8,7 +8,7 @@ comptime {
     for (.{
         &Clash.apply,      &Clash.apply_find,               &Clash.echo,       &Clash.lookup,
         &Clash.Point.move, &Clash.Thing.poke,               &Clash.Empty.load, &Clash.Full.load,
-        &Clash.Full.has,   &Clash.Thing.Impl(Poker).vtable,
+        &Clash.Full.has,   &Clash.Thing.Impl(Poker).vtable, &Clash.Mob.echo,   &Clash.Mob.apply,
     }) |f| _ = f;
 }
 

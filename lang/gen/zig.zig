@@ -1957,8 +1957,8 @@ const Gen = struct {
             declared = try g.print("{s}{s}{s}: anytype", .{ declared, if (declared.len > 0) ", " else "", rest });
             call = try g.print("@call(.auto, @\"skry.f\", .{{{s}}} ++ {s})", .{ ps.passed, rest });
         }
-        try o.print(g.a, "pub fn {s}({s}) {s} {{\n    if ({s}({s})) |@\"skry.f\"| return {s};\n    {s}\n}}\n\n", .{
-            try g.id(n), declared, try g.typeText(sig.ret), find, args, call, try g.missing(d, sig.ret),
+        try o.print(g.a, "pub fn {s}({s}) {s} {{\n    if ({s}{s}({s})) |@\"skry.f\"| return {s};\n    {s}\n}}\n\n", .{
+            try g.id(n), declared, try g.typeText(sig.ret), g.inType(d), find, args, call, try g.missing(d, sig.ret),
         });
         g.leave(sc);
         const fsc = try g.enter();
@@ -1968,9 +1968,20 @@ const Gen = struct {
         // It differs between tags, so there's no one type to name
         const ptr = if (find_tags.len == 0) fn_type else written;
         if (find_tags.len == 0) try o.print(g.a, "pub const {s} = {s};\n\n", .{ fn_type, written });
-        const how = try indent(g.a, try g.finding(d, f.found, ptr, false), 4, false);
-        try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n{s}    return {s};\n}}\n\n", .{ find, find_tags, ptr, try indent(g.a, try g.discards(fsc), 4, true), how });
+        const typed = if (find_tags.len == 0) try g.print("{s}{s}", .{ g.inType(d), ptr }) else ptr;
+        const how = try indent(g.a, try g.finding(d, f.found, typed, false), 4, false);
+        try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n{s}    return {s};\n}}\n\n", .{ find, find_tags, typed, try indent(g.a, try g.discards(fsc), 4, true), how });
         return o.items;
+    }
+
+    /// `@This().` for what's written in a type, whose names can be the namespace's too.
+    fn inType(g: *Gen, d: Unit.DeclId) []const u8 {
+        const name = g.decl(d).name;
+        const parent = g.u.find(name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse return ""]) orelse return "";
+        return switch (g.decl(parent).kind) {
+            .@"struct", .@"opaque", .@"union" => "@This().",
+            else => "",
+        };
     }
 
     /// Writes `X` and `X_find` for a static.
@@ -1984,14 +1995,14 @@ const Gen = struct {
             const tags = try g.tagParams(d);
             const passed = try g.tagArgs(d) orelse "";
             const ptr = try g.print("*{s}", .{try g.typeText(s.type)});
-            try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n    return {s}({s});\n}}\n\n", .{ try g.id(n), tags, ptr, find, passed });
-            try o.print(g.a, "pub fn {s}OrFail({s}) error{{NotFound}}!{s} {{\n    return {s}({s}) orelse error.NotFound;\n}}\n\n", .{ n, tags, ptr, try g.id(n), passed });
+            try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n    return {s}{s}({s});\n}}\n\n", .{ try g.id(n), tags, ptr, g.inType(d), find, passed });
+            try o.print(g.a, "pub fn {s}OrFail({s}) error{{NotFound}}!{s} {{\n    return {s}{s}({s}) orelse error.NotFound;\n}}\n\n", .{ n, tags, ptr, g.inType(d), try g.id(n), passed });
         } else {
             const sc = try g.enter();
             defer g.leave(sc);
             const tags = try g.tagParams(d);
             const ptr = try g.print("*{s}", .{try g.typeText(s.type)});
-            try o.print(g.a, "pub fn {s}({s}) {s} {{\n    return {s}({s}) orelse skry.missing(\"{f}\");\n}}\n\n", .{ try g.id(n), tags, ptr, find, try g.tagArgs(d) orelse "", std.zig.fmtString(g.decl(d).name) });
+            try o.print(g.a, "pub fn {s}({s}) {s} {{\n    return {s}{s}({s}) orelse skry.missing(\"{f}\");\n}}\n\n", .{ try g.id(n), tags, ptr, g.inType(d), find, try g.tagArgs(d) orelse "", std.zig.fmtString(g.decl(d).name) });
         }
         const sc = try g.enter();
         defer g.leave(sc);
