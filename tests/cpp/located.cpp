@@ -55,8 +55,21 @@ static uintptr_t by_rva(void *context, const char *name, const Located::Rva *whe
     return *slot = reinterpret_cast<uintptr_t>(sum_found);
 }
 
+// In located_c.c, a C file with C's header
+extern "C" void set_from_c(void *context, decltype(&by_sig) locate);
+extern "C" int32_t twice_from_c(int32_t n);
+
 int main() {
+    // What either language sets, both use
+    set_from_c(&looked, by_sig);
+    CHECK(Located::twice(4) == 8);
+    *twice_slot = 0;
+    looked = 0;
     Located::Sig::set_locator(&looked, by_sig);
+    CHECK(twice_from_c(3) == 6);
+    *twice_slot = 0;
+    looked = 0;
+
     // Like a loader would
     Located_Rva_set_locator(nullptr, by_rva);
 

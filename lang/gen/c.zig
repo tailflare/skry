@@ -1138,19 +1138,25 @@ const Gen = struct {
             \\/* Gives name's address, or 0. Set slot to save it, or to 1 so it isn't looked up again. */
             \\typedef uintptr_t (*{[n]s}_locator)(void *context, const char *name, const {[n]s} *where, uintptr_t *slot);
             \\
-            \\SKRY_ONE struct {{
+            \\struct {[n]s}_By {{
             \\    {[n]s}_locator locate;
             \\    void *context;
-            \\}} {[n]s}_by = {{ 0, 0 }};
+            \\}};
+            \\
+            \\#ifdef __cplusplus
+            \\extern "C" {{
+            \\#endif
+            \\/* C and C++ files of one library share it. */
+            \\SKRY_ONE struct {[n]s}_By {[n]s}_by = {{ 0, 0 }};
             \\
             \\/* Sets what finds these. Call it before using any. Exported so a loader can call it. */
-            \\#ifdef __cplusplus
-            \\extern "C"
-            \\#endif
             \\SKRY_EXPORTED void {[n]s}_set_locator(void *context, {[n]s}_locator locate) {{
             \\    {[n]s}_by.context = context;
             \\    {[n]s}_by.locate = locate;
             \\}}
+            \\#ifdef __cplusplus
+            \\}}
+            \\#endif
             \\
             \\SKRY_COLD static inline uintptr_t {[n]s}_slot(uintptr_t *slot, const char *name, const {[n]s} *where) {{
             \\    uintptr_t at = SKRY_GET(slot);

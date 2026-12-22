@@ -348,6 +348,11 @@ pub fn build(b: *std.Build) void {
                 continue;
             }
             if (windows) for ([_][]const u8{ "kernel32", "user32", "ntdll" }) |lib| m.linkSystemLibrary(lib, .{});
+            // With a C file, as they share locators
+            if (std.mem.eql(u8, source, "located")) {
+                m.addIncludePath(located.dirname());
+                m.addCSourceFile(.{ .file = b.path("tests/cpp/located_c.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function" } });
+            }
             // Calls C++ classes built with MSVC's ABI
             if (windows and std.mem.eql(u8, source, "calls")) {
                 const msvc = b.resolveTargetQuery(.{ .cpu_arch = t.result.cpu.arch, .os_tag = .windows, .abi = .msvc });

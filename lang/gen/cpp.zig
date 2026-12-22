@@ -2638,22 +2638,26 @@ const Gen = struct {
             \\        return at > 1 ? at : 0;
             \\    }}
             \\
-            \\  private:
             \\    struct By {{
             \\        locator locate;
             \\        void *context;
             \\    }};
             \\
-            \\    static By &by() {{
-            \\        static By at;
-            \\        return at;
-            \\    }}
+            \\  private:
+            \\    static By &by();
             \\}};
             \\
+            \\extern "C" {{
+            \\/// C and C++ files of one library share it.
+            \\SKRY_ONE {[n]s}::By {[c]s}_by = {{ nullptr, nullptr }};
+            \\
             \\/// `set_locator`, exported for loaders.
-            \\extern "C" SKRY_EXPORTED void {[c]s}_set_locator(void *context, {[n]s}::locator locate) {{
+            \\SKRY_EXPORTED void {[c]s}_set_locator(void *context, {[n]s}::locator locate) {{
             \\    {[n]s}::set_locator(context, locate);
             \\}}
+            \\}}
+            \\
+            \\inline {[n]s}::By &{[n]s}::by() {{ return {[c]s}_by; }}
             \\
         , .{ .n = n, .c = try g.tagged(d, try shared.symbol(g.a, g.decl(d).name)), .said = try c.quoted(g.a, try g.print("{s}'s locator", .{g.decl(d).name})) });
         return out.items;
