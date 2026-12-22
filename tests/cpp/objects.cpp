@@ -198,6 +198,16 @@ struct Jobs {
     Skry::Promise<Objects::Pair> pair() { return {}; }
 };
 
+struct Grower {
+    uint32_t n = 1;
+    uint32_t size() { return n; }
+    std::expected<Objects::Grower, Objects::Gone> grown(uint32_t by) {
+        if (by == 0) return std::unexpected(Objects::Gone::Missing);
+        n += by;
+        return Objects::Grower::from(this);
+    }
+};
+
 // The plain names are the async versions
 struct Movers {
     Finishing hopping;
@@ -385,6 +395,9 @@ int main() {
         auto finished = api.finish();
         CHECK(finished.take() && finished.cancel());
         CHECK(jobs.counting.dropped && jobs.finishing.dropped);
+        Grower grower;
+        auto growing = Objects::Grower::from(&grower);
+        CHECK(growing.grown(2)->size() == 3 && !growing.grown(0));
         Movers movers;
         auto moving = Objects::Movers::from(&movers);
         moving.hopSync();

@@ -36,6 +36,9 @@ trait Movers {
     [Parks] fn rest<T: struct>() Gone!void;
 }
 
+/// Gives another of itself, or an error.
+trait Grower { fn size() u32; fn grown(by: u32) Gone!Grower; }
+
 /// Traits that use each other, through a base and in structs too.
 trait Part { fn start(root: Root) u32; fn again(state: State) u32; }
 trait Root { fn add(by: u32) u32; fn make(state: State) ?Made; }

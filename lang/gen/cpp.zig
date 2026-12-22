@@ -1123,14 +1123,15 @@ const Gen = struct {
         }
     }
 
-    /// Whether everything in a `t` has been written.
-    fn isWhole(g: *Gen, t: Unit.TypeId, whole_of: Unit.DeclId) bool {
+    /// Whether everything in a `t` has been written, or is `whole_of`.
+    fn isWhole(g: *Gen, t: Unit.TypeId, whole_of: ?Unit.DeclId) bool {
         switch (g.typeOf(t)) {
             .optional => |ch| return g.isWhole(ch, whole_of),
             // Calls take and give a `std::span`, which needs it whole
             .slice => |sl| return g.isWhole(sl.child, whole_of),
             .array => |arr| return g.isWhole(arr.child, whole_of),
-            .error_union => |eu| return g.isWhole(eu.payload, whole_of) and g.isWhole(eu.set, whole_of),
+            // MSVC lays out a `Result` in a member's signature, before its class is whole
+            .error_union => |eu| return g.isWhole(eu.payload, null) and g.isWhole(eu.set, whole_of),
             .decl => |d| {
                 const x = g.decl(d);
                 if (x.instance) |inst| {
