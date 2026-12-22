@@ -2256,19 +2256,8 @@ const Gen = struct {
                 \\
             , .{ mn, tt, l.before, l.call, tt });
         }
-        const held = switch (g.resolved(t)) {
-            .optional => |o| o,
-            else => t,
-        };
-        const pointee: ?Unit.TypeId = switch (g.resolved(held)) {
-            .pointer => |p| if (g.fnPointer(held)) null else p.child,
-            else => null,
-        };
-        if (g.d(x).kind.static.instance and pointee != null) {
-            // The one there is, while there's one
-            try items.print(g.a, "pub fn {s}() -> Option<&'static mut {s}> {{\n    let at = {s};\n    if at.is_null() {{ None }} else {{ unsafe {{ (*at).as_mut() }} }}\n}}\n", .{ mn, try g.ty(pointee.?), find });
-        } else if (g.d(x).kind.static.instance) {
-            try items.print(g.a, "pub fn {s}() -> {s} {{\n    let at = {s};\n    if at.is_null() {{ ::core::ptr::null_mut() }} else {{ unsafe {{ *at }} }}\n}}\n", .{ mn, tt, find });
+        if (g.d(x).kind.static.instance) {
+            try items.print(g.a, "pub fn {s}() -> Option<&'static mut {s}> {{\n    unsafe {{ {s}.as_mut() }}\n}}\n", .{ mn, tt, find });
         } else {
             try items.print(g.a, "pub fn {s}() -> *mut {s} {{\n    let at = {s};\n    if at.is_null() {{\n        {s}::missing({s});\n    }}\n    at\n}}\n", .{ mn, tt, find, g.skryCrate(), try quoted(g.a, g.d(x).name) });
         }

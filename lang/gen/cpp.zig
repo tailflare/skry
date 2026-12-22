@@ -1853,7 +1853,7 @@ const Gen = struct {
                 const arr = g.resolved(s.type) == .array;
                 const ptr = try g.declare(s.type, if (arr) "(*)" else "*", "");
                 const ref = try g.declare(s.type, if (arr) "(&)" else "&", "");
-                try out.print(g.a, "    static auto {s}_find() -> {s};\n    static auto {s}() -> {s};\n", .{ n, ptr, n, if (s.instance) try g.declare(s.type, "", "") else ref });
+                try out.print(g.a, "    static auto {s}_find() -> {s};\n    static auto {s}() -> {s};\n", .{ n, ptr, n, if (s.instance) ptr else ref });
             },
             else => unreachable,
         }
@@ -2048,12 +2048,9 @@ const Gen = struct {
                 \\    if (at <= 1) at = {s};
                 \\    return reinterpret_cast<{s}>(at);
                 \\}}
-                \\inline auto {s}() -> {s} {{
-                \\    auto at = {s}_find();
-                \\    return at ? *at : nullptr;
-                \\}}
+                \\inline auto {s}() -> {s} {{ return {s}_find(); }}
                 \\
-            , .{ n, ptr, l.before, l.call, ptr, n, try g.declare(t, "", ""), n });
+            , .{ n, ptr, l.before, l.call, ptr, n, ptr, n });
             return out.items;
         }
         try out.print(g.a,

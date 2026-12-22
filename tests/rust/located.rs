@@ -48,9 +48,7 @@ unsafe extern "C" fn by_sig(context: *mut c_void, name: *const c_char, at: *cons
         }
         "manager" => {
             assert!(name == c"Located.Manager.instance");
-            let found = &raw mut CURRENT as usize;
-            unsafe { *slot = found };
-            found
+            unsafe { CURRENT as usize }
         }
         _ => {
             unsafe { *slot = 1 };
@@ -92,7 +90,7 @@ fn main() {
         CURRENT = &raw mut MANAGER;
         assert!(Located::Manager::instance().is_some_and(|m| m.id == 7));
         assert!(Located::Manager::instance().is_some_and(|m| m.id == 7));
-        assert!(LOOKED.load(Ordering::Relaxed) == 7);
+        assert!(LOOKED.load(Ordering::Relaxed) == 8);
         assert!(Located::Manager::instance().is_some_and(|m| m.bump(2) == 9) && MANAGER.id == 9);
         assert!(Located::Manager::bump_find().map(|f| f as usize) == Some(bump as *const () as usize));
         CURRENT = core::ptr::null_mut();

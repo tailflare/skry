@@ -38,7 +38,7 @@ static uintptr_t by_sig(void *context, const char *name, const Located::Sig *whe
     }
     if (where->pattern.view() == "manager") {
         CHECK(std::strcmp(name, "Located.Manager.instance") == 0);
-        return *slot = reinterpret_cast<uintptr_t>(&current);
+        return reinterpret_cast<uintptr_t>(current);
     }
     if (where->pattern.view() == "bump") {
         CHECK(std::strcmp(name, "Located.Manager.bump") == 0);
@@ -76,8 +76,8 @@ int main() {
     CHECK(Located::gone_find() == nullptr);
     CHECK(looked == 6);
 
-    CHECK(Located::Manager::instance()->id == 7 && Located::Manager::instance_find() == &current);
-    CHECK(looked == 7);
+    CHECK(Located::Manager::instance()->id == 7 && Located::Manager::instance_find() == &manager);
+    CHECK(looked == 8);
     CHECK(Located::Missing::instance_find() == nullptr && Located::Missing::instance() == nullptr);
 
     // A struct's functions are its members

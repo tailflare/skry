@@ -483,7 +483,7 @@ pub const Static = struct {
     /// What it starts as. Null if it's found.
     default: ?Value = null,
 
-    /// A struct's `instance`, of type `?*S`: `X()` reads the pointer there, null if it isn't set or found.
+    /// A struct's `instance`, the one there is: `X()` is where it's found, null if it isn't.
     instance: bool = false,
 };
 

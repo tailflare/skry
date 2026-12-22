@@ -457,9 +457,8 @@ fn main() {
     // Dropping its awaiting early cancels it, dropping its future
     let waiting = leak(Jobs { gate: Gate::new(), dropped: AtomicBool::new(false) });
     let api = Objects::Jobs::from(waiting);
-    let mut later = core::pin::pin!(api.count().into_future());
-    let waker = Waker::noop();
-    assert!(later.as_mut().poll(&mut Context::from_waker(waker)).is_pending());
+    let mut later = api.count().into_future();
+    assert!(core::pin::Pin::new(&mut later).poll(&mut Context::from_waker(Waker::noop())).is_pending());
     drop(later);
     assert!(waiting.dropped.load(Ordering::Acquire));
 

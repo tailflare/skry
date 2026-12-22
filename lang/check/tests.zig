@@ -332,10 +332,9 @@ test "a struct that's located has the one there is" {
     try testing.expectEqual(0, one.kind.static.found.located);
     try testing.expectEqualStrings("here", one.attributes[0].args[0].value.string);
     try testing.expectEqual(1, one.attributes.len);
-    // A pointer to it is there
+    // It's there itself
     try testing.expect(one.kind.static.instance);
-    const pointer = c.typeOf(c.typeOf(one.kind.static.type).optional).pointer;
-    try testing.expectEqualStrings("Manager", c.unit.decl(c.typeOf(pointer.child).decl).name);
+    try testing.expectEqualStrings("Manager", c.unit.decl(c.typeOf(one.kind.static.type).decl).name);
     const at = "[Locates] attribute At { n: u32 }\n";
     try fails(at ++ "[At(1)] struct S { instance: u32 }", "a field can't have its name");
     try fails(at ++ "[At(1)] struct S { x: u32, const instance: u32 = 1 }", "S.instance is declared twice");

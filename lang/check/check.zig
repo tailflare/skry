@@ -821,7 +821,7 @@ pub const Checker = struct {
             .item => |item| item,
             .inline_container => |x| return c.container(p, x.container),
             .table => |a| return calls.table(c, p, a),
-            .instance => |of| return .{ .static = .{ .type = try c.intern(.{ .optional = try c.pointerTo(try c.intern(.{ .decl = of }), false) }), .found = .{ .located = 0 }, .instance = true } },
+            .instance => |of| return .{ .static = .{ .type = try c.intern(.{ .decl = of }), .found = .{ .located = 0 }, .instance = true } },
             .substitute, .imported => unreachable,
         };
         return switch (item.kind) {

@@ -53,8 +53,8 @@ fn bySig(context: ?*anyopaque, name: [*:0]const u8, where: *const Located.Sig, s
     }
     if (std.mem.eql(u8, pattern, "manager")) {
         check(std.mem.eql(u8, std.mem.span(name), "Located.Manager.instance"), @src());
-        slot.* = @intFromPtr(&current);
-        return slot.*;
+        // Through the pointer each time, like `[Sig(..)]`
+        return @intFromPtr(current);
     }
     slot.* = 1;
     return 0;
@@ -90,8 +90,8 @@ pub fn main() void {
     check(Located.gone_find() == null, @src());
     check(looked == 6, @src());
 
-    check(Located.Manager.instance().?.id == 7 and Located.Manager.instance_find() == &current, @src());
-    check(looked == 7, @src());
+    check(Located.Manager.instance().?.id == 7 and Located.Manager.instance_find() == &manager, @src());
+    check(looked == 8, @src());
     check((Located.Manager.instanceOrFail() catch unreachable).id == 7, @src());
     current = null;
     check(Located.Manager.instance() == null, @src());

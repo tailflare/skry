@@ -97,7 +97,7 @@ fn against_msvc() {
     }
     let mut square_at = [0u128; 2];
     let s = unsafe { &*skry_oracle_square(square_at.as_mut_ptr().cast(), 3.0) };
-    unsafe { assert!(s.area(2.0) == 18.0 && s.bounds().hi == 3) };
+    assert!(s.area(2.0) == 18.0 && s.bounds().hi == 3);
 }
 
 fn main() {

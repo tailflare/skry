@@ -210,9 +210,11 @@ pub fn build(b: *std.Build) void {
         const obj = b.addObject(.{ .name = "types", .root_module = cModule(b, t, optimize, "tests/c/types.c", &.{types}, &.{}) });
         tests.dependOn(&obj.step);
         // Tail arrays are an extension C++ compilers have, and a union may be left out
-        const as_cpp = b.createModule(.{ .target = t, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+        const cpp_msvc = t.result.abi == .msvc;
+        const as_cpp = b.createModule(.{ .target = t, .optimize = optimize, .link_libc = true, .link_libcpp = !cpp_msvc });
         for ([_]std.Build.LazyPath{ objects, rt_h, types }) |h| as_cpp.addIncludePath(h.dirname());
-        as_cpp.addCSourceFile(.{ .file = b.path("tests/c/as_cpp.cpp"), .flags = &.{ "-std=c++20", "-Wall", "-Wextra", "-pedantic", "-Werror", "-Wno-unused-function", "-Wno-zero-length-array", "-Wno-missing-field-initializers" } });
+        const as_cpp_flags: []const []const u8 = &.{ "-std=c++20", "-Wall", "-Wextra", "-pedantic", "-Werror", "-Wno-unused-function", "-Wno-zero-length-array", "-Wno-missing-field-initializers" };
+        as_cpp.addCSourceFile(.{ .file = b.path("tests/c/as_cpp.cpp"), .flags = if (cpp_msvc) std.mem.concat(b.allocator, []const u8, &.{ as_cpp_flags, &.{"-Wno-unused-command-line-argument"} }) catch @panic("OOM") else as_cpp_flags });
         tests.dependOn(&b.addObject(.{ .name = "as_cpp", .root_module = as_cpp }).step);
         const windows = t.result.os.tag == .windows;
         const skry_types = b.createModule(.{ .root_source_file = zig_skry, .target = t, .optimize = optimize });

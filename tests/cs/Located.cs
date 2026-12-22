@@ -47,7 +47,7 @@ static unsafe class Test
                 return *slot = (nint)(delegate* unmanaged[Cdecl]<Manager*, uint, uint>)&Bump;
             case "manager":
                 Check(name == "Located.Manager.instance", "the manager's name");
-                return *slot = (nint)current;
+                return *current;
             default:
                 *slot = 1;
                 return 0;
@@ -87,8 +87,8 @@ static unsafe class Test
         Check(Located.Globals.nowhere() == null && Located.Globals.nowhere() == null, "nowhere");
         Check(Located.Globals.gone_find() == null, "gone");
         Check(*looked == 6, "looked for each once");
-        Check(Manager.instance()->id == 7 && (nint)Manager.instance_find() == (nint)current && *looked == 7, "the manager");
-        Check(Manager.instance()->bump(2) == 9 && data[1] == 9 && *looked == 8, "bump");
+        Check(Manager.instance()->id == 7 && (nint)Manager.instance_find() == *current && *looked == 8, "the manager");
+        Check(Manager.instance()->bump(2) == 9 && data[1] == 9 && *looked == 10, "bump");
         *current = 0;
         Check(Manager.instance() == null, "the manager not there yet");
         Check(Located.Missing.instance_find() == null && Located.Missing.instance() == null, "no manager");

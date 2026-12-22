@@ -48,7 +48,7 @@ static uintptr_t by_sig(void *context, const char *name, const Located_Sig *wher
     }
     if (!strcmp(where->pattern.ptr, "manager")) {
         CHECK(!strcmp(name, "Located.Manager.instance"));
-        return *slot = (uintptr_t)&current;
+        return (uintptr_t)current;
     }
     *slot = 1;
     return 0;
@@ -81,8 +81,8 @@ int main(void) {
     CHECK(Located_gone_find() == NULL);
     CHECK(looked == 6);
 
-    CHECK(Located_Manager_instance()->id == 7 && Located_Manager_instance_find() == &current);
-    CHECK(looked == 7);
+    CHECK(Located_Manager_instance()->id == 7 && Located_Manager_instance_find() == &manager);
+    CHECK(looked == 8);
     current = NULL;
     CHECK(Located_Manager_instance() == NULL);
     CHECK(Located_Missing_instance_find() == NULL && Located_Missing_instance() == NULL);

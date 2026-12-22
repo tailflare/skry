@@ -1116,7 +1116,7 @@ const Gen = struct {
         , .{ l.before, find, l.call, try g.pointer(t, false, false, "", "") });
         const at = try g.pointer(t, false, false, "at", "");
         if (g.decl(d).kind.static.instance) {
-            try w.print("static inline {s} {{\n    {s} = {s}_find();\n    return at ? *at : NULL;\n}}\n", .{ try g.declare(t, try std.fmt.allocPrint(g.a, "{s}(void)", .{n}), ""), at, n });
+            try w.print("static inline {s} {{ return {s}_find(); }}\n", .{ get, n });
         } else {
             try w.print("static inline {s} {{\n    {s} = {s}_find();\n    if (!at) SKRY_MISSING({s});\n    return at;\n}}\n", .{ get, at, n, try quoted(g.a, g.decl(d).name) });
         }

@@ -1437,11 +1437,11 @@ const Gen = struct {
     }
 
     /// A method's body: lines first, then `fixed` blocks, then lines in them, then what it gives.
-    const Body = struct { before: []const u8 = "", fixed: []const u8 = "", lines: []const u8 = "", value: []const u8, gives: bool };
+    const Body = struct { before: []const u8 = "", fixed: []const u8 = "", lines: []const u8 = "", value: []const u8, gives: bool, after: []const u8 = "" };
 
     /// `b` as ` => x;` or a block, at indent `pad`.
     fn bodyText(g: *Gen, b: Body, pad: usize) Error![]const u8 {
-        if (b.before.len == 0 and b.fixed.len == 0 and b.lines.len == 0) return g.print(" => {s};", .{b.value});
+        if (b.before.len == 0 and b.fixed.len == 0 and b.lines.len == 0 and b.after.len == 0) return g.print(" => {s};", .{b.value});
         const last = try g.print("{s}{s};", .{ if (b.gives) "return " else "", b.value });
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "\n{s}{{\n", .{spaces(pad)});
@@ -1450,8 +1450,46 @@ const Gen = struct {
         if (b.fixed.len > 0) {
             try out.print(g.a, "{s}\n{s}{{\n{s}\n{s}}}\n", .{ try indent(g.a, std.mem.trimEnd(u8, b.fixed, "\n"), pad + 4), spaces(pad + 4), try indent(g.a, inner, pad + 8), spaces(pad + 4) });
         } else try out.print(g.a, "{s}\n", .{try indent(g.a, inner, pad + 4)});
+        if (b.after.len > 0) try out.print(g.a, "{s}\n", .{try indent(g.a, std.mem.trimEnd(u8, b.after, "\n"), pad + 4)});
         try out.print(g.a, "{s}}}", .{spaces(pad)});
         return out.items;
+    }
+
+    /// A native call, through `raw_` when it gives something.
+    const Via = struct { call: []const u8, helper: []const u8 = "" };
+
+    /// Calls `callee`, a pointer of type `through` or else a function, through a local function that only calls and returns.
+    /// x86's JIT then keeps the result in EAX, away from what `x86Jit` is about.
+    fn via(g: *Gen, ret: []const u8, callee: []const u8, through: ?[]const u8, types: []const []const u8, args: []const u8) Error!Via {
+        if (std.mem.eql(u8, ret, "void")) return .{ .call = try g.print("{s}({s})", .{ callee, args }) };
+        var params: std.ArrayList(u8) = .empty;
+        var names: std.ArrayList(u8) = .empty;
+        if (through) |pt| try params.print(g.a, "{s} f_", .{pt});
+        for (types, 0..) |t, i| {
+            if (params.items.len > 0) try params.appendSlice(g.a, ", ");
+            if (i > 0) try names.appendSlice(g.a, ", ");
+            try params.print(g.a, "{s} a{d}_", .{ t, i });
+            try names.print(g.a, "a{d}_", .{i});
+        }
+        const sep = if (args.len > 0) ", " else "";
+        return .{
+            .call = if (through != null) try g.print("raw_({s}{s}{s})", .{ callee, sep, args }) else try g.print("raw_({s})", .{args}),
+            .helper = try g.print("\n{s}static {s} raw_({s}) => {s}({s});\n", .{ try g.x86Jit(0), ret, params.items, if (through != null) "f_" else callee, names.items }),
+        };
+    }
+
+    /// The types `sig` passes, with `first` before them.
+    fn passedTypes(g: *Gen, sig: Unit.Signature, first: ?[]const u8) Error![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        if (first) |x| try out.append(g.a, x);
+        for (sig.params) |x| try out.append(g.a, try g.erased(x.type));
+        return out.items;
+    }
+
+    /// Unoptimized on x86 before .NET 11, whose JIT can clobber a native call's result (dotnet/runtime#137798).
+    fn x86Jit(g: *Gen, depth: usize) Error![]const u8 {
+        const pad = spaces(depth);
+        return g.print("{s}#if SKRY_X86 && !NET11_0_OR_GREATER\n{s}[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining | global::System.Runtime.CompilerServices.MethodImplOptions.NoOptimization)]\n{s}#endif\n", .{ pad, pad, pad });
     }
 
     /// A call's lines and raw result, for `call` passing `wr`.
@@ -1471,10 +1509,10 @@ const Gen = struct {
     }
 
     /// The body of an idiomatic call, with `before` its first lines.
-    fn idiomGives(g: *Gen, sig: Unit.Signature, wr: Written, call: []const u8, before: []const u8, pad: usize) Error![]const u8 {
-        const raw = try g.rawCall(sig, wr, call);
+    fn idiomGives(g: *Gen, sig: Unit.Signature, wr: Written, v: Via, before: []const u8, pad: usize) Error![]const u8 {
+        const raw = try g.rawCall(sig, wr, v.call);
         const gv = g.givesOf(sig);
-        return g.bodyText(.{ .before = before, .fixed = wr.fixed, .lines = raw.lines, .value = try g.retFrom(gv, raw.value), .gives = !std.mem.eql(u8, wr.gives, "void") }, pad);
+        return g.bodyText(.{ .before = before, .fixed = wr.fixed, .lines = raw.lines, .value = try g.retFrom(gv, raw.value), .gives = !std.mem.eql(u8, wr.gives, "void"), .after = v.helper }, pad);
     }
 
     /// Calls the span overload with `string` for text, if there's any.
@@ -1521,8 +1559,14 @@ const Gen = struct {
     }
 
     /// The body of a call, returning what `sig` does.
-    fn gives(g: *Gen, sig: Unit.Signature, wr: Written, asked: ?Unit.Signature, call: []const u8) Error![]const u8 {
-        const by = sig.result orelse return g.print(" => {s};", .{if (asked) |x| if (shared.usesParam(g.u, x.ret)) try g.bitCast(call, try g.ty(sig.ret), wr.ret) else call else try g.typed(call, sig.ret)});
+    fn gives(g: *Gen, sig: Unit.Signature, wr: Written, asked: ?Unit.Signature, v: Via) Error![]const u8 {
+        const call = v.call;
+        const helper = try indent(g.a, std.mem.trimEnd(u8, v.helper, "\n"), 8);
+        const by = sig.result orelse {
+            const value = if (asked) |x| if (shared.usesParam(g.u, x.ret)) try g.bitCast(call, try g.ty(sig.ret), wr.ret) else call else try g.typed(call, sig.ret);
+            if (v.helper.len == 0) return g.print(" => {s};", .{value});
+            return g.print("\n    {{\n        return {s};\n{s}\n    }}", .{ value, helper });
+        };
         const its = asked orelse sig;
         const b = try g.arg(shared.behind(g.u, its.params[its.params.len - 1].type));
         const there = "result_";
@@ -1536,7 +1580,7 @@ const Gen = struct {
             try g.print("var said_ = {s};\n        return new {s} {{ value = {s}, error = said_ }};", .{ call, wr.ret, there })
         else
             try g.print("var said_ = {s};\n        return new {s} {{ value = said_.value ? {s} : default, error = said_.error }};", .{ call, wr.ret, some });
-        return g.print("\n    {{\n        {s} {s} = default;\n        {s}\n    }}", .{ b, there, then });
+        return g.print("\n    {{\n        {s} {s} = default;\n        {s}{s}{s}\n    }}", .{ b, there, then, if (v.helper.len > 0) "\n" else "", helper });
     }
 
     /// The body of a table function, passing on what `call` returns.
@@ -1699,7 +1743,7 @@ const Gen = struct {
             .given = wr.given,
             .gives = wr.gives,
             .decls = wr.decls,
-            .body = try g.idiomGives(sig, wr, try g.print("table->call(@this{s})", .{wr.passed}), "", 4),
+            .body = try g.idiomGives(sig, wr, try g.via(try g.erased(sig.ret), "table->call", try g.fnPointerType(sig, "void*"), try g.passedTypes(sig, "void*"), try g.print("@this{s}", .{wr.passed})), "", 4),
             .strings = try g.stringsOverload("public readonly", "this.", "Call", wr, 4),
             .only = try g.callersOnly(f.convention),
             .rt = rt,
@@ -1806,7 +1850,7 @@ const Gen = struct {
             .where = try g.wheres(g.d(of).generics),
             .ret = wr.ret,
             .decls = wr.decls,
-            .gives = try g.gives(f, wr, null, try g.print("table->call(@this{s})", .{wr.passed})),
+            .gives = try g.gives(f, wr, null, try g.via(try g.erased(f.ret), "table->call", try g.fnPointerType(f, "void*"), try g.passedTypes(f, "void*"), try g.print("@this{s}", .{wr.passed}))),
             .rt = rt,
             .raw = raw.decls,
             .puts = try indent(g.a, try g.puts(f, try g.print("body_({s})", .{wr.unpacked})), 4),
@@ -2554,7 +2598,8 @@ const Gen = struct {
             const name = try g.member(m.name, n);
             const wr = try g.writtenOf(m.signature, 0, null, idiom);
             const passed = if (m.static and wr.passed.len > 2) wr.passed[2..] else wr.passed;
-            const call = try g.print("this.table->{s}({s}{s})", .{ slot, if (m.static) "" else "this.@this", passed });
+            const first: ?[]const u8 = if (m.static) null else "void*";
+            const call = try g.via(try g.erased(m.signature.ret), try g.print("this.table->{s}", .{slot}), try g.fnPointerType(m.signature, first), try g.passedTypes(m.signature, first), try g.print("{s}{s}", .{ if (m.static) "" else "this.@this", passed }));
             if (!idiom) {
                 try out.print(g.a, "\n    public readonly {s} {s}({s}){s}\n", .{ wr.ret, name, wr.decls, try g.gives(m.signature, wr, null, call) });
                 continue;
@@ -2636,7 +2681,7 @@ const Gen = struct {
         const wr = try g.writtenOf(m.signature, of.len, asked, false);
         const call = try g.print("this.table->{s}({s}{s}{s})", .{ slot, if (m.static) "" else "this.@this, ", ids.items, wr.passed });
         try out.print(g.a, "\n    public readonly {s} {s}<{s}>({s}){s}{s}\n", .{
-            wr.ret, name, try std.mem.join(g.a, ", ", of), wr.decls, wheres_.items, try g.gives(m.signature, wr, asked, call),
+            wr.ret, name, try std.mem.join(g.a, ", ", of), wr.decls, wheres_.items, try g.gives(m.signature, wr, asked, .{ .call = call }),
         });
     }
 
@@ -2752,7 +2797,10 @@ const Gen = struct {
         const wr = try g.writtenOf(sig, @intFromBool(this), null, true);
         const self = if (this) try g.print("({s}*)" ++ unsafe_ ++ ".AsPointer(ref this)", .{try g.shortName(owner.?)}) else "";
         const args = if (this) try g.print("{s}{s}", .{ self, wr.passed }) else if (wr.passed.len > 2) wr.passed[2..] else "";
-        const call = try g.print("{s}({s})", .{ if (linked) try g.print("{s}_linked", .{n}) else "f", args });
+        const call = if (linked)
+            try g.via(try g.ty(sig.ret), try g.print("{s}_linked", .{n}), null, try g.passedTypes(sig, null), args)
+        else
+            try g.via(try g.erased(sig.ret), "f", pt, try g.passedTypes(sig, null), args);
         const before = if (linked) "" else try g.print("var f = {s}_find();\nif (f == null) {s}\n", .{ n, try g.missing(x, sig) });
         const head = if (this) "public" else "public static";
         try out.print(g.a, "\n{s} {s} {s}({s}){s}\n", .{ head, wr.gives, n, wr.decls, try g.idiomGives(sig, wr, call, before, 0) });
@@ -2791,11 +2839,7 @@ const Gen = struct {
             \\    return ({s}*)(at > 1 ? at : {s});
             \\}}
             \\
-            \\public static {s} {s}()
-            \\{{
-            \\    var at = {s}_find();
-            \\    return at == null ? null : *at;
-            \\}}
+            \\public static {s}* {s}() => {s}_find();
             \\
         , .{ n, l.before, tt, n, n, tt, l.call, tt, n, n });
         return try g.print(
@@ -2840,7 +2884,7 @@ const Gen = struct {
                 bare, pt, loader_path, lead.names, if (lead.names.len > 0) ", " else "", try quoted(g.a, shared.lastName(g.d(f).name)),
             });
             const wr = try g.writtenOf(sig, 0, null, true);
-            const call = try g.print("{s}_fn({s})", .{ bare, if (wr.passed.len > 2) wr.passed[2..] else "" });
+            const call = try g.via(try g.erased(sig.ret), try g.print("{s}_fn", .{bare}), pt, try g.passedTypes(sig, null), if (wr.passed.len > 2) wr.passed[2..] else "");
             const before = try g.print("if ({s}_fn == null) {s}\n", .{ bare, try g.missing(f, sig) });
             try calls.print(g.a, "\n    public readonly bool has_{s} => {s}_fn != null;\n\n    public readonly {s} {s}({s}){s}\n", .{ bare, bare, wr.gives, field, wr.decls, try g.idiomGives(sig, wr, call, before, 4) });
             try calls.appendSlice(g.a, try g.stringsOverload("public readonly", "this.", field, wr, 4));

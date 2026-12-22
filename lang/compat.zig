@@ -23,14 +23,14 @@ pub fn compare(a: Allocator, old: *const Unit, new: *const Unit) Allocator.Error
     return compareWith(a, old, new, false);
 }
 
-/// Compares what's declared in both, as two libraries' units each have their own too.
+/// Compares what both declare, as two libraries' units each have their own too, and their own target sets.
 pub fn compareShared(a: Allocator, old: *const Unit, new: *const Unit) Allocator.Error!Changes {
     return compareWith(a, old, new, true);
 }
 
 fn compareWith(a: Allocator, old: *const Unit, new: *const Unit, shared: bool) Allocator.Error!Changes {
     var c: Compare = .{ .a = a, .old = old, .new = new };
-    if (!c.sameVariants()) {
+    if (!shared and !c.sameVariants()) {
         try c.broke("the target sets have changed", .{});
         return .{ .breaks = c.breaks.items, .added = &.{} };
     }
@@ -97,10 +97,12 @@ const Compare = struct {
     }
 
     fn decl(c: *Compare, x: *const Unit.Decl, y: *const Unit.Decl) Allocator.Error!void {
+        // Built from the same Skry, whatever each unit lowers it to
+        if (x.hash != 0 and x.hash == y.hash) return;
         const n = x.name;
         if (x.visibility == .public and y.visibility != .public) return c.broke("`{s}` is {t}", .{ n, y.visibility });
         if (std.meta.activeTag(x.kind) != std.meta.activeTag(y.kind)) return c.broke("`{s}` is {s}, not {s}", .{ n, kindName(y.kind), kindName(x.kind) });
-        if (!same(x.only, y.only)) try c.broke("`{s}` is on other targets", .{n});
+        if (!c.same(x.only, y.only)) try c.broke("`{s}` is on other targets", .{n});
         if (!c.sameGenerics(x.generics, y.generics)) return c.broke("`{s}` takes other parameters", .{n});
         if (!c.sameAttributes(x.attributes, y.attributes)) try c.broke("`{s}` is laid out or called another way", .{n});
         switch (x.kind) {
@@ -122,11 +124,11 @@ const Compare = struct {
             },
             .function => |f| {
                 try c.signature("", n, f.signature, y.kind.function.signature);
-                if (!sameFound(f.found, y.kind.function.found)) try c.broke("`{s}` is found another way", .{n});
+                if (!c.sameFound(f.found, y.kind.function.found)) try c.broke("`{s}` is found another way", .{n});
             },
             .static => |s| {
                 if (!c.sameType(s.type, y.kind.static.type)) try c.broke("`{s}` is another type", .{n});
-                if (!sameFound(s.found, y.kind.static.found) or s.instance != y.kind.static.instance) try c.broke("`{s}` is found another way", .{n});
+                if (!c.sameFound(s.found, y.kind.static.found) or s.instance != y.kind.static.instance) try c.broke("`{s}` is found another way", .{n});
             },
             .trait => |t| try c.trait(n, t, y.kind.trait),
             .table => |t| if (!std.mem.eql(u8, c.old.decl(t.loader).name, c.new.decl(y.kind.table.loader).name)) try c.broke("`{s}` is loaded another way", .{n}),
@@ -156,7 +158,7 @@ const Compare = struct {
             if (at != i) try c.broke("`{s}.{s}` has moved", .{ n, f.name });
             if (!c.sameOptional(f.type, g.type)) try c.broke("`{s}.{s}` is another type", .{ n, f.name });
             if (f.width != g.width) try c.broke("`{s}.{s}` has another width", .{ n, f.name });
-            if (!same(f.only, g.only) or !c.sameAttributes(f.attributes, g.attributes)) try c.broke("`{s}.{s}` is placed another way", .{ n, f.name });
+            if (!c.same(f.only, g.only) or !c.sameAttributes(f.attributes, g.attributes)) try c.broke("`{s}.{s}` is placed another way", .{ n, f.name });
         }
         for (y.fields) |g| {
             if (hasNamed(x.fields, g.name)) continue;
@@ -178,7 +180,7 @@ const Compare = struct {
                 try c.broke("`{s}.{s}` is gone", .{ n, m.name });
                 continue;
             };
-            if (m.value != other.value or !same(m.only, other.only)) try c.broke("`{s}.{s}` has another value", .{ n, m.name });
+            if (m.value != other.value or !c.same(m.only, other.only)) try c.broke("`{s}.{s}` has another value", .{ n, m.name });
         }
         for (y.members) |m| if (!hasNamed(x.members, m.name)) try c.add("{s}.{s}", .{ n, m.name });
     }
@@ -199,7 +201,7 @@ const Compare = struct {
                 continue;
             };
             try c.signature(n, f.name, f.signature, g.signature);
-            if (f.static != g.static or (f.async_version == null) != (g.async_version == null) or !same(f.only, g.only)) try c.broke("`{s}.{s}` is called another way", .{ n, f.name });
+            if (f.static != g.static or (f.async_version == null) != (g.async_version == null) or !c.same(f.only, g.only)) try c.broke("`{s}.{s}` is called another way", .{ n, f.name });
             // Only Skry's own tables are matched by name
             if (x.dispatch != .object and f.slot != g.slot) try c.broke("`{s}.{s}` has moved", .{ n, f.name });
         }
@@ -269,23 +271,39 @@ const Compare = struct {
         return c.hasAll(c.old, x, c.new, y) and c.hasAll(c.new, y, c.old, x);
     }
 
-    fn hasAll(_: *const Compare, of: *const Unit, x: []const Unit.Attribute, in: *const Unit, y: []const Unit.Attribute) bool {
+    fn hasAll(c: *const Compare, of: *const Unit, x: []const Unit.Attribute, in: *const Unit, y: []const Unit.Attribute) bool {
         next: for (x) |s| {
             if (!of.isSkry(s.decl) or std.mem.eql(u8, of.decl(s.decl).name, "Skry.Deprecated")) continue;
             for (y) |t| {
                 if (!in.isSkry(t.decl) or !std.mem.eql(u8, of.decl(s.decl).name, in.decl(t.decl).name)) continue;
-                if (sameArgs(s.args, t.args)) continue :next;
+                if (c.sameArgs(s.args, t.args)) continue :next;
             }
             return false;
         }
         return true;
     }
 
-    fn sameArgs(x: []const Unit.Attribute.Arg, y: []const Unit.Attribute.Arg) bool {
+    fn sameArgs(c: *const Compare, x: []const Unit.Attribute.Arg, y: []const Unit.Attribute.Arg) bool {
         if (x.len != y.len) return false;
         for (x, y) |s, t| {
             if (s.field != t.field or (s.when == null) != (t.when == null) or !sameValue(s.value, t.value)) return false;
-            if (s.when) |w| if (!same(w, t.when.?)) return false;
+            if (s.when) |w| if (!c.same(w, t.when.?)) return false;
+        }
+        return true;
+    }
+
+    /// As written, as the hash has it, since each unit numbers its own variants.
+    fn same(_: *const Compare, x: Unit.Variants, y: Unit.Variants) bool {
+        return std.mem.eql(u8, x.written, y.written);
+    }
+
+    fn sameFound(c: *const Compare, x: Unit.Found, y: Unit.Found) bool {
+        if (std.meta.activeTag(x) != std.meta.activeTag(y)) return false;
+        if (x != .@"export") return true;
+        if (x.@"export".names.len != y.@"export".names.len) return false;
+        for (x.@"export".names, y.@"export".names) |s, t| {
+            if (!std.mem.eql(u8, s.library, t.library) or !std.mem.eql(u8, s.symbol, t.symbol) or (s.when == null) != (t.when == null)) return false;
+            if (s.when) |w| if (!c.same(w, t.when.?)) return false;
         }
         return true;
     }
@@ -300,24 +318,9 @@ fn hasNamed(list: anytype, name: []const u8) bool {
     return false;
 }
 
-fn same(x: Unit.Variants, y: Unit.Variants) bool {
-    return std.mem.eql(u64, x.words, y.words);
-}
-
 fn sameText(x: ?[]const u8, y: ?[]const u8) bool {
     if (x == null or y == null) return x == null and y == null;
     return std.mem.eql(u8, x.?, y.?);
-}
-
-fn sameFound(x: Unit.Found, y: Unit.Found) bool {
-    if (std.meta.activeTag(x) != std.meta.activeTag(y)) return false;
-    if (x != .@"export") return true;
-    if (x.@"export".names.len != y.@"export".names.len) return false;
-    for (x.@"export".names, y.@"export".names) |s, t| {
-        if (!std.mem.eql(u8, s.library, t.library) or !std.mem.eql(u8, s.symbol, t.symbol) or (s.when == null) != (t.when == null)) return false;
-        if (s.when) |w| if (!same(w, t.when.?)) return false;
-    }
-    return true;
 }
 
 fn sameValue(x: Unit.Value, y: Unit.Value) bool {
@@ -400,6 +403,21 @@ test "comparing what's shared leaves out what only one has" {
     try std.testing.expectEqual(0, c.breaks.len);
     try std.testing.expectEqualStrings("S.c", try std.mem.join(a, "\n", c.added));
     try std.testing.expectEqual(1, (try compareShared(a, &units[1], &units[0])).breaks.len);
+}
+
+test "two libraries with their own target sets compare what they share" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var units: [2]Unit = undefined;
+    const shared = "[Export(windows: \"a.dll!f\", linux: \"a.so!f\")] fn f() u32;\nstruct S { a: u32, [Only(x64)] b: u64 }";
+    for (&units, [_][]const u8{ shared, shared ++ "\ntargets Game { One: x64, Two: x64 }\n[Only(Two)] struct Mine { b: u32 }" }) |*u, source| {
+        var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+        u.* = try check.check(a, &.{.{ .path = "test.skry", .source = source }}, .{}, &diagnostics);
+    }
+    try std.testing.expect(units[0].variants.len != units[1].variants.len);
+    try std.testing.expectEqual(0, (try compareShared(a, &units[0], &units[1])).breaks.len);
+    try std.testing.expectEqual(0, (try compareShared(a, &units[1], &units[0])).breaks.len);
 }
 
 test "what isn't compared is the same" {

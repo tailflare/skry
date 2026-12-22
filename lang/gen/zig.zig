@@ -1983,9 +1983,9 @@ const Gen = struct {
             defer g.leave(sc);
             const tags = try g.tagParams(d);
             const passed = try g.tagArgs(d) orelse "";
-            const t = try g.typeText(s.type);
-            try o.print(g.a, "pub fn {s}({s}) {s} {{\n    return ({s}({s}) orelse return null).*;\n}}\n\n", .{ try g.id(n), tags, t, find, passed });
-            try o.print(g.a, "pub fn {s}OrFail({s}) error{{NotFound}}!{s} {{\n    return {s}({s}) orelse error.NotFound;\n}}\n\n", .{ n, tags, try g.typeText(g.typeOf(s.type).optional), try g.id(n), passed });
+            const ptr = try g.print("*{s}", .{try g.typeText(s.type)});
+            try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n    return {s}({s});\n}}\n\n", .{ try g.id(n), tags, ptr, find, passed });
+            try o.print(g.a, "pub fn {s}OrFail({s}) error{{NotFound}}!{s} {{\n    return {s}({s}) orelse error.NotFound;\n}}\n\n", .{ n, tags, ptr, try g.id(n), passed });
         } else {
             const sc = try g.enter();
             defer g.leave(sc);
