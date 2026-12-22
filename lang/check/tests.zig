@@ -866,6 +866,22 @@ test "Deprecated: on what can be removed, saying why" {
     try testing.expectEqual(bare.decl("Old").layout[0].?.size, old.layout[0].?.size);
 }
 
+test "attributes: a field left out is its default" {
+    var c = try ok(
+        \\enum Side: u8 { left, right }
+        \\[On(struct)] attribute Placed { side: Side = right, by: u32 = 4 }
+        \\[Placed] struct A { a: u32 }
+        \\[Placed(left)] struct B { b: u32 }
+    );
+    defer c.deinit();
+    for ([_][]const u8{ "A", "B" }, [_]u32{ 1, 0 }) |name, side| {
+        const args = c.unit.attribute(c.decl(name).attributes, "Placed").?.args;
+        try testing.expectEqual(2, args.len);
+        try testing.expectEqual(Unit.Value{ .member = side }, args[0].value);
+        try testing.expectEqual(4, args[1].value.int);
+    }
+}
+
 test "Parks: an async version comes after it" {
     var c = try ok(
         \\error Lost { gone }
@@ -883,7 +899,11 @@ test "Parks: an async version comes after it" {
     try testing.expectEqual(c.unit.find("Skry.Done").?, c.typeOf(fs[3].signature.ret).decl);
     try testing.expectEqual(null, fs[4].async_version);
     try fails("trait A { [Parks] fn f() void; fn fAsync() void; }", "fAsync is already the async version of f");
-    try fails("trait A { [Parks] async fn f() void; }", "an async function can't have Parks");
+    try testing.expect(!fs[0].moves and !fs[1].moves);
+    var moving = try ok("trait Tasks { [Parks(Moves)] fn go() void; [Parks(Here)] fn stay() void; }");
+    defer moving.deinit();
+    for (moving.decl("Tasks").kind.trait.functions, [_]bool{ true, true, false, false }) |f, moves| try testing.expectEqual(moves, f.moves);
+    try fails("trait A { [Parks] async fn f() void; }", "an async function can't have Parks. Without `async`, Parks adds its async version");
     try fails("[Virtual] trait A { [Parks] fn f() void; }", "Parks doesn't work in COM and Virtual traits");
 }
 

@@ -154,6 +154,10 @@ pub fn use(c: *Checker, file: u32, scope: Scope, a: Ast.Attribute, where: Use) E
             if (o.field == i) break true;
         } else false;
         if (given or c.resolved(f.type.?) == .optional) continue;
+        if (f.default) |value| {
+            try args.append(c.a, .{ .field = @intCast(i), .value = value });
+            continue;
+        }
         try c.fail(file, a.at, "{s} needs {s}", .{ d.name, f.name });
         whole = false;
     }
@@ -280,7 +284,8 @@ pub fn declaration(c: *Checker, p: check.Pending, x: Ast.AttributeDecl) Error!Un
             else => t,
         };
         if (!try argument(c, plain)) try c.fail(p.file, written.at, "an attribute's field has to be a number, bool, string, enum, name, expr, attribute or tagged union of those, or an optional or list of those", .{});
-        try fields.append(c.a, .{ .name = f.name, .doc = m.doc, .source = .{ .file = p.file, .at = m.at }, .type = t, .only = c.everywhere });
+        const default = if (f.default) |e| try values.of(c, p.file, p.scope, e, t) else null;
+        try fields.append(c.a, .{ .name = f.name, .doc = m.doc, .source = .{ .file = p.file, .at = m.at }, .type = t, .default = default, .only = c.everywhere });
         const form = formOf(written);
         if (form != .value) plain_only = false;
         try forms.append(c.a, form);

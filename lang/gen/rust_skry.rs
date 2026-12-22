@@ -2,6 +2,7 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::future::{Future, IntoFuture};
 use core::pin::Pin;
@@ -341,28 +342,46 @@ impl Settles for Done {
     }
 }
 
-/// The waker a promise's task wakes.
-pub struct WakeSlot {
+/// A value only one thread uses at a time, for moments.
+struct Locked<T> {
     lock: AtomicBool,
-    waker: UnsafeCell<Option<Waker>>,
+    value: UnsafeCell<T>,
 }
 
-// The lock guards the waker
-unsafe impl Send for WakeSlot {}
-unsafe impl Sync for WakeSlot {}
+unsafe impl<T: Send> Send for Locked<T> {}
+unsafe impl<T: Send> Sync for Locked<T> {}
 
-impl WakeSlot {
-    fn with<R>(&self, f: impl FnOnce(&mut Option<Waker>) -> R) -> R {
+impl<T> Locked<T> {
+    fn new(value: T) -> Self {
+        Locked { lock: AtomicBool::new(false), value: UnsafeCell::new(value) }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         while self.lock.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             core::hint::spin_loop();
         }
-        let r = f(unsafe { &mut *self.waker.get() });
+        let r = f(unsafe { &mut *self.value.get() });
         self.lock.store(false, Ordering::Release);
         r
     }
+}
+
+/// The waker a promise's task wakes.
+pub struct WakeSlot(Locked<Option<Waker>>);
+
+impl WakeSlot {
+    fn new() -> Arc<Self> {
+        Arc::new(WakeSlot(Locked::new(None)))
+    }
+
+    fn set(&self, cx: &Context<'_>) {
+        let waker = cx.waker().clone();
+        // The last one's dropped outside the lock
+        drop(self.0.with(|w| w.replace(waker)));
+    }
 
     fn wake(&self) {
-        if let Some(w) = self.with(Option::take) {
+        if let Some(w) = self.0.with(Option::take) {
             w.wake();
         }
     }
@@ -395,9 +414,10 @@ impl<P: Settles> Future for Awaiting<P> {
             return a.finish(p);
         }
         match &a.slot {
-            Some(s) => s.with(|w| *w = Some(cx.waker().clone())),
+            Some(s) => s.set(cx),
             None => {
-                let s = Arc::new(WakeSlot { lock: AtomicBool::new(false), waker: UnsafeCell::new(Some(cx.waker().clone())) });
+                let s = WakeSlot::new();
+                s.set(cx);
                 a.slot = Some(s.clone());
                 p.then_wake(s);
             }
@@ -436,6 +456,99 @@ impl IntoFuture for Done {
     }
 }
 
+const WAITING: u8 = 0;
+const STARTING: u8 = 1;
+const STARTED: u8 = 2;
+const DROPPED: u8 = 3;
+
+/// What a `Moving` shares with whoever starts it.
+struct Move<P: Settles> {
+    p: P,
+    state: AtomicU8,
+    wakes: Arc<WakeSlot>,
+}
+
+trait Start: Send + Sync {
+    fn start(&self);
+}
+
+// Whoever made the promise says it can go to any thread
+unsafe impl<P: Settles> Send for Move<P> {}
+unsafe impl<P: Settles> Sync for Move<P> {}
+
+impl<P: Settles> Start for Move<P> {
+    fn start(&self) {
+        if self.state.compare_exchange(WAITING, STARTING, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        self.p.then_wake(self.wakes.clone());
+        // Dropped while it started, which left cancelling it to here
+        if self.state.compare_exchange(STARTING, STARTED, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            self.p.cancel_now();
+        }
+    }
+}
+
+/// Starts once it's awaited, then carries on where it ends up. Dropping it early cancels it.
+pub struct Moving<P: Settles> {
+    shared: Arc<Move<P>>,
+    asked: bool,
+    finished: bool,
+}
+
+impl<P: Settles> Moving<P> {
+    pub fn new(p: P) -> Self {
+        Moving { shared: Arc::new(Move { p, state: AtomicU8::new(WAITING), wakes: WakeSlot::new() }), asked: false, finished: false }
+    }
+
+    fn finish(&mut self) -> Poll<P::Output> {
+        self.finished = true;
+        let out = self.shared.p.take_now();
+        self.shared.p.drop_now();
+        Poll::Ready(out)
+    }
+}
+
+impl<P: Settles + 'static> Future for Moving<P> {
+    type Output = P::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<P::Output> {
+        let m = self.get_mut();
+        assert!(!m.finished, "polled after it finished");
+        if m.shared.p.settled() {
+            return m.finish();
+        }
+        m.shared.wakes.set(cx);
+        if !m.asked {
+            m.asked = true;
+            start_after(cx, m.shared.clone());
+            return Poll::Pending;
+        }
+        // It may have settled before the waker was saved
+        if m.shared.p.settled() {
+            return m.finish();
+        }
+        Poll::Pending
+    }
+}
+
+impl<P: Settles> Drop for Moving<P> {
+    fn drop(&mut self) {
+        if !self.finished && self.shared.state.swap(DROPPED, Ordering::AcqRel) != STARTING {
+            self.shared.p.cancel_now();
+        }
+    }
+}
+
+/// Starts `m` once this poll is over, as a frame can't go on elsewhere before. Another executor picks the thread itself.
+fn start_after(cx: &Context<'_>, m: Arc<dyn Start>) {
+    let waker = cx.waker();
+    if !core::ptr::eq(waker.vtable(), &WAKER) {
+        return m.start();
+    }
+    unsafe { (*(waker.data() as *const Head)).moves.with(|all| all.push(m)) };
+}
+
 const SETTLED: u8 = 1;
 const WAITER: u8 = 2;
 const CANCELLED: u8 = 4;
@@ -445,38 +558,24 @@ const RUNNING: u8 = 1;
 const NOTIFIED: u8 = 2;
 const FINISHED: u8 = 3;
 
-/// A future as a promise. It's polled again on whatever thread wakes it.
-struct Frame<T, F> {
+/// What a frame's waker uses.
+struct Head {
     /// Its holder's, its runner's and each waker's.
     refs: AtomicUsize,
-    flags: AtomicU8,
     run: AtomicU8,
-    future: UnsafeCell<Option<F>>,
-    value: UnsafeCell<core::mem::MaybeUninit<T>>,
-    failure: UnsafeCell<Failure>,
-    task: UnsafeCell<Option<(Fn<unsafe extern "C" fn(*mut core::ffi::c_void)>, Queue)>>,
+
+    /// What to start once it's been polled.
+    moves: Locked<Vec<Arc<dyn Start>>>,
+    drive: unsafe fn(*const Head),
+    free: unsafe fn(*const Head),
 }
 
-impl<T: Idiom, F: Future<Output = T::Value>> Frame<T, F> {
-    const WAKER: RawWakerVTable = RawWakerVTable::new(Self::clone_waker, Self::wake_waker, Self::wake_by_ref, Self::drop_waker);
+static WAKER: RawWakerVTable = RawWakerVTable::new(clone_waker, wake_waker, wake_by_ref, drop_waker);
 
-    fn start(f: F) -> *const Self {
-        let frame = Box::into_raw(Box::new(Frame {
-            refs: AtomicUsize::new(2),
-            flags: AtomicU8::new(0),
-            run: AtomicU8::new(IDLE),
-            future: UnsafeCell::new(Some(f)),
-            value: UnsafeCell::new(core::mem::MaybeUninit::uninit()),
-            failure: UnsafeCell::new(Failure::default()),
-            task: UnsafeCell::new(None),
-        }));
-        unsafe { (*frame).wake() };
-        frame
-    }
-
+impl Head {
     fn release(&self) {
         if self.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
-            drop(unsafe { Box::from_raw(self as *const Self as *mut Self) });
+            unsafe { (self.free)(self) };
         }
     }
 
@@ -486,7 +585,7 @@ impl<T: Idiom, F: Future<Output = T::Value>> Frame<T, F> {
             match self.run.load(Ordering::Acquire) {
                 IDLE => {
                     if self.run.compare_exchange(IDLE, RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                        return self.drive();
+                        return unsafe { (self.drive)(self) };
                     }
                 }
                 RUNNING => {
@@ -498,24 +597,90 @@ impl<T: Idiom, F: Future<Output = T::Value>> Frame<T, F> {
             }
         }
     }
+}
+
+unsafe fn clone_waker(p: *const ()) -> RawWaker {
+    unsafe { (*(p as *const Head)).refs.fetch_add(1, Ordering::Relaxed) };
+    RawWaker::new(p, &WAKER)
+}
+
+unsafe fn wake_waker(p: *const ()) {
+    unsafe {
+        wake_by_ref(p);
+        drop_waker(p);
+    }
+}
+
+unsafe fn wake_by_ref(p: *const ()) {
+    unsafe { (*(p as *const Head)).wake() }
+}
+
+unsafe fn drop_waker(p: *const ()) {
+    unsafe { (*(p as *const Head)).release() }
+}
+
+/// A future as a promise. It's polled again on whatever thread wakes it.
+#[repr(C)]
+struct Frame<T, F> {
+    head: Head,
+    flags: AtomicU8,
+    future: UnsafeCell<Option<F>>,
+    value: UnsafeCell<core::mem::MaybeUninit<T>>,
+    failure: UnsafeCell<Failure>,
+    task: UnsafeCell<Option<(Fn<unsafe extern "C" fn(*mut core::ffi::c_void)>, Queue)>>,
+}
+
+impl<T: Idiom, F: Future<Output = T::Value>> Frame<T, F> {
+    fn start(f: F) -> *const Self {
+        let frame = Box::into_raw(Box::new(Frame {
+            head: Head {
+                refs: AtomicUsize::new(2),
+                run: AtomicU8::new(IDLE),
+                moves: Locked::new(Vec::new()),
+                drive: Self::drive_head,
+                free: Self::free_head,
+            },
+            flags: AtomicU8::new(0),
+            future: UnsafeCell::new(Some(f)),
+            value: UnsafeCell::new(core::mem::MaybeUninit::uninit()),
+            failure: UnsafeCell::new(Failure::default()),
+            task: UnsafeCell::new(None),
+        }));
+        unsafe { (*frame).head.wake() };
+        frame
+    }
+
+    unsafe fn drive_head(p: *const Head) {
+        unsafe { (*(p as *const Self)).drive() }
+    }
+
+    unsafe fn free_head(p: *const Head) {
+        drop(unsafe { Box::from_raw(p as *mut Self) });
+    }
 
     fn drive(&self) {
+        let mut moves = Vec::new();
         loop {
-            self.run.store(RUNNING, Ordering::Release);
+            self.head.run.store(RUNNING, Ordering::Release);
             let future = unsafe { &mut *self.future.get() };
             if self.flags.load(Ordering::Acquire) & CANCELLED != 0 {
                 *future = None;
                 return self.settle(Failure::cancelled, None);
             }
-            self.refs.fetch_add(1, Ordering::Relaxed);
-            let waker = unsafe { Waker::from_raw(RawWaker::new((self as *const Self).cast(), &Self::WAKER)) };
+            self.head.refs.fetch_add(1, Ordering::Relaxed);
+            let waker = unsafe { Waker::from_raw(RawWaker::new((self as *const Self).cast(), &WAKER)) };
             let polled = unsafe { Pin::new_unchecked(future.as_mut().unwrap()) }.poll(&mut Context::from_waker(&waker));
             drop(waker);
             if let Poll::Ready(v) = polled {
                 *future = None;
                 return self.settle(Failure::default(), Some(T::from_value(v)));
             }
-            if self.run.compare_exchange(RUNNING, IDLE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            self.head.moves.with(|all| moves.append(all));
+            if self.head.run.compare_exchange(RUNNING, IDLE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                // It can go on on another thread from here, and be freed
+                for m in moves {
+                    m.start();
+                }
                 return;
             }
         }
@@ -528,12 +693,12 @@ impl<T: Idiom, F: Future<Output = T::Value>> Frame<T, F> {
                 (*self.value.get()).write(v);
             }
         }
-        self.run.store(FINISHED, Ordering::Release);
+        self.head.run.store(FINISHED, Ordering::Release);
         let flags = self.flags.fetch_or(SETTLED, Ordering::AcqRel);
         if flags & WAITER != 0 {
             self.fire(flags & CANCELLED != 0);
         }
-        self.release();
+        self.head.release();
     }
 
     /// Runs the task, or drops it if it was cancelled.
@@ -564,29 +729,9 @@ impl<T: Idiom, F: Future<Output = T::Value>> Frame<T, F> {
 
     fn cancel_now(&self) -> bool {
         let flags = self.flags.fetch_or(CANCELLED, Ordering::AcqRel);
-        self.wake();
-        self.release();
+        self.head.wake();
+        self.head.release();
         flags & SETTLED != 0
-    }
-
-    unsafe fn clone_waker(p: *const ()) -> RawWaker {
-        unsafe { (*(p as *const Self)).refs.fetch_add(1, Ordering::Relaxed) };
-        RawWaker::new(p, &Self::WAKER)
-    }
-
-    unsafe fn wake_waker(p: *const ()) {
-        unsafe {
-            Self::wake_by_ref(p);
-            Self::drop_waker(p);
-        }
-    }
-
-    unsafe fn wake_by_ref(p: *const ()) {
-        unsafe { (*(p as *const Self)).wake() }
-    }
-
-    unsafe fn drop_waker(p: *const ()) {
-        unsafe { (*(p as *const Self)).release() }
     }
 }
 
@@ -600,7 +745,7 @@ impl<T, F> Drop for Frame<T, F> {
 
 impl<T: Idiom, F: Future<Output = T::Value>> OwnedInterface for Frame<T, F> {
     fn drop(&self) {
-        self.release()
+        self.head.release()
     }
 }
 

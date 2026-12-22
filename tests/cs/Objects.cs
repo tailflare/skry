@@ -3,6 +3,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Objects;
 using Skry;
@@ -256,6 +257,85 @@ sealed class Finishing : Skry.IDone
     public void Dispose() => dropped = true;
 }
 
+/// Settles on a thread of its own, once it's awaited.
+sealed class Hopping : Skry.IDone
+{
+    public volatile int thread;
+
+    public bool settled() => thread != 0;
+
+    public void take() { }
+
+    public void then(Skry.Fn_0void task, Skry.Queue where)
+    {
+        var there = new Thread(() =>
+        {
+            thread = Environment.CurrentManagedThreadId;
+            task.Call();
+            task.Drop();
+        });
+        there.Start();
+        there.Join();
+    }
+
+    public bool cancel() => false;
+
+    public void Dispose() { }
+}
+
+/// Sends what's awaited to other threads.
+sealed class Elsewhere : SynchronizationContext
+{
+    public override void Post(SendOrPostCallback d, object? state) => ThreadPool.QueueUserWorkItem(_ => d(state));
+}
+
+/// A promise that's already done, of `value`.
+sealed unsafe class Given<T> : Skry.IPromise<T> where T : unmanaged
+{
+    public T value;
+
+    public bool settled() => true;
+
+    public Skry.Failure take(T* @out)
+    {
+        *@out = value;
+        return 0;
+    }
+
+    public void then(Skry.Fn_0void task, Skry.Queue where)
+    {
+        task.Call();
+        task.Drop();
+    }
+
+    public bool cancel() => true;
+
+    public void Dispose() { }
+}
+
+sealed class Moved : IMovers
+{
+    public void hop() { }
+
+    public Task hopAsync() => Task.CompletedTask;
+
+    public uint step(uint by) => by == 0 ? throw new SkryException<Gone>(Gone.Missing) : by + 1;
+
+    public async Task<uint> stepAsync(uint by)
+    {
+        await Task.Yield();
+        return step(by);
+    }
+
+    public Gone reach(Skry.TypeId T) => Gone.Missing;
+
+    public Skry.Promise<Gone> reachAsync(Skry.TypeId T) => Skry.Promise<Gone>.From(new Given<Gone> { value = Gone.Missing });
+
+    public Gone rest(Skry.TypeId T) => Gone.Missing;
+
+    public Skry.Promise<Gone> restAsync(Skry.TypeId T) => reachAsync(T);
+}
+
 /// Async methods, as tasks.
 sealed class Working : IJobs
 {
@@ -268,6 +348,39 @@ sealed class Working : IJobs
     public Task finish() => Task.FromException(new SkryException<Failure>(Failure.cancelled));
 
     public Task<Pair> pair() => Task.FromResult(new Pair { value = 6 });
+}
+
+/// Calls that carry on where they end up.
+static class Moves
+{
+    static async Task<bool> Hops()
+    {
+        SynchronizationContext.SetSynchronizationContext(new Elsewhere());
+        var hopping = new Hopping();
+        var moving = new Skry.Moving(Skry.Done.From(hopping));
+        await Task.Yield();
+        if (hopping.settled()) return false;
+        await moving;
+        return Environment.CurrentManagedThreadId == hopping.thread;
+    }
+
+    static async Task<bool> Fails(Func<Task> call)
+    {
+        try { await call(); } catch (SkryException<Gone> e) { return e.Error == Gone.Missing; }
+        return false;
+    }
+
+    public static async Task Run()
+    {
+        Test.Check(await Hops(), "moved");
+        var movers = Movers.From(new Moved());
+        await movers.hopAsync();
+        Test.Check(await movers.stepAsync(3) == 4, "a move's result");
+        Test.Check(await Fails(async () => await movers.stepAsync(0)), "a move's error");
+        Test.Check(await Fails(async () => await movers.reachAsync<Cell>()), "a generic move's error");
+        Test.Check(await Fails(() => movers.restAsync<Cell>()), "a generic task's error");
+        movers.Free();
+    }
 }
 
 static unsafe class Promises
@@ -492,6 +605,9 @@ static unsafe class Test
         NativeMemory.Free(memory);
 
         Promises.Run();
+        var was = SynchronizationContext.Current;
+        Moves.Run().Wait();
+        SynchronizationContext.SetSynchronizationContext(was);
 
         // Generic functions with a trait
         var keeps = new Keeps();

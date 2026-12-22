@@ -88,7 +88,16 @@ struct Guid { data1: u32, data2: u16, data3: u16, data4: [8]u8 }
 
 /// Adds an async version of the method, with `Async` after its name. Arguments have to last until it's done.
 [On(method)]
-attribute Parks {}
+attribute Parks { resumes: Resumes = Here }
+
+/// Where the caller of a `[Parks]` method carries on.
+enum Resumes: u8 {
+    /// Where it was, or wherever its language takes it.
+    Here,
+
+    /// Where the method ends up. Its async version starts only once it's awaited.
+    Moves,
+}
 
 // Ownership
 

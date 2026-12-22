@@ -1990,9 +1990,8 @@ const Gen = struct {
             const ps = try g.idiomParams(m.signature, .takes);
             const self_arg: []const u8 = if (m.static) "" else if (ps.raw.len > 0) "self.this, " else "self.this";
             const call = try g.print("((*self.table).{s}{s})({s}{s})", .{ through.items, try g.member(m.name), self_arg, ps.to_abi });
-            try out.print(g.a, "\n    pub fn {s}(&self{s}{s}){s} {{\n        unsafe {{ {s} }}\n    }}\n", .{
-                try g.member(m.name), if (ps.raw.len > 0) ", " else "", ps.idioms, try g.idiomRet(m.signature.ret, ""), try g.fromAbi(m.signature.ret, call, .gives),
-            });
+            const gives, const body_ = try g.callGives(m, m.signature.ret, call);
+            try out.print(g.a, "\n    pub fn {s}(&self{s}{s}){s} {{\n        unsafe {{ {s} }}\n    }}\n", .{ try g.member(m.name), if (ps.raw.len > 0) ", " else "", ps.idioms, gives, body_ });
         }
         try out.appendSlice(g.a, "}\n\n");
         try out.appendSlice(g.a, of_trait);
@@ -2019,6 +2018,13 @@ const Gen = struct {
             n, before.items, phantom, before.items, n, args, n, of, n, args, n, entries.items, std.mem.trimEnd(u8, thunks.items, "\n"),
         });
         return out.items;
+    }
+
+    /// What a call to `m` gives, with its `->`, and `call` as that.
+    fn callGives(g: *Gen, m: Unit.Trait.Method, t: Unit.TypeId, call: []const u8) Error!struct { []const u8, []const u8 } {
+        if (m.moves and m.async_of != null)
+            return .{ try g.print(" -> {s}::Moving<{s}>", .{ g.skryCrate(), try g.ty(t) }), try g.print("{s}::Moving::new({s})", .{ g.skryCrate(), call }) };
+        return .{ try g.idiomRet(t, ""), try g.fromAbi(t, call, .gives) };
     }
 
     /// Writes a generic call, casting to the table's `skry::Any` and back.
@@ -2058,7 +2064,7 @@ const Gen = struct {
         const gives, const body_ = if (shared.usesParam(g.u, asked.ret))
             .{ try g.ret(asked.ret), try g.print("::core::mem::transmute_copy(&{s})", .{call}) }
         else
-            .{ try g.idiomRet(asked.ret, ""), try g.fromAbi(asked.ret, call, .gives) };
+            try g.callGives(m, asked.ret, call);
         try out.print(g.a, "\n    pub fn {s}<{s}>(&self{s}){s} {{\n        unsafe {{ {s} }}\n    }}\n", .{ try g.member(m.name), types.items, decls.items, gives, body_ });
     }
 

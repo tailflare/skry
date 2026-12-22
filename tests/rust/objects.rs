@@ -223,6 +223,90 @@ impl Objects::JobsInterface for Jobs {
     }
 }
 
+/// Settles on a thread of its own, whose task is over before `then` is back.
+struct Hop {
+    settled: AtomicBool,
+    cancelled: AtomicBool,
+}
+
+struct Sent(Raw);
+
+// A promise's task can go to any thread
+unsafe impl Send for Sent {}
+
+impl Sent {
+    fn run(self) {
+        self.0.call();
+        unsafe { self.0.drop() };
+    }
+}
+
+impl skry::OwnedInterface for Hop {
+    fn drop(&self) {}
+}
+
+impl skry::DoneInterface for Hop {
+    fn settled(&self) -> bool {
+        self.settled.load(Ordering::Acquire)
+    }
+
+    fn take(&self) -> Result<(), skry::Failure> {
+        Ok(())
+    }
+
+    fn then(&self, task: Raw, _: skry::Queue) {
+        let sent = Sent(task);
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                self.settled.store(true, Ordering::Release);
+                sent.run();
+            });
+        });
+    }
+
+    fn cancel(&self) -> bool {
+        self.cancelled.store(true, Ordering::Release);
+        false
+    }
+}
+
+fn hop() -> (&'static Hop, skry::Moving<skry::Done>) {
+    let h = leak(Hop { settled: AtomicBool::new(false), cancelled: AtomicBool::new(false) });
+    (h, skry::Moving::new(skry::Done::from(h)))
+}
+
+struct Moved;
+
+impl Objects::MoversInterface for Moved {
+    fn hop(&self) {}
+
+    async fn hopAsync(&self) {}
+
+    fn step(&self, by: u32) -> Result<u32, Objects::Gone> {
+        if by == 0 { Err(Objects::Gone::Missing) } else { Ok(by + 1) }
+    }
+
+    async fn stepAsync(&self, by: u32) -> Result<u32, Objects::Gone> {
+        self.step(by)
+    }
+
+    fn reach(&self, _: skry::TypeId) -> Result<(), Objects::Gone> {
+        Err(Objects::Gone::Missing)
+    }
+
+    async fn reachAsync(&self, t: skry::TypeId) -> Result<(), Objects::Gone> {
+        self.reach(t)
+    }
+
+    fn rest(&self, _: skry::TypeId) -> Result<(), Objects::Gone> {
+        Ok(())
+    }
+
+    async fn restAsync(&self, t: skry::TypeId) -> Result<(), Objects::Gone> {
+        self.rest(t)
+    }
+}
+
 /// Sees every function as `fn()`, and calls it as its shape says.
 struct Hooked {
     gave: AtomicU64,
@@ -461,6 +545,27 @@ fn main() {
     assert!(core::pin::Pin::new(&mut later).poll(&mut Context::from_waker(Waker::noop())).is_pending());
     drop(later);
     assert!(waiting.dropped.load(Ordering::Acquire));
+
+    // What moves its caller starts once it's awaited, and carries on there however soon it's done
+    let here = std::thread::current().id();
+    let moved = skry::promise::<u32, _>(async move {
+        let mut places = vec![here];
+        for _ in 0..3 {
+            let (h, moving) = hop();
+            assert!(!h.settled.load(Ordering::Acquire));
+            moving.await.unwrap();
+            places.push(std::thread::current().id());
+        }
+        places.windows(2).filter(|w| w[0] != w[1]).count() as u32
+    });
+    assert!(block_on(moved) == Ok(3));
+    let (h, moving) = hop();
+    drop(moving);
+    assert!(h.cancelled.load(Ordering::Acquire) && !h.settled.load(Ordering::Acquire));
+    let movers = Objects::Movers::from(&Moved);
+    assert!(block_on(movers.hopAsync()) == Ok(()) && block_on(movers.stepAsync(3)) == Ok(4));
+    assert!(block_on(movers.stepAsync(0)) == Err(skry::Error::Error(Objects::Gone::Missing)));
+    assert!(block_on(movers.reachAsync::<Objects::Cell>()).is_err() && block_on(movers.restAsync::<Objects::Cell>()).is_ok());
 
     // Generic functions with a trait
     let store = Objects::Store::from(&Shop);

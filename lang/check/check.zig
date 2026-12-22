@@ -1087,10 +1087,12 @@ pub const Checker = struct {
                 next += 1;
                 const parks = c.attributeNamed(lowered.list, "Skry.Parks") orelse continue;
                 if (dispatch != .object) try c.fail(parks.source.file, parks.source.at, "Parks doesn't work in COM and Virtual traits", .{});
-                if (c.isPromise(method.signature.ret)) try c.fail(parks.source.file, parks.source.at, "an async function can't have Parks", .{});
+                if (c.isPromise(method.signature.ret)) try c.fail(parks.source.file, parks.source.at, "an async function can't have Parks. Without `async`, Parks adds its async version", .{});
                 const at_index: u32 = @intCast(functions.items.len - 1);
                 functions.items[at_index].async_version = at_index + 1;
-                var version = method;
+                functions.items[at_index].moves = parks.args[0].value.member == 1;
+                var version = functions.items[at_index];
+                version.async_version = null;
                 version.name = try std.fmt.allocPrint(c.a, "{s}Async", .{method.name});
                 version.signature = try c.promised(in, method.signature, f.ret);
                 if (method.asked) |x_| version.asked = try c.promised(asked, x_, f.ret);

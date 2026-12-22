@@ -28,6 +28,14 @@ trait Feed { fn numbers() Source<u32>; fn pairs() Source<Pair>; }
 /// Async, so it gives a Skry.Promise, or a Skry.Done for nothing.
 trait Jobs { async fn count() u32; async fn finish() void; async fn pair() Pair; }
 
+/// Methods that say where their caller carries on.
+trait Movers {
+    [Parks(Moves)] fn hop() void;
+    [Parks(Moves)] fn step(by: u32) Gone!u32;
+    [Parks(Moves)] fn reach<T: struct>() Gone!void;
+    [Parks] fn rest<T: struct>() Gone!void;
+}
+
 /// Traits that use each other, through a base and in structs too.
 trait Part { fn start(root: Root) u32; fn again(state: State) u32; }
 trait Root { fn add(by: u32) u32; fn make(state: State) ?Made; }

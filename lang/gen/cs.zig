@@ -432,6 +432,88 @@ const skry_file =
     \\        }
     \\    }
     \\
+    \\    /// Starts once it's awaited, then carries on where it ends up. Await it once.
+    \\    public readonly unsafe struct Moving<T, R> : System.Runtime.CompilerServices.ICriticalNotifyCompletion where T : unmanaged
+    \\    {
+    \\        readonly Promise<T> p;
+    \\        readonly Func<T, R> convert;
+    \\
+    \\        public Moving(Promise<T> p, Func<T, R> convert)
+    \\        {
+    \\            this.p = p;
+    \\            this.convert = convert;
+    \\        }
+    \\
+    \\        public Moving<T, R> GetAwaiter() => this;
+    \\
+    \\        public bool IsCompleted => p.IsNull || p.settled();
+    \\
+    \\        public void OnCompleted(Action go) => p.then(Fn_0void.Owned(new Fn_0void.Body(go)), default);
+    \\
+    \\        public void UnsafeOnCompleted(Action go) => OnCompleted(go);
+    \\
+    \\        public R GetResult()
+    \\        {
+    \\            if (p.IsNull) throw new SkryException<Failure>(Failure.@internal);
+    \\            T value;
+    \\            var failed = p.take(&value);
+    \\            p.drop();
+    \\            if (failed != 0) throw new SkryException<Failure>(failed);
+    \\            return convert(value);
+    \\        }
+    \\    }
+    \\
+    \\    /// A `Moving` that gives nothing, which `check` throws for if it's an error.
+    \\    public readonly struct Moving<T> : System.Runtime.CompilerServices.ICriticalNotifyCompletion where T : unmanaged
+    \\    {
+    \\        readonly Moving<T, bool> moving;
+    \\
+    \\        public Moving(Promise<T> p, Action<T> check) => moving = new Moving<T, bool>(p, v =>
+    \\        {
+    \\            check(v);
+    \\            return true;
+    \\        });
+    \\
+    \\        public Moving<T> GetAwaiter() => this;
+    \\
+    \\        public bool IsCompleted => moving.IsCompleted;
+    \\
+    \\        public void OnCompleted(Action go) => moving.OnCompleted(go);
+    \\
+    \\        public void UnsafeOnCompleted(Action go) => moving.OnCompleted(go);
+    \\
+    \\        public void GetResult() => moving.GetResult();
+    \\    }
+    \\
+    \\    /// A `Moving` for a `Done`.
+    \\    public readonly struct Moving : System.Runtime.CompilerServices.ICriticalNotifyCompletion
+    \\    {
+    \\        readonly Done d;
+    \\
+    \\        public Moving(Done d) => this.d = d;
+    \\
+    \\        public Moving GetAwaiter() => this;
+    \\
+    \\        public bool IsCompleted => d.IsNull || d.settled();
+    \\
+    \\        public void OnCompleted(Action go) => d.then(new Fn_0void.Body(go), default);
+    \\
+    \\        public void UnsafeOnCompleted(Action go) => OnCompleted(go);
+    \\
+    \\        public void GetResult()
+    \\        {
+    \\            if (d.IsNull) throw new SkryException<Failure>(Failure.@internal);
+    \\            try
+    \\            {
+    \\                d.take();
+    \\            }
+    \\            finally
+    \\            {
+    \\                d.drop();
+    \\            }
+    \\        }
+    \\    }
+    \\
     \\    /// Continues inline, on the thread that finished the promise.
     \\    sealed unsafe class Awaiting<T, R> : TaskCompletionSource<R> where T : unmanaged
     \\    {
@@ -601,6 +683,9 @@ const Gen = struct {
 
     /// Whether an async method's parameters are being written, which can't be spans.
     in_async: bool = false,
+
+    /// Writing a call to a `[Parks(Moves)]` method's async version.
+    moves: bool = false,
 
     /// Whether the value being written is made once and kept for good, like a constant's or a location's.
     lasts: bool = false,
@@ -1308,17 +1393,21 @@ const Gen = struct {
         return .{ .promise = inst.args[0].type };
     }
 
-    /// `Task` or `Task<T>` for a promise or `Done`.
+    /// `Task` or `Task<T>` for a promise or `Done`, or a `Moving` if it moves its caller.
     fn laterType(g: *Gen, t: Unit.TypeId, way: Way) Error![]const u8 {
         const task = "global::System.Threading.Tasks.Task";
         const pt = switch (g.later(t)) {
             .promise => |pt| pt,
-            else => return task,
+            else => return if (g.moves) "global::Skry.Moving" else task,
         };
         const v = switch (g.resolved(pt)) {
-            .error_union => |eu| if (g.resolved(eu.payload) == .void) return task else eu.payload,
+            .error_union => |eu| if (g.resolved(eu.payload) == .void)
+                return if (g.moves) g.print("global::Skry.Moving<{s}>", .{try g.arg(pt)}) else task
+            else
+                eu.payload,
             else => pt,
         };
+        if (g.moves) return g.print("global::Skry.Moving<{s}, {s}>", .{ try g.arg(pt), try g.laterValue(v, way) });
         return g.print("{s}<{s}>", .{ task, try g.laterValue(v, way) });
     }
 
@@ -1331,15 +1420,16 @@ const Gen = struct {
         };
     }
 
-    /// Promise or `Done` `x` as a task.
+    /// Promise or `Done` `x` as what `laterType` says.
     fn laterFrom(g: *Gen, t: Unit.TypeId, x: []const u8) Error![]const u8 {
+        const await_ = if (g.moves) try g.print("new {s}", .{try g.laterType(t, .gives)}) else "global::Skry.Native.Await";
         const pt = switch (g.later(t)) {
             .promise => |pt| pt,
-            else => return g.print("global::Skry.Native.Await({s})", .{x}),
+            else => return g.print("{s}({s})", .{ await_, x }),
         };
         const v, const got = switch (g.resolved(pt)) {
             .error_union => |eu| if (g.resolved(eu.payload) == .void)
-                return g.print("global::Skry.Native.AwaitChecked({s}, static v => global::Skry.Native.Check(v))", .{x})
+                return g.print("{s}({s}, static v => global::Skry.Native.Check(v))", .{ if (g.moves) await_ else "global::Skry.Native.AwaitChecked", x })
             else
                 .{ eu.payload, "v.Get()" },
             else => .{ pt, "v" },
@@ -1349,7 +1439,7 @@ const Gen = struct {
             .option => try g.print("{s}.Get()", .{got}),
             else => got,
         };
-        return g.print("global::Skry.Native.Await({s}, static v => {s})", .{ x, converted });
+        return g.print("{s}({s}, static v => {s})", .{ await_, x, converted });
     }
 
     /// Task `x` as a promise of `t`, or a `Done`.
@@ -2591,6 +2681,8 @@ const Gen = struct {
             var through: std.ArrayList(u8) = .empty;
             for (cl.through) |b| try through.print(g.a, "{s}.", .{try g.member(shared.lastName(g.d(b).name), try g.print("{s}_Table", .{n}))});
             const slot = try g.print("{s}{s}", .{ through.items, try g.member(m.name, try g.print("{s}_Table", .{n})) });
+            g.moves = m.moves;
+            defer g.moves = false;
             if (m.asked) |asked| {
                 try g.genericCall(&out, m, asked, try g.member(m.name, n), slot);
                 continue;
@@ -2680,6 +2772,13 @@ const Gen = struct {
         // The type ids come first and aren't written
         const wr = try g.writtenOf(m.signature, of.len, asked, false);
         const call = try g.print("this.table->{s}({s}{s}{s})", .{ slot, if (m.static) "" else "this.@this, ", ids.items, wr.passed });
+        // A promise of the types it's asked for stays one
+        if (g.later(asked.ret) != .none and !shared.usesParam(g.u, asked.ret)) {
+            try out.print(g.a, "\n    public readonly {s} {s}<{s}>({s}){s} => {s};\n", .{
+                try g.laterType(asked.ret, .gives), name, try std.mem.join(g.a, ", ", of), wr.decls, wheres_.items, try g.laterFrom(asked.ret, call),
+            });
+            return;
+        }
         try out.print(g.a, "\n    public readonly {s} {s}<{s}>({s}){s}{s}\n", .{
             wr.ret, name, try std.mem.join(g.a, ", ", of), wr.decls, wheres_.items, try g.gives(m.signature, wr, asked, .{ .call = call }),
         });
