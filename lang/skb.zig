@@ -161,7 +161,7 @@ const Reader = struct {
             try kind.put(r.a, "opaque", .{ .object = .empty });
             try d.object.put(r.a, "kind", .{ .object = kind });
         };
-        var u = try json.readValue(r.a, root);
+        var u = try json.readValue(r.a, root, r.problem);
         var into: Into = try .init(r.a, &u);
         var links: std.StringHashMapUnmanaged(*Link) = .empty;
         const target: Target = .{ .a = r.a, .into = &into };

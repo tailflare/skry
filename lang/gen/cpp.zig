@@ -207,12 +207,24 @@ const skry_header =
     \\    return to;
     \\}
     \\
+    \\/// `String` and `Slice` as calls give them. No constructors, as MSVC returns a class with them through memory.
+    \\struct RawString {
+    \\    const char *ptr;
+    \\    size_t len;
+    \\};
+    \\template <class T> struct RawSlice {
+    \\    T *ptr;
+    \\    size_t len;
+    \\};
+    \\
     \\/// UTF-8 bytes and a length. No zero at the end.
     \\struct String {
     \\    const char *ptr;
     \\    size_t len;
     \\
     \\    String() = default;
+    \\    constexpr String(RawString r) : ptr(r.ptr), len(r.len) {}
+    \\    constexpr operator RawString() const { return { ptr, len }; }
     \\    constexpr String(const char *p, size_t n) : ptr(p), len(n) {}
     \\    constexpr String(std::string_view s) : ptr(s.data()), len(s.size()) {}
     \\
@@ -229,6 +241,8 @@ const skry_header =
     \\    size_t len;
     \\
     \\    Slice() = default;
+    \\    constexpr Slice(RawSlice<T> r) : ptr(r.ptr), len(r.len) {}
+    \\    constexpr operator RawSlice<T>() const { return { ptr, len }; }
     \\    constexpr Slice(T *p, size_t n) : ptr(p), len(n) {}
     \\    template <size_t N> constexpr Slice(T (&items)[N]) : ptr(items), len(N) {}
     \\
@@ -242,6 +256,18 @@ const skry_header =
     \\    constexpr T &operator[](size_t i) const { return ptr[i]; }
     \\    constexpr operator std::span<T>() const { return { ptr, len }; }
     \\};
+    \\
+    \\/// What a call gives in place of `T`.
+    \\template <class T> struct RawOf {
+    \\    using type = T;
+    \\};
+    \\template <> struct RawOf<String> {
+    \\    using type = RawString;
+    \\};
+    \\template <class T> struct RawOf<Slice<T>> {
+    \\    using type = RawSlice<T>;
+    \\};
+    \\template <class T> using Raw = typename RawOf<T>::type;
     \\
     \\/// A value that might not be there.
     \\template <class T> struct Optional {
@@ -273,6 +299,8 @@ const skry_header =
     \\template <class T> constexpr T idiom(T x) { return x; }
     \\constexpr std::string_view idiom(String s) { return s.view(); }
     \\template <class T> constexpr std::span<T> idiom(Slice<T> s) { return { s.ptr, s.len }; }
+    \\constexpr std::string_view idiom(RawString s) { return { s.ptr, s.len }; }
+    \\template <class T> constexpr std::span<T> idiom(RawSlice<T> s) { return { s.ptr, s.len }; }
     \\
     \\template <class T> constexpr auto idiom(Optional<T> o) -> std::optional<decltype(idiom(o.value))> {
     \\    if (!o.has) return std::nullopt;
@@ -440,7 +468,7 @@ const skry_header =
     \\    template <class R, class... P> struct Fn<R(CONV *)(void *, P...)> { \
     \\        struct Table { \
     \\            void (*drop)(void *self); \
-    \\            R(CONV *call)(void *self, P... p); \
+    \\            ::Skry::Raw<R>(CONV *call)(void *self, P... p); \
     \\        }; \
     \\        void *self = nullptr; \
     \\        const Table *table = nullptr; \
@@ -467,15 +495,15 @@ const skry_header =
     \\        template <auto D, class C> static Fn owned(C *x) { return { x, &Owned<C, D>::table }; } \
     \\        template <class C> static void deleted(C *x) { delete x; } \
     \\        template <class C> struct Pointer { \
-    \\            static R CONV call(void *self, P... p) { return ::Skry::call<R>(reinterpret_cast<C>(self), p...); } \
+    \\            static ::Skry::Raw<R> CONV call(void *self, P... p) { return ::Skry::call<R>(reinterpret_cast<C>(self), p...); } \
     \\            static constexpr Table table = { nullptr, &call }; \
     \\        }; \
     \\        template <class C> struct Stateless { \
-    \\            static R CONV call(void *, P... p) { return ::Skry::call<R>(C(), p...); } \
+    \\            static ::Skry::Raw<R> CONV call(void *, P... p) { return ::Skry::call<R>(C(), p...); } \
     \\            static constexpr Table table = { nullptr, &call }; \
     \\        }; \
     \\        template <class C> struct Bound { \
-    \\            static R CONV call(void *self, P... p) { return ::Skry::call<R>(*static_cast<C *>(self), p...); } \
+    \\            static ::Skry::Raw<R> CONV call(void *self, P... p) { return ::Skry::call<R>(*static_cast<C *>(self), p...); } \
     \\            static constexpr Table table = { nullptr, &call }; \
     \\        }; \
     \\        template <class C, void (*D)(C *)> struct Owned { \
@@ -565,6 +593,9 @@ const FnOptions = struct {
 
     /// Used in place of `...`, like a template's pack.
     rest: ?[]const u8 = null,
+
+    /// Gives `String` and `Slice` as their twins with no constructors, as it's called from or calls other code.
+    raw: bool = false,
 };
 
 const Gen = struct {
@@ -872,7 +903,7 @@ const Gen = struct {
         // A named function type is a C++ function type
         if (g.typeOf(child) == .decl and shared.fnOf(g.u, child) != null) return base(try g.name(g.typeOf(child).decl), try g.print("*{s}{s}", .{ quals, inner }), "", g.a);
         switch (g.typeOf(child)) {
-            .function => |f| return g.function(f, try g.print("({s}*{s}{s})", .{ convention(f.convention), quals, inner }), .{}),
+            .function => |f| return g.function(f, try g.print("({s}*{s}{s})", .{ convention(f.convention), quals, inner }), .{ .raw = true }),
             .array => return g.declare(child, try g.print("(*{s}{s})", .{ quals, inner }), child_quals),
             else => return g.declare(child, try g.print("*{s}{s}", .{ quals, inner }), child_quals),
         }
@@ -899,7 +930,13 @@ const Gen = struct {
             if (params.items.len > 0) try params.appendSlice(g.a, ", ");
             try params.appendSlice(g.a, o.rest orelse "...");
         }
-        return g.declare(f.ret, try g.print("{s}{s}({s})", .{ o.conv, inner, params.items }), "");
+        const declarator = try g.print("{s}{s}({s})", .{ o.conv, inner, params.items });
+        if (o.raw) switch (g.resolved(f.ret)) {
+            .string => return g.print("::Skry::RawString {s}", .{declarator}),
+            .slice => |sl| return g.print("::Skry::RawSlice<{s}> {s}", .{ try g.declare(sl.child, "", if (sl.constant) "const " else ""), declarator }),
+            else => {},
+        };
+        return g.declare(f.ret, declarator, "");
     }
 
     /// Its calling convention. Empty for C, the default.
@@ -966,7 +1003,7 @@ const Gen = struct {
         if (g.isFnParam(t)) return g.paramName(t);
         if (g.typeOf(t) == .decl and shared.fnOf(g.u, t) != null) return g.name(g.typeOf(t).decl);
         const f = g.typeOf(t).function;
-        return g.function(f, "", .{ .conv = convention(f.convention) });
+        return g.function(f, "", .{ .conv = convention(f.convention), .raw = true });
     }
 
     /// A fn value as a `Skry::Fn`.
@@ -1214,7 +1251,7 @@ const Gen = struct {
             .error_set => |e| try g.enumOn(d, e, v, true),
             .thin => |t| try g.thinOn(d, t, v),
             .alias => |t| if (g.typeOf(t) == .function)
-                try g.print("typedef {s};\n", .{try g.function(g.typeOf(t).function, try g.declaredName(d), .{ .conv = convention(g.typeOf(t).function.convention) })})
+                try g.print("typedef {s};\n", .{try g.function(g.typeOf(t).function, try g.declaredName(d), .{ .conv = convention(g.typeOf(t).function.convention), .raw = true })})
             else if (shared.fnOf(g.u, t) != null)
                 try g.print("typedef {s} {s};\n", .{ try g.name(g.typeOf(t).decl), try g.declaredName(d) })
             else
@@ -1840,7 +1877,7 @@ const Gen = struct {
             .function => |f| {
                 if (!try g.isFound(m, f.found, v)) return null;
                 const sig = f.signature;
-                try out.print(g.a, "    using {s}_fn = {s};\n", .{ n, try g.function(sig, try g.print("({s}*)", .{convention(sig.convention)}), .{ .names = .none }) });
+                try out.print(g.a, "    using {s}_fn = {s};\n", .{ n, try g.function(sig, try g.print("({s}*)", .{convention(sig.convention)}), .{ .names = .none, .raw = true }) });
                 try out.print(g.a, "    static auto {s}_find() -> {s}_fn;\n", .{ n, n });
                 const sc = try g.enter();
                 defer g.leave(sc);
@@ -1965,13 +2002,13 @@ const Gen = struct {
         var out: std.ArrayList(u8) = .empty;
         const fn_type = try g.print("{s}_fn", .{n});
         // A member's is in its type
-        if (owner == null) try out.print(g.a, "using {s} = {s};\n", .{ fn_type, try g.function(sig, try g.print("({s}*)", .{convention(sig.convention)}), .{ .names = .none }) });
+        if (owner == null) try out.print(g.a, "using {s} = {s};\n", .{ fn_type, try g.function(sig, try g.print("({s}*)", .{convention(sig.convention)}), .{ .names = .none, .raw = true }) });
         var target: []const u8 = "f";
         if (g.options.linked.has(g.u, found)) {
             const name_on = shared.exportOn(found.@"export", v) orelse return null;
             const ours = try g.linkName(d);
             const l = try g.link(ours, name_on.symbol, sig, v);
-            try out.print(g.a, "extern \"C\" {s} {s};\n{s}", .{ try g.function(sig, ours, .{ .conv = convention(sig.convention) }), l.label, l.pragma });
+            try out.print(g.a, "extern \"C\" {s} {s};\n{s}", .{ try g.function(sig, ours, .{ .conv = convention(sig.convention), .raw = true }), l.label, l.pragma });
             try out.print(g.a, "inline auto {s}_find() -> {s} {{ return &{s}; }}\n", .{ n, fn_type, ours });
             target = ours;
         } else {
@@ -2119,7 +2156,7 @@ const Gen = struct {
         for (t.functions) |f| if (g.decl(f).only.contains(v)) {
             const sig = g.decl(f).kind.function.signature;
             try g.docs(&out, g.decl(f).doc, "    ");
-            try out.print(g.a, "    {s};\n", .{try g.function(sig, try g.print("({s}*{s})", .{ convention(sig.convention), try g.member(shared.lastName(g.decl(f).name), taken.items) }), .{})});
+            try out.print(g.a, "    {s};\n", .{try g.function(sig, try g.print("({s}*{s})", .{ convention(sig.convention), try g.member(shared.lastName(g.decl(f).name), taken.items) }), .{ .raw = true })});
         };
         // Takes what the loader does, apart from the name
         const loader = g.decl(t.loader).kind.function.signature;
@@ -2149,7 +2186,7 @@ const Gen = struct {
             const sig = g.decl(f).kind.function.signature;
             const field = try g.member(shared.lastName(g.decl(f).name), taken.items);
             try out.print(g.a, "\n    bool has_{s}() const {{ return {s} != &missing_{s}; }}\n", .{ field, field, field });
-            try out.print(g.a, "    static {s} {{ {s} }}\n", .{ try g.function(sig, try g.print("missing_{s}", .{field}), .{ .conv = convention(sig.convention), .names = .none }), try g.missing(f, sig.ret) });
+            try out.print(g.a, "    static {s} {{ {s} }}\n", .{ try g.function(sig, try g.print("missing_{s}", .{field}), .{ .conv = convention(sig.convention), .names = .none, .raw = true }), try g.missing(f, sig.ret) });
         };
         try out.appendSlice(g.a, "};\n");
         return out.items;
@@ -2229,7 +2266,7 @@ const Gen = struct {
             }
             if (m.signature.variadic) return g.unsupported("a trait's function can't be variadic");
             const conv = convention(m.signature.convention);
-            try out.print(g.a, "        {s};\n", .{try g.function(m.signature, try g.print("({s}*{s})", .{ conv, mn }), .{ .first = if (m.static) null else "void *self", .names = .none })});
+            try out.print(g.a, "        {s};\n", .{try g.function(m.signature, try g.print("({s}*{s})", .{ conv, mn }), .{ .first = if (m.static) null else "void *self", .names = .none, .raw = true })});
             try entries.print(g.a, "&Impl<SkryOf>::{s}", .{mn});
             const head, const body_ = try g.implOf(m, mn);
             if (late) try impls.print(g.a, "        static {s};\n", .{head}) else try impls.print(g.a, "        static {s}{s}\n", .{ head, body_ });
@@ -2363,7 +2400,7 @@ const Gen = struct {
         else
             call;
         return .{
-            try g.function(sig, as, .{ .conv = convention(sig.convention), .first = if (m.static) null else "void *self", .names = .{ .given = names } }),
+            try g.function(sig, as, .{ .conv = convention(sig.convention), .first = if (m.static) null else "void *self", .names = .{ .given = names }, .raw = true }),
             try g.print(" {{ return {s}; }}", .{body_}),
         };
     }
