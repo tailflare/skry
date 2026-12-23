@@ -1384,6 +1384,7 @@ const Gen = struct {
             else
                 try w.print("static inline {s} {s}_as_{s}({s} x) {{\n    {s} base = {{ x.self, (const {s}_Table *)x.table }};\n    return base;\n}}\n", .{ bn, n, bn, n, bn, bn });
         }
+        for (t.functions) |m| if (m.only.contains(v)) if (m.default) |val| try g.defaultOf(w, n, m, val);
         // For RPC peers to compare
         if (shared.hashed(g.u, d)) try w.print("#define {s}_skry_hash \"{x:0>16}\"\n", .{ n, g.u.decl(d).hash });
         // Helpers for a generic function
@@ -1394,6 +1395,29 @@ const Gen = struct {
             \\
         , .{ .n = n, .name = g.u.decl(d).name, .hash = g.u.decl(d).hash });
         return out.written();
+    }
+
+    /// Writes `X_f_default`, for a table to have where nothing implements `f`.
+    fn defaultOf(g: *Gen, w: *Writer, n: []const u8, m: Unit.Trait.Method, val: Unit.Value) Error!void {
+        const sig = m.signature;
+        const sc = try g.enter();
+        defer g.leave(sc);
+        try sc.reserve("self");
+        try sc.reserve("gives");
+        const names = try g.paramNames(sig);
+        try w.print("/* Gives {s}'s default, for a table. */\nstatic inline {s} {{\n{s}{s}", .{
+            m.name,                                    try g.function(sig, try std.fmt.allocPrint(g.a, "{s}_{s}_default", .{ n, m.name }), true, if (m.static) null else "void *self", names),
+            if (m.static) "" else "    (void)self;\n", try g.discards(sc),
+        });
+        const init = switch (g.resolved(sig.ret)) {
+            .void => return w.writeAll("}\n"),
+            .error_union => |eu| blk: {
+                const none = try std.fmt.allocPrint(g.a, "({s})0", .{try g.declare(eu.set, "", "")});
+                break :blk if (g.resolved(eu.payload) == .void) none else try std.fmt.allocPrint(g.a, "{{ {s}, {s} }}", .{ try g.initializer(eu.payload, val), none });
+            },
+            else => try g.initializer(sig.ret, val),
+        };
+        try w.print("    {s} = {s};\n    return gives;\n}}\n", .{ try g.declare(sig.ret, "gives", ""), init });
     }
 
     /// A trait's table's field for base `d`. Not its name alone, which in C++ would hide its type.

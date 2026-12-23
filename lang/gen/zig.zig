@@ -2219,8 +2219,9 @@ const Gen = struct {
             // A generic function only gets the type's id, so it takes the table's types
             const wr: Written = if (m.asked == null) try g.writtenBeside(sc, sig) else .{ .declared = "", .ret = "", .passed = "", .unpacked = ps.passed };
             const call = try g.print("Of.{s}({s}{s}{s})", .{ try g.id(m.name), if (m.static) "" else "@ptrCast(@alignCast(self))", if (!m.static and wr.unpacked.len > 0) ", " else "", wr.unpacked });
-            try out.print(g.a, "\n            fn @\"impl.{s}\"({s}{s}{s}) callconv({s}) {s} {{\n                return {s};\n            }}\n", .{
-                m.name, if (m.static) "" else "self: ?*anyopaque", comma, ps.declared, convention(sig.convention), ret, if (m.asked != null) call else if (sig.result == null) try g.fromIdiom(sig.ret, call) else try g.print("skry.put({s}, {s}, {s})", .{ ret, try g.id(sig.params[sig.params.len - 1].name), call }),
+            const left_out = if (m.default) |val| try g.print("                if (comptime !@hasDecl(Of, \"{s}\")) return{s};\n", .{ m.name, try g.defaultResult(sig.ret, val) }) else "";
+            try out.print(g.a, "\n            fn @\"impl.{s}\"({s}{s}{s}) callconv({s}) {s} {{\n{s}                return {s};\n            }}\n", .{
+                m.name, if (m.static) "" else "self: ?*anyopaque", comma, ps.declared, convention(sig.convention), ret, left_out, if (m.asked != null) call else if (sig.result == null) try g.fromIdiom(sig.ret, call) else try g.print("skry.put({s}, {s}, {s})", .{ ret, try g.id(sig.params[sig.params.len - 1].name), call }),
             });
         };
         try out.appendSlice(g.a, "        };\n    }\n");
@@ -2228,6 +2229,18 @@ const Gen = struct {
         if (std.mem.eql(u8, named, "Skry.Promise")) try out.appendSlice(g.a, promise_makers) else if (std.mem.eql(u8, named, "Skry.Done")) try out.appendSlice(g.a, done_makers);
         try out.appendSlice(g.a, "}");
         return out.items;
+    }
+
+    /// A trait's function's default as the table gives it, after `return`.
+    fn defaultResult(g: *Gen, t: Unit.TypeId, val: Unit.Value) Error![]const u8 {
+        return switch (g.resolved(t)) {
+            .void => "",
+            .error_union => |eu| if (g.resolved(eu.payload) == .void)
+                " @fromBackingInt(@intCast(0))"
+            else
+                g.print(" .from(@as({s}, {s}))", .{ try g.typeText(eu.payload), try g.value(eu.payload, val) }),
+            else => g.print(" {s}", .{try g.value(t, val)}),
+        };
     }
 
     /// An entry, as its name, type and `give`, which exports it.

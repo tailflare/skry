@@ -125,6 +125,7 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
     const namespaces = try c.lowerNamespaces();
     try c.lowerTags();
     try values.checkNames(&c);
+    try c.checkDefaults();
     if (diagnostics.items.len > 0) return error.CheckFailed;
     try imports.renew(&c, &im);
     try layout.run(&c);
@@ -384,6 +385,7 @@ pub const Checker = struct {
                     try c.fail(file, m.at, "a generic struct can't have functions or statics", .{});
                     continue;
                 }
+                if (m.kind == .function) if (m.kind.function.default) |e| try c.fail(file, e.at, "only a trait's functions can have defaults", .{});
                 const id = try c.add(.{ .item = m }, file, inside, itemName(m).?, m.at);
                 if (m.kind == .static or m.kind.function.is_static) continue;
                 try c.this_of.put(c.a, id, of);
@@ -1071,11 +1073,13 @@ pub const Checker = struct {
                 const in, const params, const asked, const types = if (f.generics.len > 0) try generics.function(c, p, f) else .{ p, f.params, p, &.{} };
                 if (types.len > 0 and dispatch != .object) try c.fail(p.file, m.at, "a COM or Virtual trait can't have generic functions", .{});
                 const convention = try calls.convention(c, lowered.list) orelse conv;
+                const signature_ = try c.signature(in, params, f.variadic, f.ret, convention);
                 const method: Unit.Trait.Method = .{
                     .name = f.name[f.name.len - 1],
                     .doc = m.doc,
                     .source = .{ .file = p.file, .at = m.at },
-                    .signature = try c.signature(in, params, f.variadic, f.ret, convention),
+                    .signature = signature_,
+                    .default = if (f.default) |e| try c.defaultResult(in, e, signature_, dispatch) else null,
                     .generics = types,
                     .asked = if (types.len > 0) try c.signature(asked, params, f.variadic, f.ret, convention) else null,
                     .only = lowered.only,
@@ -1087,6 +1091,7 @@ pub const Checker = struct {
                 next += 1;
                 const parks = c.attributeNamed(lowered.list, "Skry.Parks") orelse continue;
                 if (dispatch != .object) try c.fail(parks.source.file, parks.source.at, "Parks doesn't work in COM and Virtual traits", .{});
+                if (f.default) |e| try c.fail(p.file, e.at, "a function with Parks can't have a default", .{});
                 if (c.isPromise(method.signature.ret)) try c.fail(parks.source.file, parks.source.at, "an async function can't have Parks. Without `async`, Parks adds its async version", .{});
                 const at_index: u32 = @intCast(functions.items.len - 1);
                 functions.items[at_index].async_version = at_index + 1;
@@ -1112,6 +1117,62 @@ pub const Checker = struct {
             else => try c.fail(p.file, m.at, "a trait holds functions", .{}),
         };
         return .{ .trait = .{ .bases = bases.items, .functions = functions.items, .dispatch = dispatch, .iid = iid, .slots = next } };
+    }
+
+    /// What a trait's function gives if it's left out.
+    fn defaultResult(c: *Checker, p: Pending, e: *const Ast.Expr, sig: Unit.Signature, dispatch: Unit.Trait.Dispatch) Error!?Unit.Value {
+        if (dispatch != .object) {
+            try c.fail(p.file, e.at, "a COM or Virtual trait's functions can't have defaults", .{});
+            return null;
+        }
+        if (c.isPromise(sig.ret)) {
+            try c.fail(p.file, e.at, "an async function can't have a default", .{});
+            return null;
+        }
+        if (sig.result != null) {
+            try c.fail(p.file, e.at, "a function that gives a generic's type can't have a default", .{});
+            return null;
+        }
+        const gives = switch (c.resolved(sig.ret)) {
+            .error_union => |eu| eu.payload,
+            else => sig.ret,
+        };
+        if (c.resolved(gives) == .void) {
+            if (e.kind == .literal and e.kind.literal.len == 0) return .{ .items = &.{} };
+            try c.fail(p.file, e.at, "a function that gives nothing has {{}} as its default", .{});
+            return null;
+        }
+        const problems = c.diagnostics.items.len;
+        const value = try values.of(c, p.file, p.scope, e, gives);
+        if (c.diagnostics.items.len > problems) return null;
+        switch (value) {
+            .int, .float, .bool, .member, .null => return value,
+            else => try c.fail(p.file, e.at, "a default can only be a number, a bool, an enum's member or null", .{}),
+        }
+        return null;
+    }
+
+    /// A default can't drop what it's handed, so it can't take any that's owned.
+    fn checkDefaults(c: *Checker) Error!void {
+        for (c.decls.items) |d| if (d.kind == .trait) for (d.kind.trait.functions) |m| if (m.default != null) for (m.signature.params) |x| {
+            const t = switch (c.resolved(x.type)) {
+                .optional => |child| c.resolved(child),
+                else => |t| t,
+            };
+            if (t == .function or (t == .decl and c.extendsOwned(t.decl)))
+                try c.fail(m.source.file, m.source.at, "{s} can't have a default, as nothing would drop its {s}", .{ m.name, x.name });
+        };
+    }
+
+    fn extendsOwned(c: *Checker, d: Unit.DeclId) bool {
+        const x = c.decls.items[@backingInt(d)];
+        if (x.kind != .trait) return false;
+        if (std.mem.eql(u8, x.name, "Skry.Owned")) return true;
+        for (x.kind.trait.bases) |b| switch (c.resolved(b)) {
+            .decl => |bd| if (c.extendsOwned(bd)) return true,
+            else => {},
+        };
+        return false;
     }
 
     fn isPromise(c: *Checker, t: Unit.TypeId) bool {

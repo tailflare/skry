@@ -370,7 +370,8 @@ const Parser = struct {
                 break :blk try p.constant();
             } else if (p.isWord("fn") or p.isWord("static") or p.isWord("async")) blk: {
                 listed = false;
-                const kind = try p.functionOrStatic();
+                var kind = try p.functionOrStatic();
+                if (kind == .function and p.eat(.equal)) kind.function.default = try p.expr();
                 _ = try p.expect(.semicolon, "';'");
                 break :blk kind;
             } else return p.fail(p.tok.start, "expected a field, constant or function, found {s}", .{p.describe()});

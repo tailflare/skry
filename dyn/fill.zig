@@ -98,6 +98,13 @@ pub fn fill(a: Allocator, x: Value, val: Unit.Value) Error!void {
     }
 }
 
+/// Sets a zeroed `x`, what a trait's function gives, to its default.
+pub fn result(a: Allocator, x: Value, val: Unit.Value) Error!void {
+    // Nothing to give
+    if (val == .items) return;
+    return fill(a, if (x.kind() == .error_union) try x.payload() else x, val);
+}
+
 /// Copies `s` into a string, or parses it into a `Skry.Guid`.
 pub fn text(a: Allocator, x: Value, s: []const u8) Error!void {
     switch (x.kind()) {

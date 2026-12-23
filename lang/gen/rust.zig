@@ -1981,7 +1981,8 @@ const Gen = struct {
                 .none => try g.idiomRet(m.signature.ret, if (m.static) "'static " else ""),
             };
             try g.docs(&methods, m.doc, "    ");
-            try methods.print(g.a, "    fn {s}({s}{s}){s};\n", .{ mn, if (m.static) "" else if (ps.raw.len > 0) "&self, " else "&self", ps.idioms, gives });
+            if (m.default != null) try methods.appendSlice(g.a, "    #[allow(unused_variables)]\n");
+            try methods.print(g.a, "    fn {s}({s}{s}){s}{s}\n", .{ mn, if (m.static) "" else if (ps.raw.len > 0) "&self, " else "&self", ps.idioms, gives, if (m.default) |val| try g.defaultBody(m.signature.ret, val) else ";" });
             const call = if (m.static)
                 try g.print("<SkryOf as {s}Interface{s}>::{s}({s})", .{ n, args, mn, ps.from_abi })
             else
@@ -2049,6 +2050,19 @@ const Gen = struct {
             n, before.items, phantom, before.items, n, args, n, of, n, args, n, entries.items, std.mem.trimEnd(u8, thunks.items, "\n"),
         });
         return out.items;
+    }
+
+    /// The body of a trait's function that gives its default.
+    fn defaultBody(g: *Gen, t: Unit.TypeId, val: Unit.Value) Error![]const u8 {
+        const x = switch (g.resolved(t)) {
+            .void => return " {}",
+            .error_union => |eu| if (g.resolved(eu.payload) == .void)
+                try g.print("<{s}>::default()", .{try g.ty(eu.set)})
+            else
+                try g.print("<{s}>::ok({s})", .{ try g.ty(t), try g.expr(eu.payload, val) }),
+            else => try g.expr(t, val),
+        };
+        return g.print(" {{\n        {s}\n    }}", .{try g.fromAbi(t, x, .gives)});
     }
 
     /// What a call to `m` gives, with its `->`, and `call` as that.

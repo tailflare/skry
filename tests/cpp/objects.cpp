@@ -39,6 +39,38 @@ struct Stream {
 static Stream shared_stream;
 
 // A bus that holds one handler at a time
+/// Leaves out all it can.
+struct Leaves {
+    uint32_t needed() { return 1; }
+};
+
+/// The same, deriving.
+struct Derives : Objects::Quiet::Interface {
+    uint32_t needed() override { return 1; }
+};
+
+/// Has some of what it could leave out.
+struct Has {
+    uint32_t needed() { return 1; }
+    uint32_t count() { return 70; }
+    std::expected<uint32_t, Objects::Gone> tried(uint32_t) { return std::unexpected(Objects::Gone::Missing); }
+    static uint32_t level() { return 20; }
+};
+
+struct Starts : Objects::Quieter<Objects::Cell>::Interface {
+    uint64_t wide = 0;
+    std::expected<void, Objects::Gone> start(const Objects::Cell &value) override {
+        wide = value.wide;
+        return {};
+    }
+};
+
+static bool gives_defaults(Objects::Quiet q) {
+    q.nothing(1);
+    return q.needed() == 1 && q.checked(1) && q.count() == 7 && q.share() == -0.5f && q.ready() && q.suit() == Objects::Suit::hearts && q.tried(1) == 4u && !q.maybe()
+        && q.some() == 3u && !q.made() && !q.stream() && !q.at() && q.taken<Objects::Cell>(1);
+}
+
 struct Bus {
     Handler handler{};
     void subscribe(Handler h) {
@@ -381,6 +413,20 @@ int main() {
         CHECK(detours.shaped<Objects::Sum>() == 3 && detours.shaped<void()>() == 0);
     }
     CHECK(std::strcmp(Objects::Jobs::skry_hash, "a7aed566a15dd5a2") == 0);
+
+    {
+        // What's left out gives its default
+        Leaves leaves;
+        Derives derives;
+        CHECK(gives_defaults(Objects::Quiet::from(&leaves)) && gives_defaults(Objects::Quiet::from(&derives)));
+        Has has;
+        auto some = Objects::Quiet::from(&has);
+        CHECK(some.count() == 70 && Objects::Level::from(&has).level() == 20 && Objects::Level::from(&leaves).level() == 2 && some.ready() && some.tried(1).error() == Objects::Gone::Missing);
+        Starts starts;
+        auto quieter = Objects::Quieter<Objects::Cell>::from(&starts);
+        CHECK(quieter.start({ 5 }) && quieter.changed({ 6 }) && starts.wide == 5 && quieter.left() == 5u);
+        quieter.stop();
+    }
 
     {
         // A promise's task, result and drop

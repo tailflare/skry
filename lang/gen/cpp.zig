@@ -2329,7 +2329,13 @@ const Gen = struct {
         var bases: std.ArrayList(u8) = .empty;
         for (t.bases) |b| try bases.print(g.a, "{s} {s}::Interface", .{ if (bases.items.len > 0) "," else " :", try g.name(g.resolved(b).decl) });
         var calls: std.ArrayList(u8) = .empty;
+        const late = g.isLate(d);
         for (t.functions) |m| if (m.only.contains(v) and !m.static and m.asked == null) {
+            if (m.default != null) {
+                const head, const body_ = try g.interfaceDefault(m, "", taken);
+                try calls.print(g.a, "        virtual {s}{s}\n", .{ head, if (late) ";" else body_ });
+                continue;
+            }
             const head, _ = try g.objectCall(.{ .method = m, .through = &.{} }, "", taken);
             const plain = if (std.mem.endsWith(u8, head, ") const")) head[0 .. head.len - " const".len] else head;
             try calls.print(g.a, "        virtual {s} = 0;\n", .{plain});
@@ -2337,6 +2343,45 @@ const Gen = struct {
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "\n    /// Its functions, to derive from and `override`.\n    struct Interface{s} {{\n{s}{s}    protected:\n        ~Interface() = default;\n    }};\n", .{ bases.items, calls.items, if (calls.items.len > 0) "\n" else "" });
         return out.items;
+    }
+
+    /// `Interface`'s function for `m`, giving its default.
+    fn interfaceDefault(g: *Gen, m: Unit.Trait.Method, in: []const u8, taken: []const []const u8) Error!Written {
+        const sc = try g.enter();
+        defer g.leave(sc);
+        const lent = g.lent;
+        defer g.lent = lent;
+        g.lent = shared.isLent(g.u, m);
+        var declared: std.ArrayList(u8) = .empty;
+        var passed: std.ArrayList(u8) = .empty;
+        var unused: std.ArrayList(u8) = .empty;
+        for (m.signature.params, 0..) |p, i| {
+            const n = try g.scope.declare(try g.ident(p.name));
+            if (i > 0) try declared.appendSlice(g.a, ", ");
+            try g.idiomParam(p, p.type, n, &declared, &passed);
+            try unused.print(g.a, "(void){s}; ", .{n});
+        }
+        const ret = m.signature.ret;
+        const head = try g.print("{s}{s}({s})", .{ in, try g.member(m.name, taken), declared.items });
+        return .{
+            if (g.idiomKind(ret) == .none) try g.declare(ret, head, "") else try g.print("{s} {s}", .{ try g.idiomType(ret), head }),
+            if (g.typeOf(ret) == .void)
+                try g.print(" {{ {s}}}", .{unused.items})
+            else
+                try g.print(" {{ {s}return {s}; }}", .{ unused.items, try g.idiomOf(ret, try g.defaultResult(ret, m.default.?)) }),
+        };
+    }
+
+    /// A trait's function's default as the table gives it.
+    fn defaultResult(g: *Gen, t: Unit.TypeId, val: Unit.Value) Error![]const u8 {
+        return switch (g.resolved(t)) {
+            .void => "",
+            .error_union => |eu| if (g.resolved(eu.payload) == .void)
+                g.print("{s}(0)", .{try g.typeId(eu.set)})
+            else
+                g.print("{s}::of({s})", .{ try g.typeId(t), try g.expr(eu.payload, val) }),
+            else => g.expr(t, val),
+        };
     }
 
     /// A trait's function bodies, written once their types are whole.
@@ -2351,6 +2396,9 @@ const Gen = struct {
         for (g.decl(d).kind.trait.functions) |m| if (m.only.contains(v)) {
             const head, const body_ = try g.implOf(m, try g.print("{s}::Impl<SkryOf>::{s}", .{ n, try g.member(m.name, taken) }));
             try out.print(g.a, "template <class SkryOf> {s}{s}\n", .{ head, body_ });
+            if (m.default == null or m.static or m.asked != null) continue;
+            const its, const gives = try g.interfaceDefault(m, try g.print("{s}::Interface::", .{n}), taken);
+            try out.print(g.a, "inline {s}{s}\n", .{ its, gives });
         };
         return out.items;
     }
@@ -2401,10 +2449,16 @@ const Gen = struct {
             try g.print("::Skry::abi<{s}>({s})", .{ ret, call })
         else
             call;
-        return .{
-            try g.function(sig, as, .{ .conv = convention(sig.convention), .first = if (m.static) null else "void *self", .names = .{ .given = names }, .raw = true }),
-            try g.print(" {{ return {s}; }}", .{body_}),
-        };
+        const head = try g.function(sig, as, .{ .conv = convention(sig.convention), .first = if (m.static) null else "void *self", .names = .{ .given = names }, .raw = true });
+        const val = m.default orelse return .{ head, try g.print(" {{ return {s}; }}", .{body_}) };
+        var unused: std.ArrayList(u8) = .empty;
+        if (!m.static) try unused.appendSlice(g.a, "(void)self; ");
+        for (names) |n| try unused.print(g.a, "(void){s}; ", .{n});
+        const gives = try g.defaultResult(sig.ret, val);
+        // One that's there but takes something else is still called, for the compiler's error
+        return .{ head, try g.print(" {{ if constexpr (requires {{ &SkryOf::{s}; }} || requires {{ {s}; }}) return {s}; else {{ {s}return{s}{s}; }} }}", .{
+            try g.ident(m.name), call, body_, unused.items, if (gives.len > 0) " " else "", gives,
+        }) };
     }
 
     /// How calls take and give a type as the language's own.

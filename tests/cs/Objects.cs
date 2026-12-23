@@ -24,6 +24,31 @@ sealed unsafe class Cube : ISolid
 }
 
 /// A bus that holds one handler at a time. It's also its streams.
+/// <summary>Leaves out all it can.</summary>
+sealed class Leaves : IQuiet
+{
+    public uint needed() => 1;
+}
+
+/// <summary>Has some of what it could leave out.</summary>
+sealed class Has : IQuiet
+{
+    public uint needed() => 1;
+    public uint count() => 70;
+    public uint tried(uint by) => throw new Skry.SkryException<Gone>(Gone.Missing);
+}
+
+sealed class Starts : IQuieter<Cell>
+{
+    public ulong wide;
+
+    public Gone start(Cell value)
+    {
+        wide = value.wide;
+        return default;
+    }
+}
+
 sealed class Hub : IBus, IStream
 {
     public Fn_1u32bool handler;
@@ -450,6 +475,28 @@ static unsafe class Test
         return new WeakReference(body);
     }
 
+    static void Defaults()
+    {
+        var q = Quiet.From(new Leaves());
+        q.nothing(1);
+        q.@checked(1);
+        Check(q.needed() == 1 && q.count() == 7 && q.share() == -0.5f && q.ready() && q.suit() == Suit.hearts, "defaults");
+        Check(q.tried(1) == 4 && q.maybe() == null && q.some() == 3 && q.taken<Cell>(1), "more defaults");
+        Check(q.made().IsNull && q.stream().IsNull && q.at() == null, "null defaults");
+        q.Free();
+        var has = Quiet.From(new Has());
+        var failed = Gone.Missing + 1;
+        try { has.tried(1); }
+        catch (Skry.SkryException<Gone> e) { failed = e.Error; }
+        Check(has.count() == 70 && has.ready() && failed == Gone.Missing, "what isn't left out");
+        has.Free();
+        var starts = new Starts();
+        var quieter = Quieter<Cell>.From(starts);
+        Check(quieter.start(new Cell { wide = 5 }) == 0 && quieter.changed(new Cell { wide = 6 }) == 0 && starts.wide == 5 && quieter.left().Get() == 5, "a generic's defaults");
+        quieter.stop();
+        quieter.Free();
+    }
+
     static void Generics()
     {
         var sells = new Sells();
@@ -608,6 +655,8 @@ static unsafe class Test
         var was = SynchronizationContext.Current;
         Moves.Run().Wait();
         SynchronizationContext.SetSynchronizationContext(was);
+
+        Defaults();
 
         // Generic functions with a trait
         var keeps = new Keeps();

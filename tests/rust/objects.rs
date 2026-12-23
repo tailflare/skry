@@ -277,6 +277,65 @@ fn hop() -> (&'static Hop, skry::Moving<skry::Done>) {
 
 struct Moved;
 
+/// Leaves out all it can.
+struct Leaves;
+
+impl Objects::QuietInterface for Leaves {
+    fn needed(&self) -> u32 {
+        1
+    }
+}
+
+/// Has some of what it could leave out.
+struct Has;
+
+impl Objects::QuietInterface for Has {
+    fn needed(&self) -> u32 {
+        1
+    }
+
+    fn count(&self) -> u32 {
+        70
+    }
+
+    fn tried(&self, _: u32) -> Result<u32, Objects::Gone> {
+        Err(Objects::Gone::Missing)
+    }
+}
+
+impl Objects::LevelInterface for Leaves {}
+
+impl Objects::LevelInterface for Has {
+    fn level() -> u32 {
+        20
+    }
+}
+
+struct Starts(AtomicU64);
+
+impl Objects::QuieterInterface<Objects::Cell> for Starts {
+    fn start(&self, value: *const Objects::Cell) -> Result<(), Objects::Gone> {
+        self.0.store(unsafe { (*value).wide }, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+fn defaults() {
+    let q = Objects::Quiet::from(&Leaves);
+    q.nothing(1);
+    assert!(q.needed() == 1 && q.checked(1) == Ok(()) && q.count() == 7 && q.share() == -0.5 && q.ready());
+    assert!(q.suit() == Objects::Suit::hearts && q.tried(1) == Ok(4) && q.maybe().is_none() && q.some() == Some(3));
+    assert!(q.made().is_null() && q.stream().is_none() && q.at().is_null() && Objects::Level::from(&Leaves).level() == 2 && q.taken::<Objects::Cell>(1));
+    let has = Objects::Quiet::from(&Has);
+    assert!(has.count() == 70 && Objects::Level::from(&Has).level() == 20 && has.ready() && has.tried(1) == Err(Objects::Gone::Missing));
+    let starts = leak(Starts(AtomicU64::new(0)));
+    let quieter = Objects::Quieter::<Objects::Cell>::from(starts);
+    let (first, second) = (Objects::Cell { wide: 5, narrow: 1 }, Objects::Cell { wide: 6, narrow: 1 });
+    assert!(quieter.start(&first) == Ok(()) && quieter.changed(&second) == Ok(()) && quieter.left() == Ok(5));
+    quieter.stop();
+    assert!(starts.0.load(Ordering::Relaxed) == 5);
+}
+
 impl Objects::MoversInterface for Moved {
     fn hopSync(&self) {}
 
@@ -566,6 +625,8 @@ fn main() {
     assert!(block_on(movers.hop()) == Ok(()) && block_on(movers.step(3)) == Ok(4));
     assert!(block_on(movers.step(0)) == Err(skry::Error::Error(Objects::Gone::Missing)));
     assert!(block_on(movers.reach::<Objects::Cell>()).is_err() && block_on(movers.rest::<Objects::Cell>()).is_ok());
+
+    defaults();
 
     // Generic functions with a trait
     let store = Objects::Store::from(&Shop);

@@ -64,6 +64,60 @@ const Reader = struct {
     }
 };
 
+/// Leaves out all it can.
+const Leaves = struct {
+    pub fn needed(_: *Leaves) u32 {
+        return 1;
+    }
+};
+
+/// Has some of what it could leave out.
+const Has = struct {
+    pub fn needed(_: *Has) u32 {
+        return 1;
+    }
+
+    pub fn count(_: *Has) u32 {
+        return 70;
+    }
+
+    pub fn tried(_: *Has, _: u32) Objects.Gone.Error!u32 {
+        return error.Missing;
+    }
+
+    pub fn level() u32 {
+        return 20;
+    }
+};
+
+const Starts = struct {
+    wide: u64 = 0,
+
+    pub fn start(s: *Starts, value: Objects.Cell) Objects.Gone.Error!void {
+        s.wide = value.wide;
+    }
+};
+
+fn defaults() !void {
+    var leaves: Leaves = .{};
+    const q: Objects.Quiet = .from(&leaves);
+    q.nothing(1);
+    try q.checked(1);
+    if (q.needed() != 1 or q.count() != 7 or q.share() != -0.5 or !q.ready() or q.suit() != .hearts) return error.Default;
+    if (try q.tried(1) != 4 or q.maybe() != null or q.some() != 3 or Objects.Level.from(&leaves).level() != 2 or !q.taken(Objects.Cell, 1)) return error.Default;
+    if (q.made().table != null or q.stream().table != null or q.at() != null) return error.Default;
+    var has: Has = .{};
+    const h: Objects.Quiet = .from(&has);
+    if (h.count() != 70 or Objects.Level.from(&has).level() != 20 or !h.ready()) return error.Has;
+    if (h.tried(1)) |_| return error.Has else |err| if (err != error.Missing) return error.Has;
+    var starts: Starts = .{};
+    const s: Objects.Quieter(Objects.Cell) = .from(&starts);
+    try s.start(.{ .wide = 5 });
+    try s.changed(.{ .wide = 6 });
+    s.stop();
+    if (starts.wide != 5 or try s.left() != 5) return error.Default;
+}
+
 /// Counts down, for an instance of a generic trait.
 const Countdown = struct {
     at: u32,
@@ -519,6 +573,7 @@ pub fn main() !void {
 
     try generics();
     try detours();
+    try defaults();
 
     // What `skry hash` says for it
     if (!std.mem.eql(u8, Objects.Jobs.skry_hash, "a7aed566a15dd5a2")) return error.Hash;

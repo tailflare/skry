@@ -589,7 +589,7 @@ const Scratch = struct {
     }
 };
 
-/// Passes a call on to the same function on the other side. Gives zero if it isn't there or memory's out.
+/// Passes a call on to the same function on the other side. Gives its default, else zero, if it isn't there.
 fn call(data: ?*anyopaque, slot: u32, args: []const *anyopaque, result: *anyopaque) void {
     const t: *Table = @ptrCast(@alignCast(data));
     const original: [*]const usize = @ptrFromInt(t.original);
@@ -599,7 +599,14 @@ fn call(data: ?*anyopaque, slot: u32, args: []const *anyopaque, result: *anyopaq
         return drop(@as(*const ?*anyopaque, @ptrCast(@alignCast(args[0]))).*);
     }
     const out = @as([*]u8, @ptrCast(result))[0..t.wrapper.slots[slot].plan.?.ret_size];
-    const c = if (t.shape.calls[slot]) |*x| x else return @memset(out, 0);
+    const c = if (t.shape.calls[slot]) |*x| x else {
+        @memset(out, 0);
+        const m = t.wrapper.slots[slot].method orelse return;
+        const b = t.bridge;
+        const other = t.crossing.from.other();
+        if (m.default) |val| dyn.fill.result(b.gpa, .at(b.unit(other), b.variantOf(other), m.signature.ret, @ptrCast(result)), val) catch {};
+        return;
+    };
     t.bridge.pass(t.crossing.from, c, original[c.slot], args, result) catch @memset(out, 0);
 }
 

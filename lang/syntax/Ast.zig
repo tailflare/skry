@@ -195,6 +195,9 @@ pub const Function = struct {
 
     /// Its code, like `fn f() void js { ... }`.
     code: ?Code = null,
+
+    /// What it gives if left out, like `fn stop() void = {}`. Only in traits.
+    default: ?*Expr = null,
 };
 
 pub const Param = struct {

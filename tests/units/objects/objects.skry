@@ -41,7 +41,7 @@ trait Grower { fn size() u32; fn grown(by: u32) Gone!Grower; }
 
 /// Traits that use each other, through a base and in structs too.
 trait Part { fn start(root: Root) u32; fn again(state: State) u32; }
-trait Root { fn add(by: u32) u32; fn make(state: State) ?Made; }
+trait Root { fn add(by: u32) u32; fn make(state: State) ?Made; fn last() ?Made = null; }
 trait Made: Part { fn other(part: Part) ?Root; }
 struct State { root: Root, made: ?Made, seed: u32 }
 
@@ -88,6 +88,36 @@ trait Detours {
     fn fill<F: fn>(at: ?*F, into: *Detour<F>) Gone!void;
     fn shaped<F: fn>() u32;
 }
+
+/// Functions whoever implements it can leave out.
+trait Quiet {
+    fn needed() u32;
+    fn nothing(by: u32) void = {};
+    fn checked(by: u32) Gone!void = {};
+    fn count() u32 = 7;
+    fn share() f32 = -0.5;
+    fn ready() bool = true;
+    fn suit() Suit = hearts;
+    fn tried(by: u32) Gone!u32 = 4;
+    fn maybe() ?u32 = null;
+    fn some() ?u32 = 3;
+    fn made() ?Made = null;
+    fn stream() ?Stream = null;
+    fn at() ?*u32 = null;
+    fn taken<T: struct>(at: u32) bool = true;
+}
+
+/// A static one, which C# can't implement.
+trait Level { static fn level() u32 = 2; }
+
+/// The same in a generic one.
+trait Quieter<T> {
+    fn start(value: T) Gone!void;
+    fn changed(value: T) Gone!void = {};
+    fn stop() void = {};
+    fn left() Gone!u32 = 5;
+}
+trait Quiets { fn give() Quieter<Cell>; }
 
 /// A generic struct over a function type.
 struct Detour<F: fn> { original: *F, on: bool }

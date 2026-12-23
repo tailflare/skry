@@ -2646,7 +2646,7 @@ const Gen = struct {
             if (is_open) {
                 const wr = try g.writtenOf(m.signature, 0, null, false);
                 try g.docs(&methods, m.doc, "    ");
-                try methods.print(g.a, "    {s}{s} {s}({s});\n", .{ hides, wr.ret, try g.ident(m.name), wr.decls });
+                try methods.print(g.a, "    {s}{s} {s}({s}){s}\n", .{ hides, wr.ret, try g.ident(m.name), wr.decls, try g.rawDefault(m) });
                 try raws.print(g.a, "    {s} _{s}({s});\n", .{ rt, m.name, params.decls });
                 try passes.print(g.a, "\n    {s} {s}_Raw._{s}({s}){s}\n", .{ rt, n, m.name, params.decls, try g.puts(m.signature, try g.print("{s}({s})", .{ try g.ident(m.name), wr.unpacked })) });
                 try thunks.print(g.a, "\n    {s}\n    static {s} {s}(void* @this{s}{s}) => global::Skry.Native.Target<{s}_Raw>(@this)._{s}({s});\n", .{ only, rt, mn, comma, params.decls, n, m.name, params.names });
@@ -2655,7 +2655,7 @@ const Gen = struct {
             // A generic function's types are only known by their ids
             if (m.generics.len > 0) {
                 try g.docs(&methods, m.doc, "    ");
-                try methods.print(g.a, "    {s}{s} {s}({s});\n", .{ hides, rt, try g.ident(m.name), params.decls });
+                try methods.print(g.a, "    {s}{s} {s}({s}){s}\n", .{ hides, rt, try g.ident(m.name), params.decls, try g.rawDefault(m) });
                 try thunks.print(g.a, "\n    {s}\n    static {s} {s}(void* @this{s}{s}) => global::Skry.Native.Target<{s}>(@this).{s}({s});\n", .{ only, rt, mn, comma, params.decls, iface, try g.ident(m.name), params.names });
                 continue;
             }
@@ -2664,7 +2664,7 @@ const Gen = struct {
             g.in_async = g.later(m.signature.ret) != .none;
             const wr = try g.writtenOf(m.signature, 0, null, true);
             try g.docs(&methods, m.doc, "    ");
-            try methods.print(g.a, "    {s}{s} {s}({s});\n", .{ hides, wr.returns, try g.ident(m.name), wr.given });
+            try methods.print(g.a, "    {s}{s} {s}({s}){s}\n", .{ hides, wr.returns, try g.ident(m.name), wr.given, try g.idiomDefaultBody(m) });
             const call = try g.print("global::Skry.Native.Target<{s}>(@this).{s}({s})", .{ iface, try g.ident(m.name), wr.unpacked });
             try thunks.print(g.a, "\n    {s}\n    static {s} {s}(void* @this{s}{s}){s}\n", .{ only, rt, mn, comma, params.decls, try g.idiomPuts(m.signature, wr, call, 4) });
         }
@@ -2729,6 +2729,29 @@ const Gen = struct {
             n, n, n, n, n, fills.items, thunks.items,
         });
         return out.items;
+    }
+
+    /// The body of an interface's function that gives its default as Skry's own type, or `;`.
+    fn rawDefault(g: *Gen, m: Unit.Trait.Method) Error![]const u8 {
+        const val = m.default orelse return ";";
+        const t = m.signature.ret;
+        return switch (g.resolved(t)) {
+            .void => " { }",
+            .error_union => |eu| if (g.resolved(eu.payload) == .void) " => default;" else g.print(" => {s}.Ok({s});", .{ try g.ty(t), try g.expr(eu.payload, val) }),
+            else => if (val == .null) " => default;" else g.print(" => {s};", .{try g.expr(t, val)}),
+        };
+    }
+
+    /// The same as C#'s own type, where an error is thrown.
+    fn idiomDefaultBody(g: *Gen, m: Unit.Trait.Method) Error![]const u8 {
+        const val = m.default orelse return ";";
+        const t = switch (g.resolved(m.signature.ret)) {
+            .error_union => |eu| eu.payload,
+            else => m.signature.ret,
+        };
+        if (g.resolved(t) == .void) return " { }";
+        if (val == .null) return " => default;";
+        return g.print(" => {s};", .{try g.expr(if (g.resolved(t) == .optional) g.resolved(t).optional else t, val)});
     }
 
     /// The interface implementing a Skry trait, like `global::Example.IShape`.

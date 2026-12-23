@@ -63,6 +63,16 @@ static void bus_subscribe(void *self, Skry_Fn_1u32bool handler) {
 
 static uint32_t bus_emit(void *self, uint32_t code) { return Skry_Fn_1u32bool_call(((Bus *)self)->handler, code) ? 1 : 0; }
 
+/* Leaves out all it can. */
+static uint32_t quiet_needed(void *self) { (void)self; return 1; }
+static const Objects_Quiet_Table quiet_table = {
+    .needed = quiet_needed, .nothing = Objects_Quiet_nothing_default, .checked = Objects_Quiet_checked_default, .count = Objects_Quiet_count_default,
+    .share = Objects_Quiet_share_default, .ready = Objects_Quiet_ready_default, .suit = Objects_Quiet_suit_default, .tried = Objects_Quiet_tried_default,
+    .maybe = Objects_Quiet_maybe_default, .some = Objects_Quiet_some_default, .made = Objects_Quiet_made_default, .stream = Objects_Quiet_stream_default,
+    .at = Objects_Quiet_at_default, .taken = Objects_Quiet_taken_default,
+};
+static const Objects_Level_Table level_table = { Objects_Level_level_default };
+
 static int streams_dropped;
 static size_t stream_read(void *self, Skry_Slice_u8 into) {
     (void)self;
@@ -208,7 +218,7 @@ static bool is_seven(uint32_t code) { return code == 7; }
 
 static uint32_t root_add(void *self, uint32_t by) { return *(uint32_t *)self += by; }
 static Objects_Made root_make(void *self, Objects_State state) { (void)self; return state.made; }
-static const Objects_Root_Table root_table = { root_add, root_make };
+static const Objects_Root_Table root_table = { root_add, root_make, Objects_Root_last_default };
 static uint32_t made_start(void *self, Objects_Root root) { (void)self; return Objects_Root_add(root, 2); }
 static uint32_t made_again(void *self, Objects_State state) { (void)self; return Objects_Root_add(state.root, state.seed); }
 static Objects_Root made_other(void *self, Objects_Part part) { Objects_Root none = { NULL, NULL }; (void)self; (void)part; return none; }
@@ -298,6 +308,15 @@ int main(void) {
     CHECK(sizeof(Objects_List) == 4 && value == 9);
     Objects_Table *table = (Objects_Table *)memory;
     CHECK(sizeof(Objects_Table) == 8 && (char *)Objects_Table_pairs(table) == (char *)memory + 0x40);
+
+    /* What's left out gives its default */
+    Objects_Quiet quiet = { NULL, &quiet_table };
+    Objects_Level level = { NULL, &level_table };
+    Objects_Quiet_nothing(quiet, 1);
+    CHECK(Objects_Quiet_needed(quiet) == 1 && Objects_Quiet_checked(quiet, 1) == 0 && Objects_Quiet_count(quiet) == 7 && Objects_Quiet_share(quiet) == -0.5f);
+    CHECK(Objects_Quiet_ready(quiet) && Objects_Quiet_suit(quiet) == Objects_Suit_hearts && !Objects_Quiet_maybe(quiet).has && Objects_Quiet_some(quiet).value == 3);
+    CHECK(Objects_Quiet_tried(quiet, 1).value == 4 && Objects_Quiet_tried(quiet, 1).error == 0 && !Objects_Quiet_made(quiet).table && !Objects_Quiet_stream(quiet).table);
+    CHECK(!Objects_Quiet_at(quiet) && Objects_Level_level(level) == 2 && Objects_Quiet_taken(quiet, Objects_Cell_skry_type, 1));
 
     /* Generic functions, by the trait given */
     Keeps keeps = { { { 0 }, 0 }, { 0 } };

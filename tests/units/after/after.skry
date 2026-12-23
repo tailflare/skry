@@ -34,6 +34,9 @@ trait Host {
 
 trait Guest {
     fn stopped(why: string) u32;
+    fn patience(why: string) Wrong!u32 = 6;
+    fn mood() ?Kind = huge;
+    fn bye(why: string) Wrong!void = {};
     fn start(host: Host) u32;
     fn best(items: []const Item) ?Item;
 }

@@ -908,6 +908,41 @@ test "Parks: an async version comes after it" {
     try fails("[Virtual] trait A { [Parks] fn f() void; }", "Parks doesn't work in COM and Virtual traits");
 }
 
+test "a trait's function can have a default, a fixed value it gives when left out" {
+    var c = try ok(
+        \\enum Suit { clubs, hearts }
+        \\error Lost { gone }
+        \\const most: u32 = 9;
+        \\trait Quiet<T> {
+        \\    fn needed(value: T) void;
+        \\    fn stop(value: T) void = {};
+        \\    fn tried() Lost!void = {};
+        \\    fn count() Lost!u32 = most;
+        \\    fn suit() Suit = hearts;
+        \\    fn maybe() ?Uses = null;
+        \\}
+        \\trait Uses { fn it() Quiet<u32>; }
+    );
+    defer c.deinit();
+    const fs = c.decl("Quiet<u32>").kind.trait.functions;
+    try testing.expectEqual(null, fs[0].default);
+    for (fs[1..3]) |f| try testing.expectEqual(0, f.default.?.items.len);
+    try testing.expectEqual(9, fs[3].default.?.int);
+    try testing.expectEqual(1, fs[4].default.?.member);
+    try testing.expect(fs[5].default.? == .null);
+    try fails("trait A { fn f() bool = 1; }", "expected true or false");
+    try fails("trait A { fn f() void = 1; }", "a function that gives nothing has {} as its default");
+    try fails("trait A { fn f() string = \"a\"; }", "a default can only be a number, a bool, an enum's member or null");
+    try fails("trait A { async fn f() void = {}; }", "an async function can't have a default");
+    try fails("trait A { [Parks] fn f() void = {}; }", "a function with Parks can't have a default");
+    try fails("[Virtual] trait A { fn f() void = {}; }", "a COM or Virtual trait's functions can't have defaults");
+    try fails("trait A<T> { fn f() ?T = null; } trait B { fn a() A<u8>; }", "a function that gives a generic's type can't have a default");
+    try fails("trait O: Skry.Owned {} trait A { fn f(o: ?O) void = {}; }", "f can't have a default, as nothing would drop its o");
+    try fails("trait A { fn f(run: fn() void) void = {}; }", "f can't have a default, as nothing would drop its run");
+    try fails("struct S { fn f() void = {}; }", "only a trait's functions can have defaults");
+    try fails("fn f() void = {};", "expected ';'");
+}
+
 test "counted arrays: as long as a sibling field, taking no room" {
     var c = try ok(
         \\struct Pair { key: u32, value: u64 }
@@ -1450,7 +1485,7 @@ test "half typed text is refused, not crashed on" {
         \\trait Base: Skry.Owned { fn one() void; }
         \\[Iid("00000000-0000-0000-C000-000000000046")]
         \\trait Com { [Slot(3)] fn get(out: *u32) E!void; }
-        \\trait More: Base { async fn two(a: string) u32; [Parks] fn three() u8; }
+        \\trait More: Base { async fn two(a: string) u32; [Parks] fn three() u8; fn four() u8 = 4; }
         \\[Export("a.dll"), Only(windows)]
         \\fn f(a: u32, ...) void;
         \\fn g(a: u32 = 2) void js { a }

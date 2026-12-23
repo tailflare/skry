@@ -54,6 +54,9 @@ const NewHost = struct {
     greeted: u32 = 0,
     best: u8 = 0,
     stopped: u32 = 99,
+    patience: u32 = 0,
+    mood: ?After.Kind = null,
+    said_bye: bool = false,
     plain_: Plain = .{},
     promise: Later = .{},
 
@@ -155,6 +158,9 @@ const NewHost = struct {
     pub fn guest(h: *NewHost, g: After.Guest) void {
         h.greeted = g.start(.from(h));
         h.stopped = g.stopped("done");
+        h.patience = g.patience("done") catch 0;
+        h.mood = g.mood();
+        h.said_bye = if (g.bye("done")) true else |_| false;
         h.best = if (g.best(&h.items)) |x| x.weight else 0;
     }
 };
@@ -244,7 +250,7 @@ test "what's old calls what's new, and is called by it" {
     try testing.expect(new.promise.dropped);
 }
 
-test "an object that comes back is the one that went, and a function the old one lacks gives zero" {
+test "an object that comes back is the one that went, and a function the old one lacks gives its default, else zero" {
     var both: Both = undefined;
     try both.init();
     defer both.deinit();
@@ -265,6 +271,9 @@ test "an object that comes back is the one that went, and a function the old one
     host.guest(.from(&guest));
     try testing.expectEqual(5, new.greeted);
     try testing.expectEqual(0, new.stopped);
+    try testing.expectEqual(6, new.patience);
+    try testing.expectEqual(After.Kind.huge, new.mood);
+    try testing.expect(new.said_bye);
     try testing.expectEqual(3, new.best);
     try testing.expectEqual(@as(?*anyopaque, &new), guest.host);
 }
