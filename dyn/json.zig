@@ -51,7 +51,16 @@ pub fn readInto(a: Allocator, x: Value, text: []const u8, problem: ?*Problem) Er
 
 /// Like `readInto`, from parsed JSON.
 pub fn readValue(a: Allocator, x: Value, j: std.json.Value, problem: ?*Problem) Error!void {
-    var r: Reader = .{ .a = a };
+    return readWith(.{ .a = a }, x, j, problem);
+}
+
+/// Like `readValue`, ignoring fields its structs don't have. For what a newer version could have written.
+pub fn readKnown(a: Allocator, x: Value, j: std.json.Value, problem: ?*Problem) Error!void {
+    return readWith(.{ .a = a, .ignores_unknown = true }, x, j, problem);
+}
+
+fn readWith(reader: Reader, x: Value, j: std.json.Value, problem: ?*Problem) Error!void {
+    var r = reader;
     r.value(x, j) catch |err| {
         if (problem) |p| p.* = .{ .path = r.path.items };
         return err;
@@ -60,6 +69,9 @@ pub fn readValue(a: Allocator, x: Value, j: std.json.Value, problem: ?*Problem) 
 
 const Reader = struct {
     a: Allocator,
+
+    /// Whether fields a struct doesn't have are fine.
+    ignores_unknown: bool = false,
 
     /// The path being read, left as it was on failure.
     path: std.ArrayList(u8) = .empty,
@@ -119,7 +131,7 @@ const Reader = struct {
                 const obj = try object(j);
                 var used: usize = 0;
                 try r.members(x, obj, &used);
-                if (used != obj.count()) {
+                if (used != obj.count() and !r.ignores_unknown) {
                     for (obj.keys()) |k| if (try field(x, k) == null) {
                         try r.enter(".{s}", .{k});
                         return error.Missing;

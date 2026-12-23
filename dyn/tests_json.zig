@@ -162,6 +162,14 @@ test "reading says where it failed" {
         try testing.expectError(c.err, json.read(a, &u, variant, t, c.text, &problem));
         try testing.expectEqualStrings(c.path, problem.path);
     }
+    // Unknown fields are ignored if asked, at any depth, and what's wrong still fails
+    const newer = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"format\": 1, \"id\": \"a\", \"code\": \"x86\", \"flags\": {}, \"extra\": 1, \"depends\": [{\"id\": \"b\", \"more\": {}}]}", .{});
+    const known = try fill.make(a, &u, variant, t);
+    try json.readKnown(a, known, newer, null);
+    try testing.expectEqualStrings("b", (try (try (try (try known.get("depends")).element(0)).get("id")).text()).?);
+    const wrong = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"format\": 1, \"id\": 2, \"code\": \"x86\", \"flags\": {}, \"extra\": 1}", .{});
+    try testing.expectError(error.WrongKind, json.readKnown(a, try fill.make(a, &u, variant, t), wrong, null));
+
     var problem: json.Problem = .{};
     try testing.expectError(error.Syntax, json.read(a, &u, variant, t, "{\n\"id\": }", &problem));
     try testing.expectEqual(2, problem.line);
