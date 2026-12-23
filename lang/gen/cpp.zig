@@ -2009,24 +2009,24 @@ const Gen = struct {
         if (!try shared.hasPlace(g.a, g.u, access.place, v)) return null;
         const sc = try g.enter();
         defer g.leave(sc);
-        for ([_][]const u8{ "f", "at" }) |n| try sc.reserve(n);
+        for ([_][]const u8{ "f", "at", "to" }) |n| try sc.reserve(n);
         const call = callOf(sig);
         const names = try g.paramNames(call);
         const t = if (access.does == .sets) call.params[0].type else sig.ret;
         const is_bool = g.resolved(t) == .bool;
+        // Copied, as the game's own type for it may be another
         const does = if (access.does != .sets)
-            (if (is_bool) "return (*at & (f->mask ? f->mask : 0xFF)) != 0;" else "return *at;")
+            (if (is_bool) "return (*at & (f->mask ? f->mask : 0xFF)) != 0;" else try g.print("{s};\n    std::memcpy(static_cast<void *>(&to), at, sizeof to);\n    return to;", .{try g.declare(t, "to", "")}))
         else if (is_bool)
             try g.print("*at = static_cast<uint8_t>(!f->mask ? {s} : {s} ? *at | f->mask : *at & ~f->mask);", .{ names[0], names[0] })
         else
-            try g.print("*at = {s};", .{names[0]});
+            try g.print("{s} = {s};\n    std::memcpy(at, static_cast<const void *>(&to), sizeof to);", .{ try g.declare(t, "to", ""), names[0] });
         const on = g.owner[@backingInt(access.place)].?;
         if (access.does == .points) return try g.print("inline {s} {{\n    auto *f = {s}::{s}();\n    if (!f) {s}\n    return reinterpret_cast<{s}>(reinterpret_cast<uint8_t *>(this) + f->offset);\n}}\n", .{
             try g.function(call, try g.qualifiedName(d), .{ .names = .{ .given = names } }), try g.name(on), try g.memberName(access.place, on), try g.missing(d, sig.ret), try g.declare(t, "", ""),
         });
-        return try g.print("inline {s} {{\n    auto *f = {s}::{s}();\n    if (!f) {s}\n    auto *at = reinterpret_cast<{s}>(reinterpret_cast<uint8_t *>(this) + f->offset);\n    {s}\n}}\n", .{
-            try g.function(call, try g.qualifiedName(d), .{ .names = .{ .given = names } }), try g.name(on),                                          try g.memberName(access.place, on),
-            try g.missing(d, sig.ret),                                                       if (is_bool) "uint8_t *" else try g.declare(t, "*", ""), does,
+        return try g.print("inline {s} {{\n    auto *f = {s}::{s}();\n    if (!f) {s}\n    auto *at = reinterpret_cast<uint8_t *>(this) + f->offset;\n    {s}\n}}\n", .{
+            try g.function(call, try g.qualifiedName(d), .{ .names = .{ .given = names } }), try g.name(on), try g.memberName(access.place, on), try g.missing(d, sig.ret), does,
         });
     }
 

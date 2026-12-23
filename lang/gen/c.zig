@@ -264,6 +264,7 @@ const prologue =
     \\#include <stdbool.h>
     \\#include <stddef.h>
     \\#include <stdint.h>
+    \\#include <string.h>
     \\
     \\
 ++ platforms ++
@@ -1053,25 +1054,22 @@ const Gen = struct {
         if (!try shared.hasPlace(g.a, g.u, access.place, v)) return null;
         const sc = try g.enter();
         defer g.leave(sc);
-        for ([_][]const u8{ "f", "at", "none" }) |n| try sc.reserve(n);
+        for ([_][]const u8{ "f", "at", "to", "none" }) |n| try sc.reserve(n);
         const names = try g.paramNames(sig);
         const t = if (access.does == .sets) sig.params[1].type else sig.ret;
         const is_bool = g.typeOf(t) == .bool;
-        const at = if (is_bool) "uint8_t *at" else try g.pointer(t, false, false, "at", "");
         if (access.does == .points) return try std.fmt.allocPrint(g.a, "static inline {s} {{\n    const Skry_FieldPlace *f = {s}();\n    if (!f) {s}\n    return ({s})((uint8_t *){s} + f->offset);\n}}\n", .{
             try g.function(plain(sig), try g.name(d), true, null, names), try g.name(access.place), try g.missing(d, sig.ret), try g.declare(t, "", ""), names[0],
         });
+        // Copied, as the game's own type for it may be another
         const does = if (access.does != .sets)
-            (if (is_bool) "return (*at & (f->mask ? f->mask : 0xFF)) != 0;" else "return *at;")
+            (if (is_bool) "return (*at & (f->mask ? f->mask : 0xFF)) != 0;" else try std.fmt.allocPrint(g.a, "{s};\n    memcpy(&to, at, sizeof to);\n    return to;", .{try g.declare(t, "to", "")}))
         else if (is_bool)
             try std.fmt.allocPrint(g.a, "*at = (uint8_t)(!f->mask ? {s} : {s} ? *at | f->mask : *at & ~f->mask);", .{ names[1], names[1] })
         else
-            try std.fmt.allocPrint(g.a, "*at = {s};", .{names[1]});
-        return try std.fmt.allocPrint(g.a, "static inline {s} {{\n    const Skry_FieldPlace *f = {s}();\n    if (!f) {s}\n    {s} = ({s})((uint8_t *){s} + f->offset);\n    {s}\n}}\n", .{
-            try g.function(plain(sig), try g.name(d), true, null, names),         try g.name(access.place),
-            try g.missing(d, sig.ret),                                            at,
-            if (is_bool) "uint8_t *" else try g.pointer(t, false, false, "", ""), names[0],
-            does,
+            try std.fmt.allocPrint(g.a, "memcpy(at, &{s}, sizeof {s});", .{ names[1], names[1] });
+        return try std.fmt.allocPrint(g.a, "static inline {s} {{\n    const Skry_FieldPlace *f = {s}();\n    if (!f) {s}\n    uint8_t *at = (uint8_t *){s} + f->offset;\n    {s}\n}}\n", .{
+            try g.function(plain(sig), try g.name(d), true, null, names), try g.name(access.place), try g.missing(d, sig.ret), names[0], does,
         });
     }
 
