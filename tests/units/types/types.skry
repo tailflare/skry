@@ -24,6 +24,8 @@ struct Holds { hidden: *Hidden, again: ?*Hidden }
 union Raw { i: u32, f: f64 }
 enum Kind: u8 { int, float, none, nums, at, call }
 union Tagged: Kind { int: u32, float: f64, none, nums: [3]u32, at: *Wide, call: *fn(x: i32) void }
+union Work: WorkKind { idle, run: fn(x: i32) void }
+enum WorkKind { idle, run }
 enum Job: u8 { a, b }
 bitfield Flags: u16 {
     on: bool,

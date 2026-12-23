@@ -1608,8 +1608,10 @@ const Gen = struct {
                     const t = f.type orelse continue;
                     // `const T *as_x(const U *u)`, with brackets for an array
                     const call = try std.fmt.allocPrint(g.a, "{s}_as_{s}(const {s} *u)", .{ n, f.name, n });
+                    // What a member that's a function has is a fn value, not a C function
+                    const got = if (g.typeOf(t) == .function or g.fnOf(t) != null) try g.declare(t, try std.fmt.allocPrint(g.a, "*{s}", .{call}), "const ") else try g.pointer(t, true, false, call, "");
                     try w.print("/* NULL if it's another. */\nstatic inline {s} {{ return u->tag == {s}_{s} ? &u->{s} : NULL; }}\n", .{
-                        try g.pointer(t, true, false, call, ""), try g.name(g.resolved(b).decl), f.name, try g.member(f.name),
+                        got, try g.name(g.resolved(b).decl), f.name, try g.member(f.name),
                     });
                 };
             },

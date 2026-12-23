@@ -16,6 +16,7 @@ int example_use(void) {
     static const uint32_t three[] = { 1, 2, 3 };
     builtins.items = (Skry_Slice_cu32)SKRY_ITEMS(three);
     Example_Text text = { .s = SKRY_TEXT("hi") };
+    Example_Work work = { .tag = Example_WorkKind_idle };
     text.s = Skry_String_from(text.s.len == 2 ? "abc" : NULL);
-    return Example_Flags_level(flags) + (int)*Example_Tagged_as_float(&tagged) + (Example_Tagged_as_int(&tagged) != NULL) + (int)builtins.got.error + (int)Example_count + (int)Example_primes.len + (int)Example_shelf.books.ptr[1].pages + (int)builtins.items.len + (int)builtins.hp.value + (int)text.s.len + (int)Example_picked.int_ + (Example_unset.tag == Example_Kind_none);
+    return Example_Flags_level(flags) + (int)*Example_Tagged_as_float(&tagged) + (Example_Tagged_as_int(&tagged) != NULL) + (int)builtins.got.error + (int)Example_count + (int)Example_primes.len + (int)Example_shelf.books.ptr[1].pages + (int)builtins.items.len + (int)builtins.hp.value + (int)text.s.len + (int)Example_picked.int_ + (Example_unset.tag == Example_Kind_none) + (Example_Work_as_run(&work) == NULL);
 }
