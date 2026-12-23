@@ -18,6 +18,7 @@ const imports = @import("imports.zig");
 
 pub const Library = imports.Library;
 pub const conflicts = imports.conflicts;
+pub const rebuilt = imports.rebuilt;
 
 /// Skry's own declarations, part of every unit.
 pub const prelude: Input = .{ .path = "prelude.skry", .source = @embedFile("../prelude.skry") };

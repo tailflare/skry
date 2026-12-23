@@ -25,6 +25,9 @@ pub const CheckLibrary = checker.Library;
 /// Which libraries can't be used together, and why.
 pub const conflicts = checker.conflicts;
 
+/// A library as it'd be if it was built with those here now.
+pub const rebuilt = checker.rebuilt;
+
 /// Skry's own declarations as a unit.
 pub const skryUnit = checker.skryUnit;
 

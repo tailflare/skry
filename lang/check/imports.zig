@@ -172,7 +172,15 @@ pub const Imports = struct {
 const At = struct { library: u32, decl: u32 };
 
 /// `library` was built with a `with` that this one can't take the place of.
-pub const Conflict = struct { library: u32, with: u32, breaks: []const []const u8 };
+pub const Conflict = struct {
+    library: u32,
+    with: u32,
+    breaks: []const []const u8,
+
+    fn message(x: Conflict, a: Allocator, libraries: []const Library) Allocator.Error![]const u8 {
+        return std.fmt.allocPrint(a, "{s} was built with another {s}: {s}", .{ libraries[x.library].name, libraries[x.with].name, try std.mem.join(a, ", ", x.breaks) });
+    }
+};
 
 /// Each name's declaration: its own library's if that's here, else the newest of those that others have.
 const Chosen = struct {
@@ -227,6 +235,20 @@ pub fn conflicts(a: Allocator, libraries: []const Library) Allocator.Error![]con
     return (try Chosen.of(a, libraries, try keysOf(a, libraries))).conflicts.items;
 }
 
+/// Library `name` as it'd be if `unit` was built with `libraries`, or itself if it was. Null if they break it, with the problems.
+pub fn rebuilt(a: Allocator, name: []const u8, unit: *const Unit, libraries: []const Library, diagnostics: *std.ArrayList(check.Diagnostic)) check.Error!?*const Unit {
+    const all = try std.mem.concat(a, Library, &.{ libraries, &.{.{ .name = name, .unit = unit }} });
+    const chosen: Chosen = try .of(a, all, try keysOf(a, all));
+    for (chosen.conflicts.items) |x| try diagnostics.append(a, .{ .file = check.no_file, .at = 0, .message = try x.message(a, all) });
+    if (chosen.conflicts.items.len > 0) return null;
+    if (!chosen.mixed) return unit;
+    var inputs: std.ArrayList(check.Input) = .empty;
+    for (unit.files) |f| if (f.library == null) try inputs.append(a, .{ .path = f.path, .source = f.source });
+    const out = try a.create(Unit);
+    out.* = check.check(a, inputs.items, .{ .name = name, .libraries = libraries, .defines = unit.defined }, diagnostics) catch |err| return if (err == error.CheckFailed) null else err;
+    return out;
+}
+
 fn keysOf(a: Allocator, libraries: []const Library) Allocator.Error![]const Keys {
     const out = try a.alloc(Keys, libraries.len);
     for (libraries, out) |l, *k| k.* = try .of(a, l.unit, l.name);
@@ -249,8 +271,7 @@ pub fn start(c: *Checker, libraries: []const Library, files: *std.ArrayList(Unit
     try names.append(a, Unit.skry_library);
     const keys = try keysOf(a, libraries);
     const chosen: Chosen = try .of(a, libraries, keys);
-    for (chosen.conflicts.items) |x|
-        try c.fail(check.no_file, 0, "{s} was built with another {s}: {s}", .{ libraries[x.library].name, libraries[x.with].name, try std.mem.join(a, ", ", x.breaks) });
+    for (chosen.conflicts.items) |x| try c.fail(check.no_file, 0, "{s}", .{try x.message(a, libraries)});
     var out: Imports = .{ .libraries = libraries, .keys = keys, .names = names.items, .from = chosen.decls.values(), .mixed = chosen.mixed };
     for (chosen.decls.keys(), out.from) |key, at| {
         try out.decls.put(a, key, @fromBackingInt(@intCast(c.decls.items.len)));

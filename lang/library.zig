@@ -47,7 +47,7 @@ pub const Library = struct {
     /// Its files, to check, if it has a folder.
     inputs: []const check.Input = &.{},
 
-    /// Those it uses, as indexes in `Loaded.libraries`.
+    /// Those it uses, as indexes in `Loaded.libraries`. For a unit, only the given ones.
     uses: []const u32 = &.{},
 
     /// Its unit, if it's checked already.
@@ -160,6 +160,12 @@ const Loader = struct {
                 if (folder.len > 0) try l.files(folder, &inputs);
                 lib.inputs = inputs.items;
             },
+        }
+        // What it uses can be another version of that
+        if (lib.unit) |u| {
+            var uses: std.ArrayList(u32) = .empty;
+            for (u.libraries) |used| if (l.givenNamed(used.name)) |g| try uses.append(l.a, try l.load(used.name, g.from, g.uses));
+            lib.uses = uses.items;
         }
         const index: u32 = @intCast(l.libraries.items.len);
         try l.libraries.append(l.a, lib);
