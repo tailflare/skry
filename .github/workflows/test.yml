@@ -1,0 +1,58 @@
+# Skry's tests on each of `platforms`, for the workflows that say which
+name: test
+
+on:
+  workflow_call:
+    inputs:
+      platforms:
+        description: A JSON list of each one's os, target, rust and flags
+        type: string
+        required: true
+
+jobs:
+  test:
+    name: ${{ matrix.platform.target }}-${{ matrix.optimize }} (${{ matrix.platform.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        optimize: [debug, fast]
+        platform: ${{ fromJSON(inputs.platforms) }}
+
+    runs-on: ${{ matrix.platform.os }}
+    timeout-minutes: 60
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v7
+
+      - name: install zig
+        uses: mlugg/setup-zig@v2
+        with:
+          mirror: https://zig.pkg.tailflare.com
+          cache-key: ${{ matrix.platform.target }}-${{ matrix.optimize }}-${{ hashFiles('build.zig.zon') }}
+          cache-size-limit: 2048
+
+      - name: install rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform.rust }}
+
+      - name: install .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # For the 32-bit C# tests
+      - name: install 32-bit .NET
+        if: runner.os == 'Windows' && runner.arch == 'X64'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1
+          ./dotnet-install.ps1 -Channel 10.0 -Runtime dotnet -Architecture x86 -InstallDir "${env:ProgramFiles(x86)}/dotnet"
+
+      # For the 32-bit tests
+      - name: install 32-bit libraries
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+
+      - name: run tests
+        run: zig build test -Doptimize=${{ matrix.optimize }} -Dtarget=${{ matrix.platform.target }} --test-timeout 10m --summary all ${{ matrix.platform.flags }}

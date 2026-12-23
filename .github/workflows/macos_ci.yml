@@ -1,0 +1,18 @@
+# Not on each push, as GitHub often has no Mac free and fails it
+name: macos
+
+on:
+  schedule:
+    - cron: "0 10 * * *"
+  workflow_dispatch:
+
+jobs:
+  # x64 is for x64 games, which run under Rosetta
+  test:
+    uses: ./.github/workflows/test.yml
+    with:
+      platforms: |
+        [
+          {"os": "macos-latest", "target": "aarch64-macos", "rust": "aarch64-apple-darwin"},
+          {"os": "macos-latest", "target": "x86_64-macos", "rust": "x86_64-apple-darwin", "flags": "-frosetta"}
+        ]
