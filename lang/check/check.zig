@@ -17,6 +17,7 @@ const targets = @import("targets.zig");
 const imports = @import("imports.zig");
 
 pub const Library = imports.Library;
+pub const conflicts = imports.conflicts;
 
 /// Skry's own declarations, part of every unit.
 pub const prelude: Input = .{ .path = "prelude.skry", .source = @embedFile("../prelude.skry") };
@@ -125,6 +126,7 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
     try c.lowerTags();
     try values.checkNames(&c);
     if (diagnostics.items.len > 0) return error.CheckFailed;
+    try imports.renew(&c, &im);
     try layout.run(&c);
     if (diagnostics.items.len > 0) return error.CheckFailed;
     // So a tool can use types nothing else names
@@ -150,9 +152,7 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
         },
     };
     // Other libraries' come first, with their own hashes
-    var imported: usize = 0;
-    while (imported < c.pending.items.len and c.pending.items[imported].item == .imported) imported += 1;
-    try hash.fill(arena, &unit, c.decls.items, imported);
+    try hash.fill(arena, &unit, c.decls.items, im.from.len);
     return unit;
 }
 

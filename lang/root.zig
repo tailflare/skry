@@ -22,6 +22,9 @@ pub const CheckOptions = checker.Options;
 /// A library a unit uses, by its unit.
 pub const CheckLibrary = checker.Library;
 
+/// Which libraries can't be used together, and why.
+pub const conflicts = checker.conflicts;
+
 /// Skry's own declarations as a unit.
 pub const skryUnit = checker.skryUnit;
 

@@ -28,6 +28,13 @@ pub fn compareShared(a: Allocator, old: *const Unit, new: *const Unit) Allocator
     return compareWith(a, old, new, true);
 }
 
+/// Compares one declaration, at `x` in `old` and `y` in `new`.
+pub fn compareDecl(a: Allocator, old: *const Unit, x: usize, new: *const Unit, y: usize) Allocator.Error!Changes {
+    var c: Compare = .{ .a = a, .old = old, .new = new };
+    try c.decl(&old.decls[x], &new.decls[y]);
+    return .{ .breaks = c.breaks.items, .added = c.added.items };
+}
+
 fn compareWith(a: Allocator, old: *const Unit, new: *const Unit, shared: bool) Allocator.Error!Changes {
     var c: Compare = .{ .a = a, .old = old, .new = new };
     if (!shared and !c.sameVariants()) {

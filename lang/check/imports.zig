@@ -4,6 +4,8 @@ const std = @import("std");
 
 const Unit = @import("../Unit.zig");
 const check = @import("check.zig");
+const compat = @import("../compat.zig");
+const hash = @import("../hash.zig");
 
 const Allocator = std.mem.Allocator;
 const Checker = check.Checker;
@@ -154,7 +156,10 @@ pub const Imports = struct {
     files: std.StringHashMapUnmanaged(u32) = .empty,
 
     /// Which library and declaration each imported one is from, in order.
-    from: std.ArrayList(struct { library: u32, decl: u32 }) = .empty,
+    from: []const At = &.{},
+
+    /// Some library was built with an older one than is here.
+    mixed: bool = false,
 
     /// Their target sets, by name, the first of each.
     targets: std.ArrayList(struct { library: u32, set: u32 }) = .empty,
@@ -162,6 +167,76 @@ pub const Imports = struct {
     /// Defines that were set in any of them.
     defined: std.ArrayList([]const u8) = .empty,
 };
+
+/// A declaration in one of the libraries.
+const At = struct { library: u32, decl: u32 };
+
+/// `library` was built with a `with` that this one can't take the place of.
+pub const Conflict = struct { library: u32, with: u32, breaks: []const []const u8 };
+
+/// Each name's declaration: its own library's if that's here, else the newest of those that others have.
+const Chosen = struct {
+    decls: std.array_hash_map.String(At) = .empty,
+    conflicts: std.ArrayList(Conflict) = .empty,
+    mixed: bool = false,
+
+    fn of(a: Allocator, libraries: []const Library, keys: []const Keys) Allocator.Error!Chosen {
+        var out: Chosen = .{};
+        for (libraries, keys, 0..) |l, k, li| for (l.unit.decls, k.decls, 0..) |d, key, i| {
+            const got = try out.decls.getOrPut(a, key);
+            if (!got.found_existing or l.unit.files[d.source.file].library == null) got.value_ptr.* = .{ .library = @intCast(li), .decl = @intCast(i) };
+        };
+        for (libraries, keys, 0..) |l, k, li| for (l.unit.decls, k.decls, 0..) |d, key, i| {
+            const at = out.decls.getPtr(key).?;
+            const u = libraries[at.library].unit;
+            const x = &u.decls[at.decl];
+            const is_owners = u.files[x.source.file].library == null;
+            // An instance is as its generic is
+            if (d.instance != null) {
+                out.mixed = out.mixed or x.hash != d.hash;
+                continue;
+            }
+            if (!is_owners and d.visibility == .public) if (indexIn(libraries, libraryName(l.unit, l.name, d.source.file))) |owner| {
+                try out.conflict(a, @intCast(li), owner, &.{try std.fmt.allocPrint(a, "`{s}` is gone", .{d.name})});
+                continue;
+            };
+            if (x.hash == d.hash) continue;
+            out.mixed = true;
+            const changes = try compat.compareDecl(a, l.unit, i, u, at.decl);
+            if (changes.breaks.len == 0) continue;
+            if (!is_owners and (try compat.compareDecl(a, u, at.decl, l.unit, i)).breaks.len == 0) {
+                at.* = .{ .library = @intCast(li), .decl = @intCast(i) };
+                continue;
+            }
+            try out.conflict(a, @intCast(li), at.library, changes.breaks);
+        };
+        return out;
+    }
+
+    fn conflict(c: *Chosen, a: Allocator, library: u32, with: u32, breaks: []const []const u8) Allocator.Error!void {
+        for (c.conflicts.items) |*x| if (x.library == library and x.with == with) {
+            x.breaks = try std.mem.concat(a, []const u8, &.{ x.breaks, breaks });
+            return;
+        };
+        try c.conflicts.append(a, .{ .library = library, .with = with, .breaks = try a.dupe([]const u8, breaks) });
+    }
+};
+
+/// Which of `libraries` can't be used together, in `a`.
+pub fn conflicts(a: Allocator, libraries: []const Library) Allocator.Error![]const Conflict {
+    return (try Chosen.of(a, libraries, try keysOf(a, libraries))).conflicts.items;
+}
+
+fn keysOf(a: Allocator, libraries: []const Library) Allocator.Error![]const Keys {
+    const out = try a.alloc(Keys, libraries.len);
+    for (libraries, out) |l, *k| k.* = try .of(a, l.unit, l.name);
+    return out;
+}
+
+fn indexIn(libraries: []const Library, name: []const u8) ?u32 {
+    for (libraries, 0..) |l, i| if (std.mem.eql(u8, l.name, name)) return @intCast(i);
+    return null;
+}
 
 /// Adds the libraries' files and declarations, without values yet.
 pub fn start(c: *Checker, libraries: []const Library, files: *std.ArrayList(Unit.File)) Error!Imports {
@@ -172,30 +247,31 @@ pub fn start(c: *Checker, libraries: []const Library, files: *std.ArrayList(Unit
         for (l.unit.libraries) |n| if (!std.mem.eql(u8, n.name, Unit.skry_library) and !among(names.items, n.name)) try names.append(a, n.name);
     }
     try names.append(a, Unit.skry_library);
-    const keys = try a.alloc(Keys, libraries.len);
-    var out: Imports = .{ .libraries = libraries, .keys = keys, .names = names.items };
-    for (libraries, keys, 0..) |l, *k, li| {
+    const keys = try keysOf(a, libraries);
+    const chosen: Chosen = try .of(a, libraries, keys);
+    for (chosen.conflicts.items) |x|
+        try c.fail(check.no_file, 0, "{s} was built with another {s}: {s}", .{ libraries[x.library].name, libraries[x.with].name, try std.mem.join(a, ", ", x.breaks) });
+    var out: Imports = .{ .libraries = libraries, .keys = keys, .names = names.items, .from = chosen.decls.values(), .mixed = chosen.mixed };
+    for (chosen.decls.keys(), out.from) |key, at| {
+        try out.decls.put(a, key, @fromBackingInt(@intCast(c.decls.items.len)));
+        try c.pending.append(a, .{ .item = .imported, .file = 0, .scope = .{ .path = &.{}, .uses = &.{}, .only = undefined }, .state = .done });
+        try c.decls.append(a, libraries[at.library].unit.decls[at.decl]);
+    }
+    for (libraries, keys, 0..) |l, k, li| {
         const u = l.unit;
-        k.* = try .of(a, u, l.name);
         for (u.files, k.files, 0..) |f, key, i| {
             const got = try out.files.getOrPut(a, key);
-            if (got.found_existing) continue;
+            if (got.found_existing) {
+                // Its own library's is the one its declarations are in
+                if (f.library == null) {
+                    files.items[got.value_ptr.*].path = f.path;
+                    files.items[got.value_ptr.*].source = f.source;
+                }
+                continue;
+            }
             got.value_ptr.* = @intCast(files.items.len);
             const library = libraryName(u, l.name, @intCast(i));
             try files.append(a, .{ .path = f.path, .source = f.source, .library = @intCast(indexOf(names.items, library).?) });
-        }
-        for (u.decls, k.decls, 0..) |d, key, i| {
-            const got = try out.decls.getOrPut(a, key);
-            if (got.found_existing) {
-                const was = out.from.items[@backingInt(got.value_ptr.*)];
-                if (libraries[was.library].unit.decls[was.decl].hash != d.hash)
-                    try c.fail(check.no_file, 0, "{s} isn't the same in {s} and {s}", .{ d.name, libraries[was.library].name, l.name });
-                continue;
-            }
-            got.value_ptr.* = @fromBackingInt(@intCast(c.decls.items.len));
-            try out.from.append(a, .{ .library = @intCast(li), .decl = @intCast(i) });
-            try c.pending.append(a, .{ .item = .imported, .file = 0, .scope = .{ .path = &.{}, .uses = &.{}, .only = undefined }, .state = .done });
-            try c.decls.append(a, d);
         }
         for (u.targets, 0..) |set, si| {
             for (out.targets.items) |t| {
@@ -252,13 +328,21 @@ pub fn fill(c: *Checker, im: *const Imports) Error!void {
     const a = c.a;
     const copies = try a.alloc(Copy(Into), im.libraries.len);
     for (im.libraries, im.keys, copies) |l, k, *copy| copy.* = try .init(a, l.unit, k, .{ .c = c, .im = im }, try variantMap(a, l.unit, c.targets, c.variants));
-    for (im.from.items, 0..) |f, i| {
-        const d = try copies[f.library].value(Unit.Decl, im.libraries[f.library].unit.decls[f.decl]);
+    for (im.from, 0..) |f, i| {
+        const u = im.libraries[f.library].unit;
+        const d = try copies[f.library].value(Unit.Decl, u.decls[f.decl]);
         c.decls.items[i] = d;
         c.pending.items[i].file = d.source.file;
         c.pending.items[i].scope = .{ .path = &.{}, .uses = &.{}, .only = d.only, .visibility = d.visibility };
+        // Made again from its generic, if that has changed
+        const generic = (u.decls[f.decl].instance orelse continue).of;
+        const now = im.from[@backingInt(d.instance.?.of)];
+        if (im.libraries[now.library].unit.decls[now.decl].hash == u.decl(generic).hash) continue;
+        c.pending.items[i].item = .{ .substitute = d.source.at };
+        c.pending.items[i].state = .waiting;
+        c.decls.items[i].layout = &.{};
     }
-    for (c.decls.items[0..im.from.items.len], 0..) |d, i| try c.seen(@fromBackingInt(@intCast(i)), d);
+    for (c.decls.items[0..im.from.len], 0..) |d, i| try c.seen(@fromBackingInt(@intCast(i)), d);
     // Tags' attributes, now that what they name is here
     const sets = try a.dupe(Unit.Targets, c.targets);
     for (sets) |*set| for (im.targets.items) |t| {
@@ -269,6 +353,19 @@ pub fn fill(c: *Checker, im: *const Imports) Error!void {
         set.tags = tags;
     };
     c.targets = sets;
+}
+
+/// Hashes what holds a declaration that's changed again, and leaves its layout to be done again.
+pub fn renew(c: *Checker, im: *const Imports) Error!void {
+    if (!im.mixed) return;
+    const decls = c.decls.items[0..im.from.len];
+    const was = try c.a.alloc(u64, decls.len);
+    for (decls, was) |d, *h| h.* = d.hash;
+    const unit: Unit = .{ .files = c.files, .decls = c.decls.items, .types = c.types.items, .namespaces = &.{}, .targets = c.targets, .variants = c.variants, .defined = c.defined, .libraries = &.{} };
+    try hash.fill(c.a, &unit, decls, 0);
+    for (decls, was) |*d, h| if (d.hash != h) {
+        d.layout = &.{};
+    };
 }
 
 fn among(names: []const []const u8, name: []const u8) bool {

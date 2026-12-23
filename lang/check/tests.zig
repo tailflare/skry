@@ -1247,6 +1247,120 @@ test "a declaration through two libraries is the same" {
     try testing.expect(top.unit.find("T.S") != null);
 }
 
+/// `T` with a library `P` built with `B` from `old`, and `B` from `new`, whichever is given first.
+fn withNewer(a: std.mem.Allocator, old: []const u8, new: []const u8, plugin: []const u8, top: []const u8) !Several {
+    var bases: [2]*Unit = undefined;
+    for (&bases, [_][]const u8{ old, new }) |*b, source| {
+        b.* = try a.create(Unit);
+        b.*.* = (try severalWith(a, &.{.{ .path = "base.skry", .source = source }}, .{ .name = "B" })).unit;
+    }
+    const p = try a.create(Unit);
+    p.* = (try severalWith(a, &.{.{ .path = "p.skry", .source = plugin }}, .{ .name = "P", .libraries = &.{.{ .name = "B", .unit = bases[0] }} })).unit;
+    const base: check.Library = .{ .name = "B", .unit = bases[1] };
+    const other: check.Library = .{ .name = "P", .unit = p };
+    var out: [2]Several = undefined;
+    for (&out, [_][2]check.Library{ .{ base, other }, .{ other, base } }) |*o, libraries| o.* = try severalWith(a, &.{.{ .path = "top.skry", .source = top }}, .{ .name = "T", .libraries = &libraries });
+    try testing.expectEqual(std.meta.activeTag(out[0]), std.meta.activeTag(out[1]));
+    if (out[0] == .problem) try testing.expectEqualStrings(out[0].problem, out[1].problem) else for (out[0].unit.decls) |d| {
+        const other_way = out[1].unit.decl(out[1].unit.find(d.name) orelse continue);
+        if (d.kind == .attribute) continue;
+        try testing.expectEqual(d.hash, other_way.hash);
+    }
+    return out[1];
+}
+
+test "a library built with an older one is used with the newer" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const old =
+        \\namespace B;
+        \\struct Options { a: u32 }
+        \\struct Still { a: u8 }
+        \\struct Box<X> { x: X }
+        \\trait Code { fn run() void; fn last() void; }
+    ;
+    const new =
+        \\namespace B;
+        \\struct Added { x: u64 }
+        \\struct Options { a: u32, b: u64 = 1 }
+        \\struct Still { a: u8 }
+        \\struct Box<X> { x: X, more: u32 = 0 }
+        \\trait Code { fn run() void; fn between(x: Added) void; fn last() void; }
+    ;
+    const plugin =
+        \\namespace P;
+        \\struct Holds { o: B.Options, after: u32 }
+        \\struct Deep { h: [2]Holds }
+        \\struct Points { o: *B.Options, s: B.Still }
+        \\struct Boxed { x: B.Box<u32>, after: u32 }
+        \\struct Boxes { x: B.Box<B.Options> }
+        \\trait Reads { fn read(o: B.Options, c: B.Code) void; }
+    ;
+    const u = (try withNewer(a, old, new, plugin, "namespace T;\nstruct S { d: P.Deep, b: P.Boxed, c: P.Boxes, mine: B.Box<u32>, p: P.Points }")).unit;
+    const x64 = for (u.variants, 0..) |v, i| {
+        if (v.platform == .windows_x64) break i;
+    } else unreachable;
+    for ([_]struct { []const u8, u64 }{
+        .{ "B.Options", 16 },
+        .{ "P.Holds", 24 },
+        .{ "P.Deep", 48 },
+        .{ "P.Points", 16 },
+        .{ "P.Boxed", 12 },
+        .{ "P.Boxes", 24 },
+        .{ "T.S", 48 + 12 + 4 + 24 + 8 + 16 },
+    }) |want| try testing.expectEqual(want[1], u.decl(u.find(want[0]).?).layout[x64].?.size);
+    try testing.expectEqual(3, u.decl(u.find("B.Code").?).kind.trait.functions.len);
+
+    // As if it had been built with the newer one
+    const built = (try withNewer(a, new, new, plugin, "namespace T;\nstruct S { d: P.Deep }")).unit;
+    for ([_][]const u8{ "P.Holds", "P.Deep", "P.Points", "P.Boxed", "P.Boxes", "P.Reads", "B.Code", "B.Box<u32>" }) |name|
+        try testing.expectEqual(built.decl(built.find(name).?).hash, u.decl(u.find(name).?).hash);
+}
+
+test "a library built with one that's changed says what has" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const old = "namespace B;\nstruct Options { a: u32 }\nstruct Gone { a: u8 }\ntrait Code { fn run() void; }";
+    const plugin = "namespace P;\nstruct Uses { o: *B.Options, c: B.Code }";
+    const top = "namespace T;\nstruct S { u: *P.Uses }";
+    try testing.expectEqualStrings(
+        "4294967295: P was built with another B: `B.Options.a` is another type, `B.Code.run` takes other arguments",
+        (try withNewer(a, old, "namespace B;\nstruct Options { a: u64 }\nstruct Gone { a: u8 }\ntrait Code { fn run(x: u32) void; }", plugin, top)).problem,
+    );
+    // Gone, and used
+    try testing.expectEqualStrings(
+        "4294967295: P was built with another B: `B.Gone` is gone",
+        (try withNewer(a, old, "namespace B;\nstruct Options { a: u32 }\ntrait Code { fn run() void; }", "namespace P;\nstruct Uses { g: *B.Gone }", top)).problem,
+    );
+    // Newer than the one here
+    try testing.expectEqualStrings(
+        "4294967295: P was built with another B: `B.Options.b` is gone",
+        (try withNewer(a, "namespace B;\nstruct Options { a: u32, b: u32 = 1 }", "namespace B;\nstruct Options { a: u32 }", "namespace P;\nstruct Uses { o: *B.Options }", top)).problem,
+    );
+}
+
+test "two libraries built with different versions of one that isn't here use the newer" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var libraries: [2]check.Library = undefined;
+    for (&libraries, [_][]const u8{ "P", "Q" }, [_][]const u8{ "namespace B;\nstruct O { a: u32 }", "namespace B;\nstruct O { a: u32, b: u32 = 1 }" }) |*l, name, source| {
+        const b = try a.create(Unit);
+        b.* = (try severalWith(a, &.{.{ .path = "base.skry", .source = source }}, .{ .name = "B" })).unit;
+        const u = try a.create(Unit);
+        u.* = (try severalWith(a, &.{.{ .path = "l.skry", .source = try std.fmt.allocPrint(a, "namespace {s};\nstruct Has {{ o: B.O }}", .{name}) }}, .{ .name = name, .libraries = &.{.{ .name = "B", .unit = b }} })).unit;
+        l.* = .{ .name = name, .unit = u };
+    }
+    for (0..2) |_| {
+        const u = (try severalWith(a, &.{.{ .path = "top.skry", .source = "namespace T;\nstruct S { p: P.Has, q: Q.Has }" }}, .{ .name = "T", .libraries = &libraries })).unit;
+        try testing.expectEqual(8, u.decl(u.find("P.Has").?).layout[0].?.size);
+        try testing.expectEqual(16, u.decl(u.find("T.S").?).layout[0].?.size);
+        std.mem.swap(check.Library, &libraries[0], &libraries[1]);
+    }
+}
+
 test "a library declares only in its namespace" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

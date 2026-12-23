@@ -43,7 +43,7 @@ pub fn run(c: *Checker) Error!void {
         layouts[i * n + vi] = lay;
     };
     for (c.decls.items, c.pending.items, 0..) |*d, p, i| {
-        if (p.item == .imported or !l.laidOut(d.*)) continue;
+        if ((p.item == .imported and d.layout.len > 0) or !l.laidOut(d.*)) continue;
         for (c.variants, 0..) |v, vi| if (d.only.contains(vi)) {
             _ = try l.declMem(@fromBackingInt(@intCast(i)), .{ .v = vi, .platform = v.platform }, d.source);
         };
