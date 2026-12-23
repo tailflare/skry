@@ -67,6 +67,47 @@ fn byRva(context: ?*anyopaque, name: [*:0]const u8, where: *const Located.Rva, s
     return slot.*;
 }
 
+/// What's at the start of a `Widget`, as a game would have it.
+const Widget = extern struct { before: [2]u32 = @splat(0), scale: f32 = 1.5, shown: bool = true, bits: u8 = 0b1010, parent: ?*Widget = null };
+
+fn byProp(_: ?*anyopaque, name: [*:0]const u8, where: *const Located.Prop, slot: *usize) callconv(.c) usize {
+    const places = struct {
+        pub const scale: unit.Skry.FieldPlace = .{ .offset = @offsetOf(Widget, "scale"), .mask = 0 };
+        pub const shown: unit.Skry.FieldPlace = .{ .offset = @offsetOf(Widget, "shown"), .mask = 0 };
+        pub const bit: unit.Skry.FieldPlace = .{ .offset = @offsetOf(Widget, "bits"), .mask = 0b100 };
+        pub const inner: unit.Skry.FieldPlace = .{ .offset = @offsetOf(Widget, "bits"), .mask = 0 };
+        pub const parent: unit.Skry.FieldPlace = .{ .offset = @offsetOf(Widget, "parent"), .mask = 0 };
+    };
+    inline for (@typeInfo(places).@"struct".decl_names) |n| if (std.mem.eql(u8, where.name.slice(), n)) {
+        if (comptime std.mem.eql(u8, n, "scale")) check(std.mem.eql(u8, std.mem.span(name), "Located.Thing.scale_place"), @src());
+        slot.* = @intFromPtr(&@field(places, n));
+        return slot.*;
+    };
+    slot.* = 1;
+    return 0;
+}
+
+/// Finds `child` as 1, for whichever opaque it's asked.
+const Finders = struct {
+    asked: []const u8 = "",
+
+    pub fn of(f: *Finders, T: unit.Skry.TypeId) Located.Finder(unit.Skry.AnyValue) {
+        f.asked = T.name.slice();
+        return .from(f);
+    }
+
+    pub fn find(_: *Finders, by: anytype, id: u32) ?*unit.Skry.AnyValue {
+        defer by.drop();
+        return by.call(.{id});
+    }
+};
+
+var found_child: Widget = .{};
+
+fn childOf(id: u32) ?*Located.Thing {
+    return if (id == 1) @ptrCast(&found_child) else null;
+}
+
 extern fn Located_Rva_set_locator(context: ?*anyopaque, locate: Located.Rva.Locator) void;
 
 pub fn main() void {
@@ -99,6 +140,27 @@ pub fn main() void {
     check(Located.Missing.instance_find() == null and Located.Missing.instance() == null, @src());
 
     check(Located.sum(3, .{ @as(i32, 1), @as(i32, 2), @as(i32, 3) }) == 6, @src());
+
+    Located.Prop.setLocator(null, byProp);
+    var parent: Widget = .{};
+    var child: Widget = .{};
+    const widget: *Located.Widget = @ptrCast(&child);
+    check(widget.scale() == 1.5 and widget.shown() and !widget.solid(), @src());
+    widget.scale_set(4);
+    widget.shown_set(false);
+    widget.solid_set(true);
+    check(child.scale == 4 and !child.shown and child.bits == 0b1110 and widget.solid(), @src());
+    widget.solid_set(false);
+    check(child.bits == 0b1010, @src());
+    widget.parent_set(@ptrCast(&parent));
+    check(child.parent == &parent and widget.parent().?.scale() == 1.5, @src());
+    check(@intFromPtr(widget.inner()) == @intFromPtr(&child.bits), @src());
+    check(widget.lost() == null and Located.Widget.lost_place() == null, @src());
+
+    var finders: Finders = .{};
+    const things = Located.Finders.from(&finders).of(Located.Thing);
+    check(std.mem.eql(u8, finders.asked, "Located.Thing"), @src());
+    check(things.find(.from(childOf), 1).?.scale() == 1.5 and things.find(.from(childOf), 2) == null, @src());
 
     if (failed) std.process.exit(1);
 }

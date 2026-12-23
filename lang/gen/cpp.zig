@@ -66,7 +66,7 @@ pub fn write(a: Allocator, given: *const Unit, options: Options, w: *Writer, not
     }
     try g.openNs("");
     for (u.decls) |x| if (g.u.files[x.source.file].library == null or options.skry) switch (x.kind) {
-        .function => |f| if (f.found == .entry) try g.entry(x, f),
+        .function => |f| if (shared.isGiven(f.found)) try g.entry(x, f),
         else => {},
     };
 }
@@ -1187,19 +1187,24 @@ const Gen = struct {
                 try g.needValue(k.type, &seen);
             },
             .function => |f| switch (f.found) {
-                .table, .made, .entry => unreachable,
+                .table, .made, .entry, .given => unreachable,
                 .located => |at| {
                     try g.needSignature(f.signature);
                     try g.emit(x.attributes[at].decl);
                 },
                 .@"export" => try g.needSignature(f.signature),
+                .field => |at| {
+                    try g.needSignature(f.signature);
+                    try g.need(g.decl(at.place).kind.static.type, true);
+                    try g.emit(at.place);
+                },
             },
             .static => |s| {
                 try g.need(s.type, false);
                 switch (s.found) {
                     .located => |at| try g.emit(x.attributes[at].decl),
                     .@"export" => {},
-                    .table, .made, .entry => unreachable,
+                    .table, .made, .entry, .given, .field => unreachable,
                 }
             },
             .attribute => |at| if (at.isLocator()) for (at.fields) |f| if (f.type) |t| try g.need(t, true),
@@ -1294,7 +1299,7 @@ const Gen = struct {
         // A typedef is the same type
         if (x.kind == .thin and g.resolved(x.kind.thin.backing) == .decl) return null;
         // Nothing to write if it isn't there or takes no room
-        if ((x.layout[v] orelse return null).size == 0) return null;
+        if (x.layout.len > 0 and (x.layout[v] orelse return null).size == 0) return null;
         return try g.print("template <> struct Named<{s}> {{\n    static constexpr TypeId id = {{ {{ \"{s}\", {d} }}, 0x{x:0>16}ull }};\n}};\n", .{ try g.name(d), x.name, x.name.len, x.hash });
     }
 
@@ -1879,8 +1884,10 @@ const Gen = struct {
             .function => |f| {
                 if (!try g.isFound(m, f.found, v)) return null;
                 const sig = f.signature;
-                try out.print(g.a, "    using {s}_fn = {s};\n", .{ n, try g.function(sig, try g.print("({s}*)", .{convention(sig.convention)}), .{ .names = .none, .raw = true }) });
-                try out.print(g.a, "    static auto {s}_find() -> {s}_fn;\n", .{ n, n });
+                if (f.found != .field) {
+                    try out.print(g.a, "    using {s}_fn = {s};\n", .{ n, try g.function(sig, try g.print("({s}*)", .{convention(sig.convention)}), .{ .names = .none, .raw = true }) });
+                    try out.print(g.a, "    static auto {s}_find() -> {s}_fn;\n", .{ n, n });
+                }
                 const sc = try g.enter();
                 defer g.leave(sc);
                 const call = callOf(sig);
@@ -1904,7 +1911,8 @@ const Gen = struct {
         return switch (found) {
             .@"export" => |e| shared.exportOn(e, v) != null,
             .located => |i| try shared.attributeArgs(g.a, g.u, g.decl(d).attributes[i], v) != null,
-            .table, .made, .entry => false,
+            .field => |at| shared.hasPlace(g.a, g.u, at.place, v),
+            .table, .made, .entry, .given => false,
         };
     }
 
@@ -1975,7 +1983,7 @@ const Gen = struct {
                     .call = try g.print("{s}::find(&slot, {s}, &where)", .{ by, try c.quoted(g.a, g.decl(d).name) }),
                 };
             },
-            .table, .made, .entry => unreachable,
+            .table, .made, .entry, .given, .field => unreachable,
         }
     }
 
@@ -1996,9 +2004,36 @@ const Gen = struct {
         return out.items;
     }
 
+    /// Writes what gets or sets an opaque's field.
+    fn fieldOn(g: *Gen, d: Unit.DeclId, sig: Unit.Signature, access: Unit.Access, v: usize) Error!?[]const u8 {
+        if (!try shared.hasPlace(g.a, g.u, access.place, v)) return null;
+        const sc = try g.enter();
+        defer g.leave(sc);
+        for ([_][]const u8{ "f", "at" }) |n| try sc.reserve(n);
+        const call = callOf(sig);
+        const names = try g.paramNames(call);
+        const t = if (access.does == .sets) call.params[0].type else sig.ret;
+        const is_bool = g.resolved(t) == .bool;
+        const does = if (access.does != .sets)
+            (if (is_bool) "return (*at & (f->mask ? f->mask : 0xFF)) != 0;" else "return *at;")
+        else if (is_bool)
+            try g.print("*at = static_cast<uint8_t>(!f->mask ? {s} : {s} ? *at | f->mask : *at & ~f->mask);", .{ names[0], names[0] })
+        else
+            try g.print("*at = {s};", .{names[0]});
+        const on = g.owner[@backingInt(access.place)].?;
+        if (access.does == .points) return try g.print("inline {s} {{\n    auto *f = {s}::{s}();\n    if (!f) {s}\n    return reinterpret_cast<{s}>(reinterpret_cast<uint8_t *>(this) + f->offset);\n}}\n", .{
+            try g.function(call, try g.qualifiedName(d), .{ .names = .{ .given = names } }), try g.name(on), try g.memberName(access.place, on), try g.missing(d, sig.ret), try g.declare(t, "", ""),
+        });
+        return try g.print("inline {s} {{\n    auto *f = {s}::{s}();\n    if (!f) {s}\n    auto *at = reinterpret_cast<{s}>(reinterpret_cast<uint8_t *>(this) + f->offset);\n    {s}\n}}\n", .{
+            try g.function(call, try g.qualifiedName(d), .{ .names = .{ .given = names } }), try g.name(on),                                          try g.memberName(access.place, on),
+            try g.missing(d, sig.ret),                                                       if (is_bool) "uint8_t *" else try g.declare(t, "*", ""), does,
+        });
+    }
+
     /// Writes `X_fn`, `X_find` and `X` for a function.
     fn functionOn(g: *Gen, d: Unit.DeclId, context: struct { Unit.Signature, Unit.Found }, v: usize) Error!?[]const u8 {
         const sig, const found = context;
+        if (found == .field) return g.fieldOn(d, sig, found.field, v);
         const owner = g.owner[@backingInt(d)];
         const n = try g.qualifiedName(d);
         var out: std.ArrayList(u8) = .empty;
@@ -2307,9 +2342,18 @@ const Gen = struct {
     /// An entry, as a macro exporting it, like `WRAITH_PLUGIN(example);`.
     fn entry(g: *Gen, x: Unit.Decl, f: Unit.Function) Error!void {
         const sig = f.signature;
-        if (sig.params.len > 0 or sig.variadic) return g.unsupported("an entry takes nothing");
         const macro = try std.ascii.allocUpperString(g.a, x.name);
         std.mem.replaceScalar(u8, macro, '.', '_');
+        if (f.found == .given) {
+            const sc = try g.enter();
+            defer g.leave(sc);
+            try sc.reserve("skry_f");
+            const names = try g.paramNames(sig);
+            const head = try g.function(sig, f.found.given, .{ .conv = convention(sig.convention), .names = .{ .given = names }, .raw = true });
+            var about: std.ArrayList(u8) = .empty;
+            try g.docs(&about, x.doc, "");
+            return g.w.print("{s}/// Exports `skry_f` as it.\n#define {s}(skry_f) SKRY_ENTRY {s} {{ return (skry_f)({s}); }}\n\n", .{ about.items, macro, head, try g.args(names) });
+        }
         const ret = try g.typeId(sig.ret);
         const object = switch (g.resolved(sig.ret)) {
             .decl => |d| g.decl(d).kind == .trait and g.decl(d).kind.trait.dispatch == .object,

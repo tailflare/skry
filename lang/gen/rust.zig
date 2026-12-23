@@ -33,7 +33,7 @@ pub fn write(a: Allocator, given: *const Unit, options: Options, w: *Writer, not
     try g.nameConstants();
     try w.writeAll(if (options.skry) skry_crate ++ skry_idioms else unit_head);
     for (u.decls, 0..) |x, i| if (g.written(x)) try g.writeDecl(id(i));
-    if (!options.skry) for (u.decls, 0..) |x, i| if (x.kind == .function and x.kind.function.found == .entry and u.files[x.source.file].library == null) try g.entry(id(i));
+    if (!options.skry) for (u.decls, 0..) |x, i| if (x.kind == .function and shared.isGiven(x.kind.function.found) and u.files[x.source.file].library == null) try g.entry(id(i));
     try g.games();
     try g.instanceChecks();
     try g.module(w, "", 0);
@@ -53,7 +53,7 @@ fn owners(a: Allocator, u: *const Unit) Allocator.Error![]?Unit.DeclId {
     const out = try a.alloc(?Unit.DeclId, u.decls.len);
     for (out, u.decls) |*o, x| {
         const member = switch (x.kind) {
-            .function => |f| f.found != .table and f.found != .entry,
+            .function => |f| f.found != .table and !shared.isGiven(f.found),
             .static => true,
             else => false,
         };
@@ -1126,7 +1126,7 @@ const Gen = struct {
     /// The suffixes of every name written for `x`.
     fn derived(x: Unit.Decl) []const []const u8 {
         return switch (x.kind) {
-            .function => &.{ "", "_fn", "_find" },
+            .function => |f| if (f.found == .field) &.{""} else &.{ "", "_fn", "_find" },
             .static => &.{ "", "_find" },
             .trait => |t| if (t.dispatch == .object) &.{ "", "_Table", "Interface", "_Thunks" } else &.{ "", "_Vtbl", "Interface", "_Thunks" },
             .@"union" => |c| if (c.base != null) &.{ "", "_Payload", "_Value" } else &.{""},
@@ -2157,7 +2157,7 @@ const Gen = struct {
                     .call = try g.print("{s}::find(&SLOT, c{s}, &WHERE)", .{ by, try quoted(g.a, g.d(x).name) }),
                 };
             },
-            .table, .made, .entry => unreachable,
+            .table, .made, .entry, .given, .field => unreachable,
         }
     }
 
@@ -2185,6 +2185,7 @@ const Gen = struct {
 
     /// Writes `X_fn`, `X_find` and `X`. Rust can't define variadics, so `X()` gives the function instead.
     fn function(g: *Gen, x: Unit.DeclId, sig: Unit.Signature, found: Unit.Found, v: usize) Error!?[]const u8 {
+        if (found == .field) return g.fieldOn(x, sig, found.field, v);
         const n = try g.shortName(x);
         const owner = g.owner[@backingInt(x)];
         // In its type's `impl`, without its type's name
@@ -2234,6 +2235,32 @@ const Gen = struct {
         return out.items;
     }
 
+    /// Writes what gets or sets an opaque's field.
+    fn fieldOn(g: *Gen, x: Unit.DeclId, sig: Unit.Signature, access: Unit.Access, v: usize) Error!?[]const u8 {
+        if (!try shared.hasPlace(g.a, g.u, access.place, v)) return null;
+        const owner = g.owner[@backingInt(x)].?;
+        const on = g.owner[@backingInt(access.place)].?;
+        const t = if (access.does == .sets) sig.params[1].type else sig.ret;
+        var rest = sig;
+        rest.params = sig.params[1..];
+        const ps = try g.idiomParams(rest, .takes);
+        const is_bool = g.resolved(t) == .bool;
+        const at = "(self as *mut Self as *mut u8).add(f.offset as usize)";
+        const with = if (access.does == .points)
+            try g.print("{s} as {s}", .{ at, try g.ty(t) })
+        else if (access.does != .sets)
+            (if (is_bool) try g.print("*{s} & (if f.mask != 0 {{ f.mask }} else {{ 0xFF }}) != 0", .{at}) else try g.print("{s}.cast::<{s}>().read()", .{ at, try g.ty(t) }))
+        else if (is_bool)
+            try g.print("{{ let at = {s}; *at = if f.mask == 0 {{ {s} as u8 }} else if {s} {{ *at | f.mask }} else {{ *at & !f.mask }} }}", .{ at, ps.to_abi, ps.to_abi })
+        else
+            try g.print("{s}.cast::<{s}>().write({s})", .{ at, try g.ty(t), ps.to_abi });
+        const find = try g.print("{s}::{s}()", .{ try g.path(on), try g.memberName(access.place, on) });
+        var items: std.ArrayList(u8) = .empty;
+        try g.docs(&items, g.d(x).doc, "");
+        try items.print(g.a, "pub fn {s}(&mut self{s}{s}){s} {{\n    {s}\n}}\n", .{ try g.memberName(x, owner), if (ps.idioms.len > 0) ", " else "", ps.idioms, try g.idiomRet(sig.ret, ""), try g.matching(x, sig, find, with) });
+        return try inImpl(g.a, try g.shortName(owner), items.items);
+    }
+
     /// A function or static's name in its type's `impl`, with the tags its type doesn't have.
     fn memberName(g: *Gen, x: Unit.DeclId, owner: Unit.DeclId) Error![]const u8 {
         const rel = g.rel[@backingInt(x)] & ~g.rel[@backingInt(owner)];
@@ -2247,7 +2274,12 @@ const Gen = struct {
 
     /// Calls the function `found` gives, converting both ways, or does what's `missing`.
     fn calling(g: *Gen, x: Unit.DeclId, sig: Unit.Signature, found: []const u8, args: []const u8) Error![]const u8 {
-        const call = try g.print("match {s} {{\n        Some(f) => unsafe {{ f({s}) }},\n        None => {s},\n    }}", .{ found, args, try g.missing(x, sig.ret) });
+        return g.matching(x, sig, found, try g.print("f({s})", .{args}));
+    }
+
+    /// Runs `call` with the `f` that `found` gives, like `calling`.
+    fn matching(g: *Gen, x: Unit.DeclId, sig: Unit.Signature, found: []const u8, with: []const u8) Error![]const u8 {
+        const call = try g.print("match {s} {{\n        Some(f) => unsafe {{ {s} }},\n        None => {s},\n    }}", .{ found, with, try g.missing(x, sig.ret) });
         if (g.idiomKind(sig.ret) == .none) return call;
         return g.print("let r = {s};\n    {s}", .{ call, try g.fromAbi(sig.ret, "r", .gives) });
     }
@@ -2256,6 +2288,14 @@ const Gen = struct {
     fn entry(g: *Gen, x: Unit.DeclId) Error!void {
         const f = g.d(x).kind.function;
         const n = try g.shortName(x);
+        if (f.found == .given) {
+            const params = try g.paramList(f.signature);
+            var said: std.ArrayList(u8) = .empty;
+            try g.docs(&said, g.d(x).doc, "");
+            const head = try std.mem.replaceOwned(u8, g.a, try g.print("({s}){s}", .{ params.decls, try g.ret(f.signature.ret) }), "crate::", "$crate::");
+            try said.print(g.a, "/// Exports `f` as it, like `{s}!(f);`.\n#[macro_export]\nmacro_rules! {s} {{\n    ($f:expr) => {{\n        #[unsafe(no_mangle)]\n        pub extern \"{s}\" fn {s}{s} {{\n            $f({s})\n        }}\n    }};\n}}\n\n", .{ n, n, try g.abi(f.signature.convention), try g.ident(f.found.given), head, params.names });
+            return g.put("", said.items);
+        }
         const gives = try std.mem.replaceOwned(u8, g.a, try g.ty(f.signature.ret), "crate::", "$crate::");
         const is_object = switch (g.resolved(f.signature.ret)) {
             .decl => |r| g.d(r).kind == .trait and g.d(r).kind.trait.dispatch == .object,

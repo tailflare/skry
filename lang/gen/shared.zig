@@ -57,7 +57,7 @@ pub fn written(u: *const Unit, d: Unit.Decl) bool {
 /// Whether it's only for the tool that makes it, like a function with code or a static with no type.
 pub fn made(u: *const Unit, d: Unit.Decl) bool {
     return switch (d.kind) {
-        .function => |f| f.found == .made or f.found == .entry,
+        .function => |f| f.found == .made or isGiven(f.found),
         .static => |s| s.found == .made or u.typeOf(s.type) == .void,
         else => false,
     };
@@ -84,7 +84,7 @@ pub fn isAny(u: *const Unit, d: Unit.DeclId) bool {
 pub fn isNamed(u: *const Unit, d: Unit.DeclId) bool {
     const x = u.decl(d);
     return x.generics.len == 0 and x.instance == null and switch (x.kind) {
-        .@"struct", .@"union", .bitfield, .@"enum", .thin => !isAny(u, d),
+        .@"struct", .@"union", .bitfield, .@"enum", .thin, .@"opaque" => !isAny(u, d),
         else => false,
     };
 }
@@ -397,7 +397,10 @@ fn key(a: Allocator, u: *const Unit, x: Unit.Decl, v: usize) Error![]const u8 {
         .@"enum", .error_set => |e| for (e.members) |m| try w.writeByte(if (m.only.contains(v)) '1' else '0'),
         .trait => |t| for (t.functions) |m| try w.writeByte(if (m.only.contains(v)) '1' else '0'),
         .table => |t| for (t.functions) |f| try w.writeByte(if (u.decl(f).only.contains(v)) '1' else '0'),
-        .function => |f| try foundKey(w, x, f.found, v),
+        .function => |f| if (f.found == .field) {
+            const at = u.decl(f.found.field.place).*;
+            try foundKey(w, at, at.kind.static.found, v);
+        } else try foundKey(w, x, f.found, v),
         .static => |s| try foundKey(w, x, s.found, v),
         else => {},
     }
@@ -410,8 +413,19 @@ fn foundKey(w: *std.Io.Writer, x: Unit.Decl, found: Unit.Found, v: usize) Error!
         .located => |i| for (x.attributes[i].args, 0..) |arg, j| {
             if (arg.when == null or arg.when.?.contains(v)) try w.print("{d},", .{j});
         },
-        .table, .made, .entry => {},
+        .table, .made, .entry, .given, .field => {},
     }
+}
+
+/// Whether whatever's built with it gives it, instead of it being found.
+pub fn isGiven(found: Unit.Found) bool {
+    return found == .entry or found == .given;
+}
+
+/// Whether the field with this `place` can be found on `v`.
+pub fn hasPlace(a: Allocator, u: *const Unit, place: Unit.DeclId, v: usize) Error!bool {
+    const x = u.decl(place);
+    return try attributeArgs(a, u, x.attributes[x.kind.static.found.located], v) != null;
 }
 
 /// The declarations it uses.
@@ -424,7 +438,10 @@ pub fn refsOf(a: Allocator, u: *const Unit, x: Unit.Decl, out: *std.ArrayList(Un
         .thin => |t| try typeRefs(a, u, t.backing, out),
         .alias => |t| try typeRefs(a, u, t, out),
         .constant => |k| try typeRefs(a, u, k.type, out),
-        .function => |f| try signatureRefs(a, u, f.signature, out),
+        .function => |f| {
+            try signatureRefs(a, u, f.signature, out);
+            if (f.found == .field) try out.append(a, f.found.field.place);
+        },
         .static => |s| try typeRefs(a, u, s.type, out),
         .trait => |t| {
             for (t.bases) |b| try typeRefs(a, u, b, out);

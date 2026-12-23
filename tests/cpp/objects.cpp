@@ -25,6 +25,7 @@ struct Api : Objects::Api::Interface {
 
 static Api exported_api;
 OBJECTS_API(exported_api);
+OBJECTS_TURNED([](float at, uint8_t turns) { return at + turns; })
 
 static int streams_dropped;
 
@@ -292,6 +293,7 @@ int main() {
     CHECK(api.version() == 3);
     CHECK(api.shape().area() == 1);
     CHECK(api.find("box") && !api.find("nothing"));
+    CHECK(Objects_turned(2, 3) == 5);
     CHECK(objects_api().self == &exported_api && objects_api().shape().area() == 1);
 
     Objects::Holder holder = { shape, {} };

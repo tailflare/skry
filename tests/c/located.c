@@ -61,6 +61,45 @@ static uintptr_t by_rva(void *context, const char *name, const Located_Rva *wher
     return *slot = (uintptr_t)sum;
 }
 
+/* What's at the start of a widget, as a game would have it. */
+typedef struct Widget {
+    uint32_t before[2];
+    float scale;
+    bool shown;
+    uint8_t bits;
+    struct Widget *parent;
+} Widget;
+
+static uintptr_t by_prop(void *context, const char *name, const Located_Prop *where, uintptr_t *slot) {
+    static const struct { const char *name; Skry_FieldPlace place; } places[] = {
+        { "scale", { .offset = offsetof(Widget, scale), .mask = 0 } }, { "shown", { .offset = offsetof(Widget, shown), .mask = 0 } }, { "bit", { .offset = offsetof(Widget, bits), .mask = 4 } },
+        { "inner", { .offset = offsetof(Widget, bits), .mask = 0 } }, { "parent", { .offset = offsetof(Widget, parent), .mask = 0 } },
+    };
+    (void)context, (void)name;
+    for (size_t i = 0; i < sizeof places / sizeof *places; i++)
+        if (!strcmp(places[i].name, where->name.ptr)) return *slot = (uintptr_t)&places[i].place;
+    *slot = 1;
+    return 0;
+}
+
+static void fields(void) {
+    Located_Prop_set_locator(NULL, by_prop);
+    Widget parent = { { 0, 0 }, 1.5f, true, 10, NULL };
+    Widget child = { { 0, 0 }, 1.5f, true, 10, NULL };
+    Located_Widget *widget = (Located_Widget *)&child;
+    CHECK(Located_Widget_scale(widget) == 1.5f && Located_Widget_shown(widget) && !Located_Widget_solid(widget));
+    Located_Widget_scale_set(widget, 4);
+    Located_Widget_shown_set(widget, false);
+    Located_Widget_solid_set(widget, true);
+    CHECK(child.scale == 4 && !child.shown && child.bits == 14);
+    Located_Widget_solid_set(widget, false);
+    CHECK(child.bits == 10);
+    Located_Widget_parent_set(widget, (Located_Thing *)&parent);
+    CHECK(child.parent == &parent && Located_Thing_scale(Located_Widget_parent(widget)) == 1.5f);
+    CHECK((void *)Located_Widget_inner(widget) == &child.bits);
+    CHECK(!Located_Widget_lost(widget) && !Located_Widget_lost_place());
+}
+
 int main(void) {
     Located_Sig_set_locator(&looked, by_sig);
     Located_Rva_set_locator(NULL, by_rva);
@@ -88,6 +127,8 @@ int main(void) {
     CHECK(Located_Missing_instance_find() == NULL && Located_Missing_instance() == NULL);
 
     CHECK(Located_sum(3, 1, 2, 3) == 6);
+
+    fields();
 
     if (!failed) puts("ok");
     return failed;

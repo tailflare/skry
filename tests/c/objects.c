@@ -51,6 +51,9 @@ static const Objects_Api_Table api_table = { .version = api_version, .shape = ap
 static int exported_api;
 OBJECTS_API(&exported_api, &api_table)
 
+static float turned(float at, uint8_t turns) { return at + turns; }
+OBJECTS_TURNED(turned)
+
 /* A bus keeping the handler it's given, and dropping it when another comes. */
 typedef struct Bus {
     Skry_Fn_1u32bool handler;
@@ -242,6 +245,7 @@ int main(void) {
     CHECK(Objects_Shape_area(Objects_Api_shape(api)) == 1);
     CHECK(Objects_Api_find(api, "box").table != NULL);
     CHECK(Objects_Api_find(api, "nothing").table == NULL);
+    CHECK(Objects_turned(2, 3) == 5);
     CHECK(objects_api().self == &exported_api && objects_api().table == &api_table);
 
     Objects_Holder holder = { shape, { 0 } };

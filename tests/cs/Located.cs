@@ -69,6 +69,56 @@ static unsafe class Test
         return *slot = (nint)(delegate* unmanaged[Cdecl]<int, int>)&Twice;
     }
 
+    /// What's at the start of a widget, as a game would have it.
+    struct Raw
+    {
+        public ulong before;
+        public float scale;
+        public byte shown, bits;
+        public Raw* parent;
+    }
+
+    static readonly Skry.FieldPlace* places = (Skry.FieldPlace*)NativeMemory.AllocZeroed((nuint)(5 * sizeof(Skry.FieldPlace)));
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static nint ByProp(void* context, byte* name, PropLocator* where, nint* slot)
+    {
+        var i = Array.IndexOf(new[] { "scale", "shown", "bit", "parent", "inner" }, where->name.ToString());
+        if (i < 0)
+        {
+            *slot = 1;
+            return 0;
+        }
+        return *slot = (nint)(places + i);
+    }
+
+    static void Fields()
+    {
+        var raw = (Raw*)NativeMemory.AllocZeroed((nuint)(2 * sizeof(Raw)));
+        *raw = new Raw { before = 0, scale = 1.5f, shown = 1, bits = 10 };
+        raw[1] = *raw;
+        var at = (byte*)raw;
+        places[0].offset = (uint)((byte*)&raw->scale - at);
+        places[1].offset = (uint)(&raw->shown - at);
+        places[2].offset = (uint)(&raw->bits - at);
+        places[2].mask = 4;
+        places[3].offset = (uint)((byte*)&raw->parent - at);
+        places[4].offset = places[2].offset;
+        PropLocator.SetLocator(null, &ByProp);
+        var widget = (Widget*)raw;
+        Check(widget->scale() == 1.5f && widget->shown() && !widget->solid(), "its fields");
+        widget->scale_set(4);
+        widget->shown_set(false);
+        widget->solid_set(true);
+        Check(raw->scale == 4 && raw->shown == 0 && raw->bits == 14, "its fields as set");
+        widget->solid_set(false);
+        Check(raw->bits == 10, "its other bits");
+        widget->parent_set((Thing*)(raw + 1));
+        Check(raw->parent == raw + 1 && widget->parent()->scale() == 1.5f, "its parent");
+        Check((byte*)widget->inner() == &raw->bits, "what's in it");
+        Check(widget->lost() == null && Widget.lost_place() == null, "a field that isn't there");
+    }
+
     static int Main()
     {
         data[1] = 7;
@@ -94,6 +144,7 @@ static unsafe class Test
         Check(Located.Missing.instance_find() == null && Located.Missing.instance() == null, "no manager");
         Check(Located.Globals.sum_find() == (nint)(delegate* unmanaged[Cdecl]<void>)&SumStandIn, "sum");
         Check((nint)Located.Globals.named_find() == (nint)(delegate* unmanaged[Cdecl]<int, int>)&Twice, "named");
+        Fields();
         return 0;
     }
 }

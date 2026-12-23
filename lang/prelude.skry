@@ -67,6 +67,17 @@ attribute Fastcall {}
 [On(fn, method, trait, alias)]
 attribute Vectorcall {}
 
+// Fields
+
+/// Where an opaque's field is. It's what an attribute that `Locates` one finds.
+struct FieldPlace {
+    /// In bytes, from the opaque's start.
+    offset: u32,
+
+    /// Its bit, for a `bool` that's only one, or 0.
+    mask: u8,
+}
+
 // Tables
 
 /// A COM interface's id. Makes the trait a COM interface.

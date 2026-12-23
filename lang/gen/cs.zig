@@ -28,7 +28,7 @@ pub fn write(a: Allocator, given: *const Unit, options: Options, w: *Writer, not
     try g.findWriters();
     try w.writeAll(if (options.skry) skry_file else unit_head);
     for (u.decls, 0..) |x, i| if (g.written(x)) try g.writeDecl(id(i));
-    if (!options.skry) for (u.decls, 0..) |x, i| if (x.kind == .function and x.kind.function.found == .entry and u.files[x.source.file].library == null) try g.entry(id(i));
+    if (!options.skry) for (u.decls, 0..) |x, i| if (x.kind == .function and shared.isGiven(x.kind.function.found) and u.files[x.source.file].library == null) try g.entry(id(i));
     try g.finish(w);
 }
 
@@ -46,7 +46,7 @@ fn owners(a: Allocator, u: *const Unit) Allocator.Error![]?Unit.DeclId {
     const out = try a.alloc(?Unit.DeclId, u.decls.len);
     for (out, u.decls) |*o, x| {
         const member = switch (x.kind) {
-            .function => |f| f.found != .table and f.found != .entry,
+            .function => |f| f.found != .table and !shared.isGiven(f.found),
             .static => true,
             else => false,
         };
@@ -1991,6 +1991,7 @@ const Gen = struct {
         const f = g.d(x).kind.function;
         const n = try g.ident(shared.lastName(g.d(x).name));
         const r = f.signature.ret;
+        if (f.found == .given) return g.givenFn(x, n, f);
         const is_object = switch (g.resolved(r)) {
             .decl => |rd| g.d(rd).kind == .trait and g.d(rd).kind.trait.dispatch == .object and g.implementable(rd),
             else => false,
@@ -2004,6 +2005,22 @@ const Gen = struct {
         try g.docs(&out, g.d(x).doc, "    ");
         try out.print(g.a, "    public static partial {s} {s}();\n\n    [{s}(EntryPoint = {s}{s})]\n    static {s} {s}_export() => {s};\n}}\n\n", .{
             partial_type, n, ucs, try quoted(g.a, f.found.entry), convs, try g.ty(r), n, made,
+        });
+        const sp = try g.space((try g.place(x)).ns);
+        try sp.types.appendSlice(g.a, out.items);
+    }
+
+    /// Writes a partial function for the code to write, and its export.
+    fn givenFn(g: *Gen, x: Unit.DeclId, n: []const u8, f: Unit.Function) Error!void {
+        const c = try g.conv(f.signature.convention);
+        const convs = if (c.len == 0) "" else try g.print(", CallConvs = new[] {{ typeof(global::System.Runtime.CompilerServices.CallConv{s}) }}", .{c});
+        const params = try g.paramList(f.signature);
+        const ret = try g.ty(f.signature.ret);
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(g.a, "/// What a binary built with this gives whoever loads it.\npublic static unsafe partial class Entry\n{\n");
+        try g.docs(&out, g.d(x).doc, "    ");
+        try out.print(g.a, "    public static partial {s} {s}({s});\n\n    [{s}(EntryPoint = {s}{s})]\n    static {s} {s}_export({s}) => {s}({s});\n}}\n\n", .{
+            ret, n, params.decls, ucs, try quoted(g.a, f.found.given), convs, ret, n, params.decls, n, params.names,
         });
         const sp = try g.space((try g.place(x)).ns);
         try sp.types.appendSlice(g.a, out.items);
@@ -2844,7 +2861,7 @@ const Gen = struct {
                     .call = try g.print("{s}.Find({s}_slot, {s}u8, {s}_where)", .{ by, n, try quoted(g.a, g.d(x).name), n }),
                 };
             },
-            .table, .made, .entry => unreachable,
+            .table, .made, .entry, .given, .field => unreachable,
         }
     }
 
@@ -2897,6 +2914,7 @@ const Gen = struct {
         const n = try g.nameIn(x);
         const owner = g.owners[@backingInt(x)];
         const this = owner != null and hasThis(sig);
+        if (found == .field) return g.fieldOn(x, sig, found.field, v);
         var out: std.ArrayList(u8) = .empty;
         const linked = g.options.linked.has(g.u, found) and !sig.variadic;
         if (linked) {
@@ -2928,6 +2946,31 @@ const Gen = struct {
         const head = if (this) "public" else "public static";
         try out.print(g.a, "\n{s} {s} {s}({s}){s}\n", .{ head, wr.gives, n, wr.decls, try g.idiomGives(sig, wr, call, before, 0) });
         try out.appendSlice(g.a, try g.stringsOverload(head, if (this) "this." else try g.print("{s}.", .{if (owner) |o| try g.path(o) else try g.globals((try g.place(x)).ns)}), n, wr, 0));
+        return out.items;
+    }
+
+    /// Writes what gets or sets an opaque's field.
+    fn fieldOn(g: *Gen, x: Unit.DeclId, sig: Unit.Signature, access: Unit.Access, v: usize) Error!?[]const u8 {
+        if (!try shared.hasPlace(g.a, g.u, access.place, v)) return null;
+        const n = try g.nameIn(x);
+        const on = g.owners[@backingInt(access.place)].?;
+        const t = if (access.does == .sets) sig.params[1].type else sig.ret;
+        const wr = try g.writtenOf(sig, 1, null, true);
+        const args = std.mem.trimStart(u8, wr.passed, ", ");
+        const is_bool = g.resolved(t) == .bool;
+        const at = try g.print("(({s}*)((byte*)" ++ unsafe_ ++ ".AsPointer(ref this) + f->offset))", .{if (is_bool) "byte" else try g.ty(t)});
+        const call = if (access.does == .points)
+            try g.print("({s})((byte*)" ++ unsafe_ ++ ".AsPointer(ref this) + f->offset)", .{try g.ty(t)})
+        else if (access.does != .sets)
+            (if (is_bool) try g.print("((*{s} & (f->mask != 0 ? f->mask : 0xFF)) != 0)", .{at}) else try g.print("*{s}", .{at}))
+        else if (is_bool)
+            try g.print("*{s} = (byte)(f->mask == 0 ? ({s} ? 1 : 0) : {s} ? *{s} | f->mask : *{s} & ~f->mask)", .{ at, args, args, at, at })
+        else
+            try g.print("*{s} = {s}", .{ at, args });
+        const before = try g.print("var f = {s}.{s}();\nif (f == null) {s}\n", .{ try g.path(on), try g.nameIn(access.place), try g.missing(x, sig) });
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(g.a, "\npublic {s} {s}({s}){s}\n", .{ wr.gives, n, wr.decls, try g.idiomGives(sig, wr, .{ .call = call }, before, 0) });
+        try out.appendSlice(g.a, try g.stringsOverload("public", "this.", n, wr, 0));
         return out.items;
     }
 

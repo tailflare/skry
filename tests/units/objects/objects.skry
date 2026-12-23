@@ -10,6 +10,9 @@ trait Api { static fn version() u32; fn shape() Shape; fn find(name: cstring) ?S
 /// What a binary built with this gives whoever loads it.
 [EntryPoint("objects_api")] fn api() Api;
 
+/// Turns `at` by `turns`. The code gives it.
+fn turned(at: f32, turns: u8) f32;
+
 struct Holder { shape: Shape, maybe: ?Solid }
 
 /// Owned, so whoever gets one drops it.

@@ -440,8 +440,30 @@ pub const Found = union(enum) {
     /// Nothing to find, a tool makes it. Generators skip it.
     made,
 
+    /// It gets or sets an opaque's field.
+    field: Access,
+
     /// The binary's own, exported as this name. Generators write how to give it.
     entry: []const u8,
+
+    /// The binary's own function, exported as this name. Generators write how to give it.
+    given: []const u8,
+};
+
+/// How a function reaches an opaque's field.
+pub const Access = struct {
+    /// The static with the field's `FieldPlace`.
+    place: DeclId,
+
+    does: enum {
+        gets,
+
+        /// From its second parameter.
+        sets,
+
+        /// Gives a pointer to it, for an opaque in an opaque.
+        points,
+    },
 };
 
 /// A `[Loads(loader)]` namespace. Its functions are looked up by name.
@@ -483,7 +505,7 @@ pub const Static = struct {
     /// What it starts as. Null if it's found.
     default: ?Value = null,
 
-    /// A struct's `instance`, the one there is: `X()` is where it's found, null if it isn't.
+    /// A struct's `instance` or a field's place: `X()` is where it's found, null if it isn't.
     instance: bool = false,
 };
 

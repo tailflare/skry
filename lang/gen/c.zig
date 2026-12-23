@@ -72,7 +72,7 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     // After every type, as they're measured
     for (u.decls, 0..) |d, i| if (g.written(d) and shapedBy(g.u, d) != null) try g.perVariant(id(i), {}, Gen.shapeOn);
     for (u.decls, 0..) |d, i| if (u.files[d.source.file].library == null) switch (d.kind) {
-        .function => |f| if (f.found == .entry) try g.entry(id(i), f),
+        .function => |f| if (shared.isGiven(f.found)) try g.entry(id(i), f),
         else => {},
     };
 }
@@ -591,10 +591,17 @@ const Gen = struct {
     /// An entry, as a macro exporting it: `T_MAIN(self, &table)` for a trait, else `T_MAIN(value)`.
     fn entry(g: *Gen, d: Unit.DeclId, f: Unit.Function) Error!void {
         const sig = f.signature;
-        if (sig.params.len > 0 or sig.variadic) return g.unsupported("an entry takes nothing");
         const x = g.u.decl(d);
         const macro = try std.ascii.allocUpperString(g.a, x.name);
         std.mem.replaceScalar(u8, macro, '.', '_');
+        if (f.found == .given) {
+            const sc = try g.enter();
+            defer g.leave(sc);
+            try sc.reserve("skry_f");
+            const names = try g.paramNames(sig);
+            const named = try std.fmt.allocPrint(g.a, "{s}{s}", .{ convention(sig.convention), f.found.given });
+            return g.w.print("/* Exports skry_f as it. */\n#define {s}(skry_f) SKRY_ENTRY {s} {{ {s}(skry_f)({s}); }}\n\n", .{ macro, try g.function(plain(sig), named, true, null, names), g.returns(sig.ret), try g.args(names) });
+        }
         const head = try g.declare(sig.ret, try std.fmt.allocPrint(g.a, "{s}{s}(void)", .{ convention(sig.convention), f.found.entry }), "");
         const object = switch (g.resolved(sig.ret)) {
             .decl => |t| g.u.decl(t).kind == .trait and g.u.decl(t).kind.trait.dispatch == .object,
@@ -817,19 +824,24 @@ const Gen = struct {
                 try g.needWhole(k.type, &seen);
             },
             .function => |f| switch (f.found) {
-                .table, .made, .entry => unreachable,
+                .table, .made, .entry, .given => unreachable,
                 .located => |at| {
                     try g.needSignature(f.signature);
                     try g.emit(x.attributes[at].decl);
                 },
                 .@"export" => try g.needSignature(f.signature),
+                .field => |at| {
+                    try g.needSignature(f.signature);
+                    try g.need(g.decl(at.place).kind.static.type, true);
+                    try g.emit(at.place);
+                },
             },
             .static => |s| {
                 try g.need(s.type, false);
                 switch (s.found) {
                     .located => |at| try g.emit(x.attributes[at].decl),
                     .@"export" => {},
-                    .table, .made, .entry => unreachable,
+                    .table, .made, .entry, .given, .field => unreachable,
                 }
             },
             .attribute => |a| if (a.isLocator()) for (a.fields) |f| if (f.type) |t| try g.need(t, true),
@@ -992,7 +1004,7 @@ const Gen = struct {
                     .call = try std.fmt.allocPrint(g.a, "{s}_slot(&slot, {s}, &{s})", .{ by, try quoted(g.a, g.decl(d).name), values }),
                 };
             },
-            .table, .made, .entry => unreachable,
+            .table, .made, .entry, .given, .field => unreachable,
         }
     }
 
@@ -1036,9 +1048,37 @@ const Gen = struct {
         return std.fmt.allocPrint(g.a, "{{ .kind = Skry_ValueKind_{s}, .size = sizeof({s}), .alignment = SKRY_ALIGNOF({s}) }}", .{ kind, named, named });
     }
 
+    /// Writes what gets or sets an opaque's field.
+    fn fieldOn(g: *Gen, d: Unit.DeclId, sig: Unit.Signature, access: Unit.Access, v: usize) Error!?[]const u8 {
+        if (!try shared.hasPlace(g.a, g.u, access.place, v)) return null;
+        const sc = try g.enter();
+        defer g.leave(sc);
+        for ([_][]const u8{ "f", "at", "none" }) |n| try sc.reserve(n);
+        const names = try g.paramNames(sig);
+        const t = if (access.does == .sets) sig.params[1].type else sig.ret;
+        const is_bool = g.typeOf(t) == .bool;
+        const at = if (is_bool) "uint8_t *at" else try g.pointer(t, false, false, "at", "");
+        if (access.does == .points) return try std.fmt.allocPrint(g.a, "static inline {s} {{\n    const Skry_FieldPlace *f = {s}();\n    if (!f) {s}\n    return ({s})((uint8_t *){s} + f->offset);\n}}\n", .{
+            try g.function(plain(sig), try g.name(d), true, null, names), try g.name(access.place), try g.missing(d, sig.ret), try g.declare(t, "", ""), names[0],
+        });
+        const does = if (access.does != .sets)
+            (if (is_bool) "return (*at & (f->mask ? f->mask : 0xFF)) != 0;" else "return *at;")
+        else if (is_bool)
+            try std.fmt.allocPrint(g.a, "*at = (uint8_t)(!f->mask ? {s} : {s} ? *at | f->mask : *at & ~f->mask);", .{ names[1], names[1] })
+        else
+            try std.fmt.allocPrint(g.a, "*at = {s};", .{names[1]});
+        return try std.fmt.allocPrint(g.a, "static inline {s} {{\n    const Skry_FieldPlace *f = {s}();\n    if (!f) {s}\n    {s} = ({s})((uint8_t *){s} + f->offset);\n    {s}\n}}\n", .{
+            try g.function(plain(sig), try g.name(d), true, null, names),         try g.name(access.place),
+            try g.missing(d, sig.ret),                                            at,
+            if (is_bool) "uint8_t *" else try g.pointer(t, false, false, "", ""), names[0],
+            does,
+        });
+    }
+
     /// Writes `X_fn`, `X_find` and `X` for a function.
     fn functionOn(g: *Gen, d: Unit.DeclId, context: struct { Unit.Signature, Unit.Found }, v: usize) Error!?[]const u8 {
         const sig, const found = context;
+        if (found == .field) return g.fieldOn(d, sig, found.field, v);
         const n = try g.name(d);
         var out: std.Io.Writer.Allocating = .init(g.a);
         const w = &out.writer;

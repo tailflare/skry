@@ -958,7 +958,8 @@ fn resolve(u: *Unit, d: U.DeclId, found: U.Found) !usize {
             const at = locator.locate(.from(u), u.unit.decl(d).name, i);
             return if (at == 0) error.Missing else at;
         },
-        .table, .made, .entry => return error.Unsupported,
+        // A field has no code to call, only its `place`
+        .table, .made, .entry, .given, .field => return error.Unsupported,
     }
 }
 

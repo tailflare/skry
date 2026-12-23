@@ -497,6 +497,24 @@ const helpers =
     \\        return if (at > 1) at else 0;
     \\    }
     \\
+    \\    /// An opaque's field, from where it is in `this`.
+    \\    pub fn getField(comptime T: type, place: anytype, this: *anyopaque) T {
+    \\        const at = @as([*]u8, @ptrCast(this)) + place.offset;
+    \\        if (T == bool) return at[0] & (if (place.mask != 0) place.mask else 0xFF) != 0;
+    \\        return @as(*align(1) const T, @ptrCast(at)).*;
+    \\    }
+    \\
+    \\    /// Where an opaque in an opaque is.
+    \\    pub fn atField(comptime T: type, place: anytype, this: *anyopaque) *T {
+    \\        return @ptrCast(@as([*]u8, @ptrCast(this)) + place.offset);
+    \\    }
+    \\
+    \\    /// Sets an opaque's field.
+    \\    pub fn setField(comptime T: type, place: anytype, this: *anyopaque, value: T) void {
+    \\        const at = @as([*]u8, @ptrCast(this)) + place.offset;
+    \\        if (T != bool) @as(*align(1) T, @ptrCast(at)).* = value else at[0] = if (place.mask == 0) @intFromBool(value) else if (value) at[0] | place.mask else at[0] & ~place.mask;
+    \\    }
+    \\
     \\    /// `x` as another type with the same layout.
     \\    pub fn cast(comptime To: type, x: anytype) To {
     \\        comptime std.debug.assert(@sizeOf(To) == @sizeOf(@TypeOf(x)) and @alignOf(To) == @alignOf(@TypeOf(x)));
@@ -911,7 +929,7 @@ const Gen = struct {
     fn hasNode(g: *Gen, d: Unit.DeclId) Error!bool {
         const x = g.decl(d);
         if (x.instance != null or g.inline_of[@backingInt(d)] != null or !g.owns(x.source.file)) return false;
-        if (x.kind == .function and x.kind.function.found == .entry) return true;
+        if (x.kind == .function and shared.isGiven(x.kind.function.found)) return true;
         if (x.generics.len == 0 and !shared.written(g.u, x.*)) return false;
         return switch (x.kind) {
             .attribute => |at| at.isLocator(),
@@ -925,8 +943,8 @@ const Gen = struct {
     fn findable(found: Unit.Found) bool {
         return switch (found) {
             .@"export" => true,
-            .located => true,
-            .table, .made, .entry => false,
+            .located, .field => true,
+            .table, .made, .entry, .given => false,
         };
     }
 
@@ -1092,7 +1110,7 @@ const Gen = struct {
             \\
             \\fn @"skry.typeOf"(comptime T: type) {s} {{
             \\    switch (@typeInfo(T)) {{
-            \\        .@"struct", .@"union", .@"enum" => if (@hasDecl(T, "skry_type")) return T.skry_type,
+            \\        .@"struct", .@"union", .@"enum", .@"opaque" => if (@hasDecl(T, "skry_type")) return T.skry_type,
             \\        else => {{}},
             \\    }}
             \\
@@ -1875,7 +1893,7 @@ const Gen = struct {
                     const by = try g.path(a.decl);
                     t.* = try g.print("skry.locate(&struct {{\n    var slot: usize = 0;\n}}.slot, \"{f}\", &@as({s}, {s}))", .{ std.zig.fmtString(x.name), by, where });
                 },
-                .table, .made, .entry => unreachable,
+                .table, .made, .entry, .given, .field => unreachable,
             }
         }
         const chosen = try g.select(d, texts);
@@ -1930,9 +1948,38 @@ const Gen = struct {
         return out.items;
     }
 
+    /// Writes what gets or sets an opaque's field.
+    fn fieldOf(g: *Gen, d: Unit.DeclId, f: Unit.Function, out: std.ArrayList(u8)) Error![]const u8 {
+        var o = out;
+        const sig = f.signature;
+        const access = f.found.field;
+        const sc = try g.enter();
+        defer g.leave(sc);
+        const tags = try g.tagParams(d);
+        const args = try g.tagArgs(access.place) orelse "";
+        const ps = try g.paramsOf(sig);
+        const how = switch (access.does) {
+            .gets => "skry.getField",
+            .sets => "skry.setField",
+            .points => "skry.atField",
+        };
+        const t = switch (access.does) {
+            .gets => sig.ret,
+            .sets => sig.params[1].type,
+            .points => shared.behind(g.u, sig.ret),
+        };
+        try o.print(g.a, "pub fn {s}({s}{s}{s}) {s} {{\n    if ({s}({s})) |@\"skry.f\"| return {s}({s}, @\"skry.f\", {s});\n    {s}\n}}\n\n", .{
+            try g.id(shared.lastName(g.decl(d).name)), tags, if (tags.len > 0) ", " else "", ps.declared,       try g.typeText(sig.ret),
+            try g.path(access.place),                  args, how,                            try g.typeText(t), ps.passed,
+            try g.missing(d, sig.ret),
+        });
+        return o.items;
+    }
+
     /// Writes `X_fn`, `X` and `X_find` for a function.
     fn function(g: *Gen, d: Unit.DeclId, f: Unit.Function, out: std.ArrayList(u8)) Error![]const u8 {
-        if (f.found == .entry) return g.entryOf(d, f, out);
+        if (shared.isGiven(f.found)) return g.entryOf(d, f, out);
+        if (f.found == .field) return g.fieldOf(d, f, out);
         var o = out;
         const n = shared.lastName(g.decl(d).name);
         const sig = f.signature;
@@ -2248,6 +2295,33 @@ const Gen = struct {
         var o = out;
         const sig = f.signature;
         const ret = try g.typeText(sig.ret);
+        const n = shared.lastName(g.decl(d).name);
+        if (f.found == .given) {
+            const sc = try g.enter();
+            defer g.leave(sc);
+            for ([_][]const u8{ "f", "S", "entry", "name", "Fn", "give" }) |taken| try sc.reserve(taken);
+            const ps = try g.paramsOf(sig);
+            try o.print(g.a,
+                \\pub const {s} = struct {{
+                \\    pub const name: [:0]const u8 = "{f}";
+                \\
+                \\    pub const Fn = *const {s};
+                \\
+                \\    /// Exports `f` as it, like `comptime {{ {s}.give({s}); }}`.
+                \\    pub fn give(comptime f: anytype) void {{
+                \\        const S = struct {{
+                \\            fn entry({s}) callconv({s}) {s} {{
+                \\                return f({s});
+                \\            }}
+                \\        }};
+                \\        @export(&S.entry, .{{ .name = name }});
+                \\    }}
+                \\}};
+                \\
+                \\
+            , .{ try g.id(n), std.zig.fmtString(f.found.given), try g.fnType(sig, null), n, n, ps.declared, convention(sig.convention), ret, ps.passed });
+            return o.items;
+        }
         try o.print(g.a,
             \\pub const {s} = struct {{
             \\    pub const name: [:0]const u8 = "{f}";

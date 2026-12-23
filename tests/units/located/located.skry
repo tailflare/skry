@@ -3,6 +3,7 @@ namespace Located;
 
 [Locates, On(fn, static, struct)] attribute Sig { pattern: string, offset: ?i32 }
 [Locates, On(fn, static)] attribute Rva { at: u64 }
+[Locates, On(field)] attribute Prop { name: string }
 [Locates, On(fn)] attribute Named { names: []string }
 
 [Sig("twice")] fn twice(n: i32) i32;
@@ -16,3 +17,20 @@ namespace Located;
 [Sig("no manager")] struct Missing { id: u32 }
 [Rva(x86: 0x10, 0x20)] fn sum(count: u32, ...) i32;
 [Named("first", "second")] fn named() i32;
+
+/// Its size isn't known, so its fields are found.
+opaque Thing {
+    /// How big it's drawn.
+    [Prop("scale")] scale: f32,
+    [Prop("shown")] shown: bool,
+    [Prop("bit")] solid: bool,
+}
+opaque Widget: Thing {
+    [Prop("parent")] parent: ?*Thing,
+    [Prop("inner")] inner: Thing,
+    [Prop("nowhere")] lost: ?*Thing,
+}
+
+/// How each `T` is found, an opaque.
+trait Finder<T> { fn find(by: fn(id: u32) ?*T, id: u32) ?*T; }
+trait Finders { fn of<T>() Finder<T>; }

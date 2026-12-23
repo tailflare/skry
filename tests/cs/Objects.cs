@@ -682,5 +682,6 @@ namespace Objects
     public static partial class Entry
     {
         public static partial Api api() => default;
+        public static partial float turned(float at_, byte turns) => at_ + turns;
     }
 }

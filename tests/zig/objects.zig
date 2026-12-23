@@ -47,8 +47,13 @@ const Exported = struct {
 
 var exported: Exported = .{};
 
+fn turned(at: f32, turns: u8) f32 {
+    return at + @as(f32, @floatFromInt(turns));
+}
+
 comptime {
     Objects.api.give(&exported);
+    Objects.turned.give(turned);
 }
 
 const Reader = struct {
@@ -480,6 +485,7 @@ pub fn main() !void {
     if (solid.asShape().area() != 96) return error.Base;
 
     const given = @extern(Objects.api.Fn, .{ .name = Objects.api.name })();
+    if (@extern(Objects.turned.Fn, .{ .name = Objects.turned.name })(2, 3) != 5) return error.Given;
     if (given.self != @as(*anyopaque, &exported) or given.shape().area() != 6 or given.find("none").table != null) return error.Entry;
 
     var reader: Reader = .{};

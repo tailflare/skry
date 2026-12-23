@@ -66,7 +66,58 @@ unsafe extern "C" fn by_rva(context: *mut c_void, name: *const c_char, at: *cons
     }
 }
 
+/// What's at the start of a widget, as a game would have it.
+#[repr(C)]
+struct Raw {
+    before: [u32; 2],
+    scale: f32,
+    shown: bool,
+    bits: u8,
+    parent: *mut Raw,
+}
+
+unsafe extern "C" fn by_prop(_: *mut c_void, _: *const c_char, at: *const Located::Prop, slot: *mut usize) -> usize {
+    use skry::FieldPlace;
+    use core::mem::offset_of;
+    static SCALE: FieldPlace = FieldPlace { offset: offset_of!(Raw, scale) as u32, mask: 0 };
+    static SHOWN: FieldPlace = FieldPlace { offset: offset_of!(Raw, shown) as u32, mask: 0 };
+    static BIT: FieldPlace = FieldPlace { offset: offset_of!(Raw, bits) as u32, mask: 4 };
+    static PARENT: FieldPlace = FieldPlace { offset: offset_of!(Raw, parent) as u32, mask: 0 };
+    static INNER: FieldPlace = FieldPlace { offset: offset_of!(Raw, bits) as u32, mask: 0 };
+    let found = match &*unsafe { &*at }.name {
+        "scale" => &raw const SCALE as usize,
+        "shown" => &raw const SHOWN as usize,
+        "bit" => &raw const BIT as usize,
+        "inner" => &raw const INNER as usize,
+        "parent" => &raw const PARENT as usize,
+        _ => 0,
+    };
+    unsafe { *slot = found.max(1) };
+    found
+}
+
+fn fields() {
+    unsafe { Located::Prop_set_locator(core::ptr::null_mut(), by_prop) };
+    let mut parent = Raw { before: [0; 2], scale: 1.5, shown: true, bits: 10, parent: core::ptr::null_mut() };
+    let mut child = Raw { before: [0; 2], scale: 1.5, shown: true, bits: 10, parent: core::ptr::null_mut() };
+    let widget = &raw mut child as *mut Located::Widget;
+    let widget = unsafe { &mut *widget };
+    assert!(widget.scale() == 1.5 && widget.shown() && !widget.solid());
+    widget.scale_set(4.0);
+    widget.shown_set(false);
+    widget.solid_set(true);
+    assert!(child.scale == 4.0 && !child.shown && child.bits == 14);
+    let widget = unsafe { &mut *(&raw mut child as *mut Located::Widget) };
+    widget.solid_set(false);
+    widget.parent_set(&raw mut parent as *mut Located::Thing);
+    assert!(child.bits == 10 && child.parent == &raw mut parent);
+    let widget = unsafe { &mut *(&raw mut child as *mut Located::Widget) };
+    assert!(widget.inner() as usize == &raw const child.bits as usize);
+    assert!(widget.lost().is_null() && Located::Widget::lost_place().is_none());
+}
+
 fn main() {
+    fields();
     unsafe {
         Located::Sig_set_locator(&raw const LOOKED as *mut c_void, by_sig);
         Located::Rva_set_locator(core::ptr::null_mut(), by_rva);

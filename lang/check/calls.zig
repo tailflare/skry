@@ -25,6 +25,14 @@ pub fn convention(c: *Checker, attrs: []const Unit.Attribute) Error!?Unit.Conven
     return out;
 }
 
+/// Whether `d` has an attribute saying where it is.
+pub fn isFound(c: *const Checker, d: Unit.Decl) bool {
+    return for (d.attributes) |a| {
+        const attr = c.decls.items[@backingInt(a.decl)];
+        if (attr.kind.attribute.locates or std.mem.eql(u8, attr.name, "Skry.Export") or std.mem.eql(u8, attr.name, "Skry.EntryPoint")) break true;
+    } else false;
+}
+
 /// Works out how a function or static is found.
 pub fn found(c: *Checker, d: Unit.Decl, in: ?Unit.DeclId, made: bool) Error!?Unit.Found {
     var out: ?Unit.Found = if (in) |t| .{ .table = t } else null;

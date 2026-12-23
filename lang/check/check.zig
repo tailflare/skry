@@ -179,6 +179,15 @@ pub const Pending = struct {
         /// The one instance of a struct that's found.
         instance: Unit.DeclId,
 
+        /// An opaque's field, as the function that gets it.
+        field: struct { item: *const Ast.Item, place: Unit.DeclId = undefined },
+
+        /// Where the field a function gets is.
+        field_place: Unit.DeclId,
+
+        /// What sets the field a function gets.
+        field_set: Unit.DeclId,
+
         /// A generic's instance, made from its template where it's first used.
         substitute: u32,
 
@@ -375,7 +384,7 @@ pub const Checker = struct {
         const has_functions = is_opaque or item.kind.container.keyword == .struct_;
         const generic = !is_opaque and item.kind.container.generics.len > 0;
         for (members) |*m| switch (m.kind) {
-            .field => if (is_opaque) try c.fail(file, m.at, "an opaque has no fields, only constants, statics and functions", .{}),
+            .field => if (is_opaque) try c.collectField(file, inside, m, of),
             .constant => _ = try c.add(.{ .item = m }, file, inside, &.{m.kind.constant.name}, m.at),
             .function, .static => {
                 if (!has_functions) {
@@ -389,13 +398,42 @@ pub const Checker = struct {
                 if (m.kind == .function) if (m.kind.function.default) |e| try c.fail(file, e.at, "only a trait's functions can have defaults", .{});
                 const id = try c.add(.{ .item = m }, file, inside, itemName(m).?, m.at);
                 if (m.kind == .static or m.kind.function.is_static) continue;
-                try c.this_of.put(c.a, id, of);
-                const got = try c.members.getOrPut(c.a, of);
-                if (!got.found_existing) got.value_ptr.* = .empty;
-                try got.value_ptr.append(c.a, id);
+                try c.addMember(of, id);
             },
             else => try c.fail(file, m.at, "only fields, constants, statics and functions can go in a struct", .{}),
         };
+    }
+
+    /// An opaque's field, as functions that get and set it and a static with where it is.
+    fn collectField(c: *Checker, file: u32, inside: Scope, m: *const Ast.Item, of: Unit.DeclId) Error!void {
+        const name = m.kind.field.name;
+        const count = c.decls.items.len;
+        const get = try c.add(.{ .field = .{ .item = m } }, file, inside, &.{name}, m.at);
+        // Declared twice, which has failed already
+        if (@backingInt(get) != count) return;
+        const place_ = try c.add(.{ .field_place = get }, file, inside, &.{try std.fmt.allocPrint(c.a, "{s}_place", .{name})}, m.at);
+        c.pending.items[@backingInt(get)].item.field.place = place_;
+        try c.addMember(of, get);
+    }
+
+    /// Adds what sets the field that function `id` gets, unless it's an opaque in the opaque.
+    fn addSet(c: *Checker, id: Unit.DeclId) Error!void {
+        const d = c.decls.items[@backingInt(id)];
+        const p = c.pending.items[@backingInt(id)];
+        if (p.item != .field or d.kind.function.found.field.does != .gets) return;
+        const m = p.item.field.item;
+        var inside = p.scope;
+        inside.path = inside.path[0 .. inside.path.len - 1];
+        const set = try c.add(.{ .field_set = id }, p.file, inside, &.{try std.fmt.allocPrint(c.a, "{s}_set", .{m.kind.field.name})}, m.at);
+        try c.addMember(c.this_of.get(id).?, set);
+    }
+
+    /// Makes `id` one of `of`'s functions that take `this`.
+    fn addMember(c: *Checker, of: Unit.DeclId, id: Unit.DeclId) Error!void {
+        try c.this_of.put(c.a, id, of);
+        const got = try c.members.getOrPut(c.a, of);
+        if (!got.found_existing) got.value_ptr.* = .empty;
+        try got.value_ptr.append(c.a, id);
     }
 
     /// Gives each struct and opaque its base's functions that take `this`, taking it instead, unless it has one of that name.
@@ -442,10 +480,7 @@ pub const Checker = struct {
             try c.mark(d.visibility, p.file, full);
             try c.pending.append(c.a, c.pending.items[@backingInt(m)]);
             try c.decls.append(c.a, made);
-            try c.this_of.put(c.a, copy, id);
-            const got = try c.members.getOrPut(c.a, id);
-            if (!got.found_existing) got.value_ptr.* = .empty;
-            try got.value_ptr.append(c.a, copy);
+            try c.addMember(id, copy);
         }
     }
 
@@ -687,6 +722,19 @@ pub const Checker = struct {
                 if (found) |f| lowered.list = d.attributes[f.located..][0..1];
                 c.decls.items[@backingInt(id)].doc = "The one there is.";
             },
+            .field => |f| {
+                lowered = try attributes.lower(c, pending.file, pending.scope, f.item.attributes, .field, pending.scope.only);
+                c.decls.items[@backingInt(id)].doc = f.item.doc;
+            },
+            .field_place, .field_set => |of| {
+                try c.lower(of);
+                const d = c.decls.items[@backingInt(of)];
+                lowered.only = d.only;
+                if (pending.item == .field_place) for (d.attributes, 0..) |a, i| if (c.finds(a)) {
+                    lowered.list = d.attributes[i..][0..1];
+                    break;
+                };
+            },
             .inline_container, .table => {},
             .substitute, .imported => unreachable,
         }
@@ -704,6 +752,7 @@ pub const Checker = struct {
         c.decls.items[@backingInt(id)].kind = kind;
         c.pending.items[@backingInt(id)].state = .done;
         try c.addInstance(id);
+        try c.addSet(id);
     }
 
     /// Adds `S.instance` for a struct that's found.
@@ -711,12 +760,70 @@ pub const Checker = struct {
         const d = c.decls.items[@backingInt(id)];
         if (d.kind != .@"struct" or d.instance != null) return;
         const a = for (d.attributes) |a| {
-            if (c.decls.items[@backingInt(a.decl)].kind.attribute.locates) break a;
+            if (c.finds(a)) break a;
         } else return;
         if (d.generics.len > 0) return c.fail(a.source.file, a.source.at, "{s} is generic, so it needs its arguments", .{d.name});
         for (d.kind.@"struct".fields) |f| if (std.mem.eql(u8, f.name, "instance")) return c.fail(f.source.file, f.source.at, "{s}.instance is where the one there is is found, so a field can't have its name", .{d.name});
         const p = c.pending.items[@backingInt(id)];
         _ = try c.add(.{ .instance = id }, p.file, p.scope, &.{"instance"}, a.source.at);
+    }
+
+    /// Whether `a` finds what it's on.
+    fn finds(c: *const Checker, a: Unit.Attribute) bool {
+        return c.decls.items[@backingInt(a.decl)].kind.attribute.locates;
+    }
+
+    fn isOpaque(c: *Checker, t: Unit.TypeId) bool {
+        return switch (c.resolved(t)) {
+            .decl => |d| c.decls.items[@backingInt(d)].kind == .@"opaque",
+            else => false,
+        };
+    }
+
+    /// The function that gets or sets the opaque's field `m`, or the static with where it is.
+    fn fieldKind(c: *Checker, p: Pending, m: *const Ast.Item, item: Pending.Item) Error!Unit.Decl.Kind {
+        const f = m.kind.field;
+        const place_ = switch (item) {
+            .field => |x| x.place,
+            .field_place => return .{ .static = .{ .type = try c.intern(.{ .decl = c.by_name.get("Skry.FieldPlace").? }), .found = .{ .located = 0 }, .instance = true } },
+            .field_set => |of| c.pending.items[@backingInt(of)].item.field.place,
+            else => unreachable,
+        };
+        const t = f.type orelse {
+            try c.fail(p.file, m.at, "{s} needs a type, like {s}: u32", .{ f.name, f.name });
+            return error.CheckFailed;
+        };
+        const sets = item == .field_set;
+        if (!sets) {
+            if (f.default) |e| try c.fail(p.file, e.at, "an opaque's field can't have a default", .{});
+            if (f.width != null or f.bits != null) try c.fail(p.file, m.at, "an opaque's field can't have a width", .{});
+            for (c.declAttributes()) |a| {
+                if (c.finds(a)) break;
+            } else {
+                try c.fail(p.file, m.at, "an opaque's field has to be found, by an attribute that Locates", .{});
+                return error.CheckFailed;
+            }
+        }
+        var sig = try c.signature(p, &.{}, false, t, .c);
+        var does: @FieldType(Unit.Access, "does") = if (sets) .sets else .gets;
+        if (c.isOpaque(sig.ret)) {
+            sig.ret = try c.pointerTo(sig.ret, false);
+            does = .points;
+        }
+        const plain = switch (c.resolved(sig.ret)) {
+            .optional => |x| c.resolved(x),
+            else => |x| x,
+        };
+        switch (plain) {
+            .array => try c.fail(p.file, t.at, "an opaque's field can't be an array, only a struct with one", .{}),
+            .void => try c.fail(p.file, t.at, "a field isn't void", .{}),
+            .decl => |d| if (c.decls.items[@backingInt(d)].kind == .@"opaque") try c.fail(p.file, t.at, "an opaque in an opaque can't be optional", .{}),
+            // Setting one would leave it pointing at what's only lent
+            .string, .slice, .function, .error_union => try c.fail(p.file, t.at, "an opaque's field can't be a string, slice, fn or error, as those are laid out as Skry's own", .{}),
+            else => {},
+        }
+        if (sets) sig = .{ .params = try c.a.dupe(Unit.Param, &.{.{ .name = "value", .type = sig.ret }}), .ret = try c.intern(.void) };
+        return .{ .function = .{ .signature = try c.withThis(p, sig, c.this_of.get(c.current).?), .found = .{ .field = .{ .place = place_, .does = does } } } };
     }
 
     /// Whether `t` is a `name`, an optional one or a list.
@@ -825,6 +932,8 @@ pub const Checker = struct {
             .inline_container => |x| return c.container(p, x.container),
             .table => |a| return calls.table(c, p, a),
             .instance => |of| return .{ .static = .{ .type = try c.intern(.{ .decl = of }), .found = .{ .located = 0 }, .instance = true } },
+            .field => |f| return c.fieldKind(p, f.item, p.item),
+            .field_place, .field_set => |of| return c.fieldKind(p, c.pending.items[@backingInt(of)].item.field.item, p.item),
             .substitute, .imported => unreachable,
         };
         return switch (item.kind) {
@@ -846,7 +955,14 @@ pub const Checker = struct {
                     break :sig if (c.this_of.get(c.current)) |of| try c.withThis(p, sig, of) else sig;
                 },
                 .found = found: {
-                    const found = try calls.found(c, c.decls.items[@backingInt(c.current)], p.scope.table, x.code != null) orelse undefined;
+                    const d = c.decls.items[@backingInt(c.current)];
+                    if (x.code == null and p.scope.table == null and !calls.isFound(c, d)) {
+                        const symbol = try c.a.dupe(u8, d.name);
+                        std.mem.replaceScalar(u8, symbol, '.', '_');
+                        if (x.variadic) try c.fail(p.file, d.source.at, "a function the code gives can't be variadic", .{});
+                        break :found .{ .given = symbol };
+                    }
+                    const found = try calls.found(c, d, p.scope.table, x.code != null) orelse undefined;
                     if (found == .entry and (x.params.len > 0 or x.variadic)) try c.fail(p.file, c.decls.items[@backingInt(c.current)].source.at, "an entry takes nothing", .{});
                     break :found found;
                 },
@@ -919,6 +1035,7 @@ pub const Checker = struct {
             }
             if (f.bits != null) try c.fail(p.file, m.at, "write an inline bitfield like `name: bitfield: u32 {{ ... }}`", .{});
             const lowered = try attributes.lower(c, p.file, p.scope, m.attributes, .field, c.here());
+            for (lowered.list) |a| if (c.finds(a)) try c.fail(a.source.file, a.source.at, "only an opaque's field can be found, as {s}'s size is known", .{c.decls.items[@backingInt(c.current)].name});
             var only = lowered.only;
             // With an offset on only some variants, the field's only on those
             if (c.attributeNamed(lowered.list, "Skry.Offset")) |a| {
@@ -1319,7 +1436,7 @@ pub const Checker = struct {
         const id = try c.lookup(p.file, p.scope, at, path) orelse return c.intern(.void);
         const is_type = switch (c.pending.items[@backingInt(id)].item) {
             .inline_container, .substitute => true,
-            .table, .instance => false,
+            .table, .instance, .field, .field_place, .field_set => false,
             .imported => switch (c.decls.items[@backingInt(id)].kind) {
                 .constant, .function, .static, .attribute, .table => false,
                 else => true,

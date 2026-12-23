@@ -70,6 +70,7 @@ impl Objects::ApiInterface for Service {
 static SERVICE: Service = Service;
 
 objects::api!(SERVICE);
+objects::turned!((|at: f32, turns: u8| at + turns as f32));
 
 /// A handler a bus holds.
 struct Held(Objects::Handler);
@@ -514,6 +515,7 @@ fn main() {
     assert!(!api.find(c"box".as_ptr()).is_null());
     assert!(api.find(c"nothing".as_ptr()).is_null());
     // The entry gives the same object
+    assert!(Objects_turned(2.0, 3) == 5.0);
     let entry = objects_api();
     assert!(entry.this == api.this && entry.version() == 3);
 

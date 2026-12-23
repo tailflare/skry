@@ -241,11 +241,52 @@ test "a struct's or opaque's functions take it as this, unless static, and its b
     try testing.expect(c.decl("Transform.name").source.at != c.decl("Component.name").source.at);
     try testing.expect(c.decl("Transform").kind.@"opaque".base != null);
 
-    try fails("opaque A { x: u32 }", "an opaque has no fields");
     try fails("struct S { x: u32 }\nopaque A: S {}", "an opaque's base has to be an opaque");
     try fails("union U { a: u32, [Export(\"e.dll\")] fn f() void; }", "only a struct or opaque can have functions");
     try fails("struct W<T> { x: T, [Export(\"e.dll\")] fn f() void; }", "a generic struct can't have functions");
     try fails("opaque A { [Export(\"e.dll\")] fn f(this: u32) void; }", "can't have that name");
+}
+
+test "a function that says nothing of where it is, given by the code" {
+    var c = try ok("namespace A.B;\nfn turn(by: f32) f32;\nfn made() f32 js { 1 }\nopaque T { fn size() f32; }");
+    defer c.deinit();
+    try testing.expectEqualStrings("A_B_turn", c.decl("A.B.turn").kind.function.found.given);
+    try testing.expectEqualStrings("A_B_T_size", c.decl("A.B.T.size").kind.function.found.given);
+    try testing.expectEqual(1, c.decl("A.B.T.size").kind.function.signature.params.len);
+    try testing.expect(c.decl("A.B.made").kind.function.found == .made);
+    try fails("fn f(n: u32, ...) void;", "can't be variadic");
+}
+
+test "an opaque's located fields, as functions and where they are" {
+    const find = "[Locates, On(field, struct)] attribute Find { by: string }\n[On(field)] attribute Note { text: string }\n";
+    var c = try ok(find ++
+        \\opaque Base { [Find("base"), Note("hi")] on: bool }
+        \\opaque Canvas: Base { [Find("scale")] scale: f32, [Find("in")] in: Base }
+    );
+    defer c.deinit();
+    const get = c.decl("Canvas.scale").kind.function;
+    const set = c.decl("Canvas.scale_set").kind.function;
+    try testing.expectEqual(1, get.signature.params.len);
+    try testing.expectEqual(2, set.signature.params.len);
+    try testing.expect(get.found.field.does == .gets and set.found.field.does == .sets);
+    const place = c.unit.decl(get.found.field.place);
+    try testing.expectEqualStrings("Canvas.scale_place", place.name);
+    try testing.expectEqualStrings("Skry.FieldPlace", c.unit.decl(c.typeOf(place.kind.static.type).decl).name);
+    // One in it is only pointed at
+    const in = c.decl("Canvas.in").kind.function;
+    try testing.expect(in.found.field.does == .points and c.typeOf(in.signature.ret) == .pointer);
+    try testing.expectEqual(null, c.unit.find("Canvas.in_set"));
+    // A base's is found once, for all of them
+    try testing.expectEqual(c.decl("Base.on").kind.function.found.field.place, c.decl("Canvas.on").kind.function.found.field.place);
+    try testing.expect(c.unit.attribute(c.decl("Canvas.on").attributes, "Note") != null);
+    try testing.expectEqual(1, c.decl("Base.on_place").attributes.len);
+
+    try fails("opaque A { x: u32 }", "an opaque's field has to be found");
+    try fails(find ++ "struct A { [Find(\"x\")] x: u32 }", "only an opaque's field can be found");
+    try fails(find ++ "opaque A { [Find(\"x\")] x: u32 = 2 }", "can't have a default");
+    try fails(find ++ "opaque A { [Find(\"x\")] x: [4]u32 }", "can't be an array");
+    try fails(find ++ "opaque A { [Find(\"x\")] x: ?string }", "can't be a string");
+    try fails(find ++ "opaque A { [Find(\"x\")] x: u32, [Find(\"y\")] x: u32 }", "declared twice");
 }
 
 test "a field's default, of its type" {
@@ -640,7 +681,6 @@ test "calls: conventions and how a function is found" {
     const actor = c.decl("Actor").kind.trait.functions;
     try testing.expectEqual(.thiscall, actor[0].signature.convention);
     try testing.expectEqual(.c, actor[1].signature.convention);
-    try fails("fn f() void;", "f needs to say where it is");
     try fails("[Export(\"a.dll\"), Export(\"b.dll\")] fn f() void;", "Skry.Export is on it twice");
     try fails("[Locates] attribute L { at: u64 }\n[Export(\"a.dll\"), L(1)] fn f() void;", "f is found two ways");
     try fails("[EntryPoint(\"f\"), Export(\"a.dll\")] fn f() void;", "f is found two ways");

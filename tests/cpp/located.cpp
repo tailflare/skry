@@ -55,6 +55,42 @@ static uintptr_t by_rva(void *context, const char *name, const Located::Rva *whe
     return *slot = reinterpret_cast<uintptr_t>(sum_found);
 }
 
+/// What's at the start of a widget, as a game would have it.
+struct Widget {
+    uint32_t before[2] = {};
+    float scale = 1.5f;
+    bool shown = true;
+    uint8_t bits = 10;
+    Widget *parent = nullptr;
+};
+
+static uintptr_t by_prop(void *, const char *, const Located::Prop *where, uintptr_t *slot) {
+    static const struct { std::string_view name; Skry::FieldPlace place; } places[] = {
+        { "scale", { offsetof(Widget, scale), 0 } }, { "shown", { offsetof(Widget, shown), 0 } }, { "bit", { offsetof(Widget, bits), 4 } },
+        { "inner", { offsetof(Widget, bits), 0 } }, { "parent", { offsetof(Widget, parent), 0 } },
+    };
+    for (auto &p : places) if (p.name == std::string_view(where->name)) return *slot = reinterpret_cast<uintptr_t>(&p.place);
+    *slot = 1;
+    return 0;
+}
+
+static void fields() {
+    Located::Prop::set_locator(nullptr, by_prop);
+    Widget parent, child;
+    auto *widget = reinterpret_cast<Located::Widget *>(&child);
+    CHECK(widget->scale() == 1.5f && widget->shown() && !widget->solid());
+    widget->scale_set(4);
+    widget->shown_set(false);
+    widget->solid_set(true);
+    CHECK(child.scale == 4 && !child.shown && child.bits == 14);
+    widget->solid_set(false);
+    CHECK(child.bits == 10);
+    widget->parent_set(reinterpret_cast<Located::Thing *>(&parent));
+    CHECK(child.parent == &parent && widget->parent()->scale() == 1.5f);
+    CHECK(static_cast<void *>(widget->inner()) == &child.bits);
+    CHECK(widget->lost() == nullptr && Located::Widget::lost_place() == nullptr);
+}
+
 // In located_c.c, a C file with C's header
 extern "C" void set_from_c(void *context, decltype(&by_sig) locate);
 extern "C" int32_t twice_from_c(int32_t n);
@@ -100,6 +136,8 @@ int main() {
     CHECK(Located::Manager::instance() == nullptr);
 
     CHECK(Located::sum(3, 1, 2, 3) == 6);
+
+    fields();
 
     return done();
 }
