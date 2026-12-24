@@ -1593,14 +1593,22 @@ const Gen = struct {
             if (t.* != null) any = true;
         }
         if (!any) return "";
-        // Each different check on a platform, once
+        // Each different check on a platform, once, the same text for all its variants
         for (texts, 0..) |*t, v| {
-            const mine = t.* orelse continue;
-            for (texts[v + 1 ..], v + 1..) |*other, w| if (g.u.variants[w].platform == g.u.variants[v].platform) {
-                const theirs = other.* orelse continue;
-                if (std.mem.indexOf(u8, mine, theirs) == null) t.* = try g.print("{s}{s}", .{ t.*.?, theirs });
-                other.* = t.*;
-            };
+            const platform = g.u.variants[v].platform;
+            var all = t.* orelse continue;
+            for (texts[0..v], 0..) |before, w| {
+                if (before != null and g.u.variants[w].platform == platform) {
+                    t.* = before;
+                    break;
+                }
+            } else {
+                for (texts[v + 1 ..], v + 1..) |other, w| {
+                    const theirs = other orelse continue;
+                    if (g.u.variants[w].platform == platform and std.mem.indexOf(u8, all, theirs) == null) all = try g.print("{s}{s}", .{ all, theirs });
+                }
+                t.* = all;
+            }
         }
         if (try g.single(texts)) |t| return t;
         var out: std.ArrayList(u8) = .empty;
@@ -2766,4 +2774,19 @@ fn indent(a: Allocator, text: []const u8, n: usize, first: bool) Allocator.Error
         try out.appendSlice(a, line);
     }
     return out.items;
+}
+
+test "a layout that differs by tag is checked once for each on their platform" {
+    const testing = std.testing;
+    const run = @import("../run.zig");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var problems: std.ArrayList(run.Problem) = .empty;
+    const unit = try run.unitOf(a, &.{.{ .path = "test.skry", .source = "targets Game { V1: x64, V2: x64, V3: x64, V4: x64 }\nstruct S { [Offset(V1: 0, V2: 4, V3: 8, V4: 4)] a: u32 }" }}, .{}, &problems);
+    var out: std.Io.Writer.Allocating = .init(a);
+    try run.write(a, &unit, .{ .zig = .{} }, &out.writer, &problems);
+    errdefer std.debug.print("{s}\n", .{out.written()});
+    for ([_][]const u8{ "skry.laidOut(S(.V1),", "skry.laidOut(S(.V2),", "skry.laidOut(S(.V3),", "skry.laidOut(S(.V4)," }) |one| try testing.expectEqual(1, std.mem.count(u8, out.written(), one));
+    try testing.expect(std.mem.indexOf(u8, out.written(), "  => {") == null);
 }
