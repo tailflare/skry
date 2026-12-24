@@ -19,10 +19,10 @@ fn healAny(hp: *u32, amount: u32) callconv(.c) void {
     hp.* += amount;
 }
 
-fn locate(_: ?*anyopaque, _: [*:0]const u8, where: *const Game.At, slot: *usize) callconv(.c) usize {
+/// Saves nothing, so it's asked each time.
+fn locate(_: ?*anyopaque, _: [*:0]const u8, where: *const Game.At, _: *usize) callconv(.c) usize {
     asked = where.address;
-    slot.* = @intFromPtr(&healAny);
-    return slot.*;
+    return @intFromPtr(&healAny);
 }
 
 fn address(t: Trails) u64 {
@@ -42,6 +42,11 @@ pub fn main() void {
         const party: Game.Party(t) = .{ .leader = &fighter, .size = 1 };
         Game.heal(t, party.leader, 3);
         check(fighter.status.hp == 3 and asked == address(t), @src());
+        fighter.status.rest(2);
+        check(fighter.status.hp == 5 and asked == address(t) + if (t == .Kai or t == .Kuro) 0x100 else 0x10, @src());
+        const healer: *Game.Healer = @ptrCast(&fighter.status.hp);
+        healer.treat(t, 1);
+        check(fighter.status.hp == 6 and asked == address(t) + if (t == .Kai or t == .Kuro) 0x200 else 0x20, @src());
     }
     if (Trails.here.len > 0 and Trails.here[0] == .Kai) {
         check(@offsetOf(Game.Status(.Kai), "mp") == 8, @src());

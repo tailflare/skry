@@ -22,6 +22,10 @@ static uintptr_t locate(void *, const char *, const Game::At *where, uintptr_t *
         Game::Party_##T party = { &fighter, 1 }; \
         Game::heal_##T(party.leader, 3); \
         CHECK(fighter.status.hp == 3 && asked == address); \
+        fighter.status.rest(2); \
+        CHECK(fighter.status.hp == 5 && asked == address + (address >= 0x1000 ? 0x100 : 0x10)); \
+        reinterpret_cast<Game::Healer *>(&fighter.status)->treat_##T(1); \
+        CHECK(fighter.status.hp == 6 && asked == address + (address >= 0x1000 ? 0x200 : 0x20)); \
     }
 Trails_EACH(TRY)
 

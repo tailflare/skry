@@ -41,6 +41,8 @@ static unsafe class Test
         var kaiParty = new Party_Kai { leader = &kai, size = 1 };
         Game.Globals.heal_Kai(kaiParty.leader, 3);
         Check(kai.status.hp == 3 && asked == 0x1000, "Kai");
+        kai.status.rest(2);
+        Check(kai.status.hp == 5 && asked == 0x1100, "Kai's rest");
         var kuro = new Fighter_Kuro { level = 1 };
         Game.Globals.heal_Kuro(&kuro, 4);
         Check(kuro.status.hp == 4 && asked == 0x2000, "Kuro");
@@ -51,6 +53,8 @@ static unsafe class Test
         var cs2Party = new Party_Cs2 { leader = &cs2, size = 1 };
         Game.Globals.heal_Cs2(cs2Party.leader, 3);
         Check(cs2.status.hp == 3 && asked == 0x300, "Cs2");
+        cs2.status.rest(2);
+        Check(cs2.status.hp == 5 && asked == 0x310, "Cs2's rest");
         var cs1 = new Fighter_Cs1 { level = 1 };
         Game.Globals.heal_Cs1(&cs1, 4);
         Check(cs1.status.hp == 4 && asked == 0x300, "Cs1");

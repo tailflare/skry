@@ -35,6 +35,10 @@ static uintptr_t locate(void *context, const char *name, const Game_At *where, u
         Game_Party_##T party = { .leader = &fighter, .size = 1 }; \
         Game_heal_##T(party.leader, 3); \
         CHECK(fighter.status.hp == 3 && asked == address); \
+        Game_Status_rest_##T(&fighter.status, 2); \
+        CHECK(fighter.status.hp == 5 && asked == address + (address >= 0x1000 ? 0x100 : 0x10)); \
+        Game_Healer_treat_##T((Game_Healer *)&fighter.status, 1); \
+        CHECK(fighter.status.hp == 6 && asked == address + (address >= 0x1000 ? 0x200 : 0x20)); \
     }
 Trails_EACH(TRY)
 

@@ -1111,7 +1111,7 @@ const Gen = struct {
                     if (!std.mem.eql(u8, pl.ns, ns)) continue;
                     const full = try g.tagged(id(k), pl.name);
                     const plain = try g.taggedBut(id(k), pl.name, i);
-                    for (derived(x)) |suffix| {
+                    for (g.derived(id(k))) |suffix| {
                         const line = try g.print("    pub use super::super::{s}{s} as {s}{s};\n", .{ full, suffix, plain, suffix });
                         if ((try seen.getOrPut(g.a, line)).found_existing) continue;
                         try out.appendSlice(g.a, line);
@@ -1123,11 +1123,12 @@ const Gen = struct {
         return out.items;
     }
 
-    /// The suffixes of every name written for `x`.
-    fn derived(x: Unit.Decl) []const []const u8 {
-        return switch (x.kind) {
-            .function => |f| if (f.found == .field) &.{""} else &.{ "", "_fn", "_find" },
-            .static => &.{ "", "_find" },
+    /// The suffixes of every name written beside `x`'s type. A member's functions are in its type's `impl`.
+    fn derived(g: *Gen, x: Unit.DeclId) []const []const u8 {
+        const is_member = g.owner[@backingInt(x)] != null;
+        return switch (g.d(x).kind) {
+            .function => |f| if (f.found == .field) (if (is_member) &.{} else &.{""}) else if (is_member) &.{"_fn"} else &.{ "", "_fn", "_find" },
+            .static => if (is_member) &.{} else &.{ "", "_find" },
             .trait => |t| if (t.dispatch == .object) &.{ "", "_Table", "Interface", "_Thunks" } else &.{ "", "_Vtbl", "Interface", "_Thunks" },
             .@"union" => |c| if (c.base != null) &.{ "", "_Payload", "_Value" } else &.{""},
             else => &.{""},

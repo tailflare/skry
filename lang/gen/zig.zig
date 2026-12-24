@@ -799,9 +799,23 @@ const Gen = struct {
             }
             return g.print("{s}({s})", .{ try g.basePath(inst.of), args.items });
         }
-        const base = try g.basePath(d);
+        const base = try g.memberPath(d);
         const args = try g.tagArgs(d) orelse return base;
         return g.print("{s}({s})", .{ base, args });
+    }
+
+    /// Its path without its own tags, like `Example.Status(trails).heal`.
+    fn memberPath(g: *Gen, d: Unit.DeclId) Error![]const u8 {
+        const outer = g.taggedAround(d) orelse return g.basePath(d);
+        const names = try g.parts(d);
+        return g.print("{s}.{s}", .{ try g.path(outer), try g.id(names[names.len - 1]) });
+    }
+
+    /// The type it's a member of, if that's written once per tag. Its members use its tags.
+    fn taggedAround(g: *Gen, d: Unit.DeclId) ?Unit.DeclId {
+        const name = g.decl(d).name;
+        const outer = g.u.find(name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse return null]) orelse return null;
+        return if (g.rel[@backingInt(outer)] != 0) outer else null;
     }
 
     /// Its path in the file, like `Example.Mixed`.
@@ -823,14 +837,23 @@ const Gen = struct {
 
     /// The target sets it depends on.
     fn setsOf(g: *Gen, d: Unit.DeclId) Error![]const usize {
+        return g.setsIn(g.rel[@backingInt(d)]);
+    }
+
+    /// The sets it's given a tag of, so not those the type it's in has.
+    fn givenSets(g: *Gen, d: Unit.DeclId) Error![]const usize {
+        return g.setsIn(g.rel[@backingInt(d)] & ~(if (g.taggedAround(d)) |outer| g.rel[@backingInt(outer)] else 0));
+    }
+
+    fn setsIn(g: *Gen, sets: u64) Error![]const usize {
         var out: std.ArrayList(usize) = .empty;
-        for (0..g.u.targets.len) |i| if ((g.rel[@backingInt(d)] >> @intCast(i)) & 1 != 0) try out.append(g.a, i);
+        for (0..g.u.targets.len) |i| if ((sets >> @intCast(i)) & 1 != 0) try out.append(g.a, i);
         return out.items;
     }
 
     /// Its tags as arguments, like `trails` or `.Kai`. Null if it has none.
     fn tagArgs(g: *Gen, d: Unit.DeclId) Error!?[]const u8 {
-        const sets = try g.setsOf(d);
+        const sets = try g.givenSets(d);
         if (sets.len == 0) return null;
         var out: std.ArrayList(u8) = .empty;
         for (sets, 0..) |i, k| {
@@ -848,7 +871,7 @@ const Gen = struct {
     /// Declares its tag parameters, like `comptime trails: Trails`.
     fn tagParams(g: *Gen, d: Unit.DeclId) Error![]const u8 {
         var out: std.ArrayList(u8) = .empty;
-        for (try g.setsOf(d), 0..) |i, k| {
+        for (try g.givenSets(d), 0..) |i, k| {
             if (k > 0) try out.appendSlice(g.a, ", ");
             const n = shared.lastName(g.u.targets[i].name);
             g.tags[i] = try g.scope.declare(try g.print("{c}{s}", .{ std.ascii.toLower(n[0]), n[1..] }));
@@ -869,8 +892,8 @@ const Gen = struct {
 
     /// The start of a call to `d`: its path, `(` and its tags.
     fn callOf(g: *Gen, d: Unit.DeclId) Error![]const u8 {
-        const args = try g.tagArgs(d) orelse return g.print("{s}(", .{try g.basePath(d)});
-        return g.print("{s}({s}, ", .{ try g.basePath(d), args });
+        const args = try g.tagArgs(d) orelse return g.print("{s}(", .{try g.memberPath(d)});
+        return g.print("{s}({s}, ", .{ try g.memberPath(d), args });
     }
 
     fn isTagged(g: *Gen, d: Unit.DeclId) bool {
@@ -997,7 +1020,7 @@ const Gen = struct {
                 continue;
             }
             if (c.decl) |d| {
-                g.members = if (c.children.items.len > 0) try g.inside(c) else null;
+                g.members = if (c.children.items.len > 0) try g.membersOf(c, d) else null;
                 defer g.members = null;
                 try g.indented(try g.declaration(d), depth);
                 try checks.appendSlice(g.a, try g.checksOf(d));
@@ -1010,7 +1033,19 @@ const Gen = struct {
         if (checks.items.len > 0) try g.indented(try g.print("comptime {{\n{s}}}\n", .{try indent(g.a, checks.items, 4, true)}), depth);
     }
 
-    /// Writes `text`, indented `depth` levels.
+    /// What's in a type. If it's written once per tag, that uses its tags' names.
+    fn membersOf(g: *Gen, n: *const Node, d: Unit.DeclId) Error![]const u8 {
+        if (g.rel[@backingInt(d)] == 0) return g.inside(n);
+        for (n.children.items) |c| {
+            const kind = if (c.decl) |x| g.decl(x).kind else null;
+            if (kind == null or (kind.? != .function and kind.? != .static)) return g.unsupported("Zig writes only functions and statics inside a type that differs by tag");
+        }
+        const sc = try g.enter();
+        defer g.leave(sc);
+        _ = try g.tagParams(d);
+        return g.inside(n);
+    }
+
     fn inside(g: *Gen, n: *const Node) Error![]const u8 {
         var out: std.Io.Writer.Allocating = .init(g.a);
         const saved = g.w;
@@ -1051,7 +1086,7 @@ const Gen = struct {
             try out.print(g.a, "pub const {s} = @import(\"{f}\").{s};\n\n", .{ n, std.zig.fmtString(is[0..dot]), is[dot + 1 ..] });
             return out.items;
         }
-        if (g.members != null and (x.generics.len > 0 or g.rel[@backingInt(d)] != 0 or x.kind == .constant)) return g.unsupported("Zig writes declarations inside a type only of one that's the same for every tag");
+        if (g.members != null and (x.generics.len > 0 or x.kind == .constant)) return g.unsupported("Zig doesn't write declarations inside a generic or a constant");
         if (x.generics.len > 0) return g.generic(d, out);
         const texts = try g.a.alloc(?[]const u8, g.u.variants.len);
         const members = g.members;
@@ -1694,12 +1729,27 @@ const Gen = struct {
     // Functions and statics
 
     /// A function's parameters, declared and passed on.
-    const Params = struct { declared: []const u8, passed: []const u8 };
+    const Params = struct {
+        declared: []const u8,
+        passed: []const u8,
+
+        /// What `declared` starts with, if it takes `this`.
+        this: []const u8 = "",
+
+        /// Its parameters with its tags, after `this` so it can be called on its object.
+        fn with(ps: Params, g: *Gen, tags: []const u8) Error![]const u8 {
+            if (tags.len == 0) return ps.declared;
+            if (ps.declared.len == 0) return tags;
+            if (ps.this.len == 0) return g.print("{s}, {s}", .{ tags, ps.declared });
+            return g.print("{s}, {s}{s}", .{ ps.this, tags, ps.declared[ps.this.len..] });
+        }
+    };
 
     /// Declares `sig`'s parameters and passes them on.
     fn paramsOf(g: *Gen, sig: Unit.Signature) Error!Params {
         var declared: std.ArrayList(u8) = .empty;
         var passed: std.ArrayList(u8) = .empty;
+        var this: usize = 0;
         for (sig.params, 0..) |p, i| {
             if (i > 0) {
                 try declared.appendSlice(g.a, ", ");
@@ -1708,8 +1758,9 @@ const Gen = struct {
             const n = try g.scope.declare(p.name);
             try declared.print(g.a, "{s}: {s}", .{ try g.id(n), try g.typeText(p.type) });
             try passed.appendSlice(g.a, try g.id(g.scope.use(n)));
+            if (i == 0 and std.mem.eql(u8, p.name, "this")) this = declared.items.len;
         }
-        return .{ .declared = declared.items, .passed = passed.items };
+        return .{ .declared = declared.items, .passed = passed.items, .this = declared.items[0..this] };
     }
 
     /// A signature as it's written, with its generic's type by value.
@@ -1964,7 +2015,7 @@ const Gen = struct {
         const sc = try g.enter();
         defer g.leave(sc);
         const tags = try g.tagParams(d);
-        const args = try g.tagArgs(access.place) orelse "";
+        const place = if (try g.tagArgs(access.place) == null) try g.print("{s}()", .{try g.memberPath(access.place)}) else try g.path(access.place);
         const ps = try g.paramsOf(sig);
         const how = switch (access.does) {
             .gets => "skry.getField",
@@ -1976,10 +2027,10 @@ const Gen = struct {
             .sets => sig.params[1].type,
             .points => shared.behind(g.u, sig.ret),
         };
-        try o.print(g.a, "pub fn {s}({s}{s}{s}) {s} {{\n    if ({s}({s})) |@\"skry.f\"| return {s}({s}, @\"skry.f\", {s});\n    {s}\n}}\n\n", .{
-            try g.id(shared.lastName(g.decl(d).name)), tags, if (tags.len > 0) ", " else "", ps.declared,       try g.typeText(sig.ret),
-            try g.path(access.place),                  args, how,                            try g.typeText(t), ps.passed,
-            try g.missing(d, sig.ret),
+        try o.print(g.a, "pub fn {s}({s}) {s} {{\n    if ({s}) |@\"skry.f\"| return {s}({s}, @\"skry.f\", {s});\n    {s}\n}}\n\n", .{
+            try g.id(shared.lastName(g.decl(d).name)), try ps.with(g, tags),      try g.typeText(sig.ret),
+            place,                                     how,                       try g.typeText(t),
+            ps.passed,                                 try g.missing(d, sig.ret),
         });
         return o.items;
     }
@@ -2004,7 +2055,7 @@ const Gen = struct {
         const tags = try g.tagParams(d);
         const args = try g.tagArgs(d) orelse "";
         const ps = try g.paramsOf(sig);
-        var declared = if (tags.len > 0 and ps.declared.len > 0) try g.print("{s}, {s}", .{ tags, ps.declared }) else if (tags.len > 0) tags else ps.declared;
+        var declared = try ps.with(g, tags);
         var call = try g.print("@\"skry.f\"({s})", .{ps.passed});
         if (sig.variadic) {
             // Zig takes `...` as a tuple

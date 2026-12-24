@@ -32,6 +32,8 @@ macro_rules! try_game {
                 let party = G::Party { leader: &raw mut fighter, size: 1 };
                 G::heal(party.leader, 3);
                 assert!(fighter.status.hp == 3 && ASKED.load(Ordering::Relaxed) == address);
+                fighter.status.rest(2);
+                assert!(fighter.status.hp == 5 && ASKED.load(Ordering::Relaxed) == address + if address >= 0x1000 { 0x100 } else { 0x10 });
             }
         }
     };
