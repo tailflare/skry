@@ -149,6 +149,7 @@ struct Countdown {
         }
         return seen;
     }
+    uint32_t eachFor(Skry::TypeId, Skry::Fn<bool (*)(void *, const uint32_t *)> visit) { return visit ? each(visit) : 100; }
     void drop() { dropped = true; }
 };
 

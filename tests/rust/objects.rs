@@ -144,6 +144,10 @@ impl Objects::SourceInterface<u32> for Countdown {
         }
         seen
     }
+
+    fn eachFor(&self, _: skry::TypeId, visit: skry::Fn<unsafe extern "C" fn(*mut core::ffi::c_void, *const u32) -> bool>) -> u32 {
+        if visit.is_null() { 100 } else { self.each(visit) }
+    }
 }
 
 impl skry::OwnedInterface for Countdown {

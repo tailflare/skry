@@ -26,7 +26,7 @@ trait Bus { fn subscribe(handler: fn(code: u32) bool) void; fn emit(code: u32) u
 /// Gives a stream that stays its own.
 trait Lender { [Lent] fn stream() Stream; }
 /// A generic trait.
-trait Source<T>: Owned { fn next(out: *T) bool; fn left() u32; fn each(visit: fn(value: T) bool) u32; }
+trait Source<T>: Owned { fn next(out: *T) bool; fn left() u32; fn each(visit: fn(value: T) bool) u32; fn eachFor<K: struct>(visit: ?fn(value: T) bool) u32; }
 trait Feed { fn numbers() Source<u32>; fn pairs() Source<Pair>; }
 /// Async, so it gives a Skry.Promise, or a Skry.Done for nothing.
 trait Jobs { async fn count() u32; async fn finish() void; async fn pair() Pair; }

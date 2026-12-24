@@ -99,6 +99,8 @@ sealed unsafe class Countdown : ISource<uint>
         return seen;
     }
 
+    public uint eachFor(Skry.TypeId K, Source_fn1pc_Tbool<uint> visit) => visit.IsNull ? 100 : each(visit);
+
     public void Dispose() => dropped = true;
 }
 
@@ -611,6 +613,7 @@ static unsafe class Test
         Source_fn1pc_Tbool<uint>.Body sevens = code => code == 7;
         var visit = Source_fn1pc_Tbool<uint>.To(sevens);
         Check(source.each(visit) == 1 && source.left() == 1, "generic trait's fn value");
+        Check(source.eachFor<Pair>(visit) == 1 && source.eachFor<Pair>(default) == 100, "generic function's fn value on a generic trait");
         visit.Free();
         source.drop();
         Check(numbers.countdown.dropped && feed.pairs().IsNull, "generic trait dropped");

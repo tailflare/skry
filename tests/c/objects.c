@@ -112,10 +112,11 @@ static uint32_t countdown_each(void *self, Skry_Fn_1pcu32bool visit) {
     }
     return seen;
 }
+static uint32_t countdown_each_for(void *self, Skry_TypeId k, Skry_Fn_1pcu32bool visit) { (void)k; return visit.table ? countdown_each(self, visit) : 100; }
 static bool visit_seven(void *self, const uint32_t *code) { (void)self; return *code == 7; }
 static const Skry_Fn_1pcu32bool_Table seven_table = { .drop = NULL, .call = visit_seven };
 static void countdown_drop(void *self) { ((Countdown *)self)->dropped = 1; }
-static const Objects_Source_u32_Table countdown_table = { .base_Skry_Owned = { .drop = countdown_drop }, .next = countdown_next, .left = countdown_left, .each = countdown_each };
+static const Objects_Source_u32_Table countdown_table = { .base_Skry_Owned = { .drop = countdown_drop }, .next = countdown_next, .left = countdown_left, .each = countdown_each, .eachFor = countdown_each_for };
 static Objects_Source_u32 feed_numbers(void *self) {
     Objects_Source_u32 s = { self, &countdown_table };
     return s;

@@ -1266,7 +1266,7 @@ const Gen = struct {
             const lowered = try g.ty(p.type);
             const as_type = try g.ty(o.type);
             try decls.print(g.a, "{s}{s} {s}{s}", .{ comma, as_type, n, if (asked == null) try g.default(sig, i) else "" });
-            try passed.print(g.a, ", {s}", .{if (casts) try g.bitCast(n, as_type, lowered) else try g.untyped(n, p.type)});
+            try passed.print(g.a, ", {s}", .{if (casts and !shared.usesParam(g.u, p.type)) try g.bitCast(n, as_type, lowered) else try g.untyped(n, p.type)});
             try unpacked.print(g.a, "{s}{s}", .{ comma, try g.typed(n, p.type) });
         }
         var ret = try g.ty(its.ret);

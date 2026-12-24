@@ -149,6 +149,10 @@ const Countdown = struct {
         return seen;
     }
 
+    pub fn eachFor(c: *Countdown, _: unit.Skry.TypeId, visit: anytype) u32 {
+        return if (visit.table == null) 100 else c.each(visit);
+    }
+
     pub fn drop(c: *Countdown) void {
         c.dropped = true;
     }
@@ -502,6 +506,7 @@ pub fn main() !void {
     var n: u32 = 0;
     if (!source.next(&n) or n != 2 or source.left() != 2) return error.Generic;
     if (source.each(.from(isSeven)) != 1 or source.left() != 1) return error.GenericFn;
+    if (source.eachFor(Objects.Pair, .from(isSeven)) != 1 or source.eachFor(Objects.Pair, .none) != 100) return error.GenericBoth;
     source.drop();
     if (!numbers.countdown.dropped or feed.pairs().table != null) return error.GenericDrop;
 
