@@ -732,6 +732,41 @@ test "traits: COM and virtual tables, slots after their bases'" {
     try fails("[Virtual] trait V { fn f() void; }\nstruct S { v: V }", "V can only go behind a pointer");
 }
 
+test "a Virtual trait's slots and table can differ by target" {
+    var c = try ok(
+        \\targets Version { Old: x64, New: x64 }
+        \\[Locates, On(trait)] attribute At { where: string }
+        \\[Virtual, At(Old: "a", New: "b")] trait Calls {
+        \\    fn first() void;
+        \\    [Slot(Old: 3, New: 5)] fn second() void;
+        \\    [Slot(New: 7)] fn third() void;
+        \\    fn fourth() void;
+        \\}
+        \\[Virtual] trait More: Calls { fn fifth() void; }
+        \\[Virtual] trait Not { [Slot(4)] fn only() void; }
+    );
+    defer c.deinit();
+    const old = c.unit.variant(.windows_x64, &.{"Old"}).?;
+    const new = c.unit.variant(.windows_x64, &.{"New"}).?;
+    const t = c.decl("Calls").kind.trait;
+    for ([_][2]u32{ .{ 0, 0 }, .{ 3, 5 }, .{ 4, 7 }, .{ 4, 8 } }, t.functions, 0..) |want, m, i| {
+        try testing.expect(m.only.contains(new));
+        try testing.expectEqual(i != 2, m.only.contains(old));
+        if (i != 2) try testing.expectEqual(want[0], m.slotOn(old));
+        try testing.expectEqual(want[1], m.slotOn(new));
+    }
+    try testing.expectEqual(5, t.slotsOn(old));
+    try testing.expectEqual(9, t.slotsOn(new));
+    const fifth = c.decl("More").kind.trait.functions[0];
+    try testing.expectEqual(5, fifth.slotOn(old));
+    try testing.expectEqual(9, fifth.slotOn(new));
+    try testing.expectEqual(0, c.decl("Not").kind.trait.functions[0].slot_on.len);
+    const table = c.decl("Calls_table").kind.static;
+    try testing.expect(table.table and table.instance and table.found == .located);
+    try fails("[Locates] attribute At { n: u32 }\n[At(1)] trait T { fn f() void; }", "only a Virtual trait's table can be found");
+    try fails("targets V { A: x64, B: x64 }\n[Virtual] trait T { fn a() void; fn b() void; [Slot(A: 2, B: 1)] fn c() void; }", "slot 1 is taken; the next is 2");
+}
+
 test "fn values, Owned and Blob: trait objects of the prelude's" {
     var c = try ok(
         \\struct Events { on_key: fn(code: u32) bool, maybe: ?fn() void, data: Blob }

@@ -202,12 +202,12 @@ pub fn baseTrait(u: *const Unit, d: Unit.DeclId) ?Unit.DeclId {
 
 /// A COM or Virtual trait's slots on variant `v`, bases' first. Null is a gap.
 pub fn slots(a: Allocator, u: *const Unit, d: Unit.DeclId, v: usize) Allocator.Error![]?Unit.Trait.Method {
-    const out = try a.alloc(?Unit.Trait.Method, u.decl(d).kind.trait.slots);
+    const out = try a.alloc(?Unit.Trait.Method, u.decl(d).kind.trait.slotsOn(v));
     @memset(out, null);
     var at: ?Unit.DeclId = d;
     while (at) |tr| : (at = baseTrait(u, tr)) {
         for (u.decl(tr).kind.trait.functions) |m| if (m.only.contains(v)) {
-            out[m.slot] = m;
+            out[m.slotOn(v)] = m;
         };
     }
     return out;
@@ -395,7 +395,10 @@ fn key(a: Allocator, u: *const Unit, x: Unit.Decl, v: usize) Error![]const u8 {
     };
     switch (x.kind) {
         .@"enum", .error_set => |e| for (e.members) |m| try w.writeByte(if (m.only.contains(v)) '1' else '0'),
-        .trait => |t| for (t.functions) |m| try w.writeByte(if (m.only.contains(v)) '1' else '0'),
+        .trait => |t| {
+            for (t.functions) |m| if (m.only.contains(v)) try w.print("{d},", .{m.slotOn(v)}) else try w.writeByte('-');
+            try w.print("{d}", .{t.slotsOn(v)});
+        },
         .table => |t| for (t.functions) |f| try w.writeByte(if (u.decl(f).only.contains(v)) '1' else '0'),
         .function => |f| if (f.found == .field) {
             const at = u.decl(f.found.field.place).*;

@@ -94,6 +94,7 @@ const Spelling = struct {
                 for (t.functions) |m| {
                     try s.w.print("    {s}fn {s}", .{ if (m.static) "static " else "", m.name });
                     try s.signature(m.signature);
+                    try s.placing(m.attributes);
                     try s.only(m.only);
                     try s.w.writeAll(";\n");
                 }
@@ -197,7 +198,7 @@ const Spelling = struct {
     fn placing(s: *Spelling, attributes: []const Unit.Attribute) Error!void {
         for (attributes) |*at| {
             const name = s.u.decl(at.decl).name;
-            for ([_][]const u8{ "Skry.Offset", "Skry.Size", "Skry.Align", "Skry.Pack", "Skry.Bit" }) |one| {
+            for ([_][]const u8{ "Skry.Offset", "Skry.Size", "Skry.Align", "Skry.Pack", "Skry.Bit", "Skry.Slot" }) |one| {
                 if (std.mem.eql(u8, name, one)) break;
             } else continue;
             try s.w.print(" {s}(", .{name});

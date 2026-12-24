@@ -210,7 +210,7 @@ const Compare = struct {
             try c.signature(n, f.name, f.signature, g.signature);
             if (f.static != g.static or (f.async_version == null) != (g.async_version == null) or !c.same(f.only, g.only)) try c.broke("`{s}.{s}` is called another way", .{ n, f.name });
             // Only Skry's own tables are matched by name
-            if (x.dispatch != .object and f.slot != g.slot) try c.broke("`{s}.{s}` has moved", .{ n, f.name });
+            if (x.dispatch != .object and !c.sameSlots(f, g)) try c.broke("`{s}.{s}` has moved", .{ n, f.name });
         }
         for (y.functions) |g| if (g.async_of == null and !hasNamed(x.functions, g.name)) {
             if (x.dispatch == .object) try c.add("{s}.{s}", .{ n, g.name }) else try c.broke("`{s}` has a new `{s}`", .{ n, g.name });
@@ -302,6 +302,12 @@ const Compare = struct {
     /// As written, as the hash has it, since each unit numbers its own variants.
     fn same(_: *const Compare, x: Unit.Variants, y: Unit.Variants) bool {
         return std.mem.eql(u8, x.written, y.written);
+    }
+
+    fn sameSlots(_: *const Compare, x: Unit.Trait.Method, y: Unit.Trait.Method) bool {
+        if (x.slot != y.slot or x.slot_on.len != y.slot_on.len) return false;
+        for (x.slot_on, y.slot_on) |s, t| if (s.slot != t.slot or !std.mem.eql(u64, s.when.words, t.when.words)) return false;
+        return true;
     }
 
     fn sameFound(c: *const Compare, x: Unit.Found, y: Unit.Found) bool {

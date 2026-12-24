@@ -261,9 +261,11 @@ fn alikeDecl(b: *const Bridge, x: U.DeclId, y: U.DeclId) bool {
         .@"union" => |f| return b.alikeFields(f, t.kind.@"union"),
         .trait => |f| {
             const g = t.kind.trait;
-            if (f.slots != g.slots or f.bases.len != g.bases.len or f.functions.len != g.functions.len) return false;
+            const v = b.variantOf(.old);
+            const w = b.variantOf(.new);
+            if (f.slotsOn(v) != g.slotsOn(w) or f.bases.len != g.bases.len or f.functions.len != g.functions.len) return false;
             for (f.bases, g.bases) |p, q| if (!b.sameType(p, q, true)) return false;
-            for (f.functions, g.functions) |p, q| if (p.slot != q.slot or !std.mem.eql(u8, p.name, q.name) or !b.sameSignature(p.signature, q.signature, true)) return false;
+            for (f.functions, g.functions) |p, q| if (p.slotOn(v) != q.slotOn(w) or !std.mem.eql(u8, p.name, q.name) or !b.sameSignature(p.signature, q.signature, true)) return false;
             return true;
         },
         .thin => |f| return b.sameType(f.backing, t.kind.thin.backing, true),
@@ -496,9 +498,9 @@ fn place(b: *const Bridge, side: Side, d: U.DeclId, at: u32, out: *std.ArrayList
     for (t.bases) |base| {
         const bd = u.resolved(base).decl;
         try b.place(side, bd, next, out);
-        next += u.decl(bd).kind.trait.slots;
+        next += u.decl(bd).kind.trait.slotsOn(b.variantOf(side));
     }
-    for (t.functions) |m| if (m.only.contains(b.variantOf(side))) try out.append(b.gpa, .{ .slot = at + m.slot, .of = d, .method = m });
+    for (t.functions) |m| if (m.only.contains(b.variantOf(side))) try out.append(b.gpa, .{ .slot = at + m.slotOn(b.variantOf(side)), .of = d, .method = m });
 }
 
 fn makeShape(b: *Bridge, crossing: Crossing) Error!*Shape {
@@ -518,7 +520,7 @@ fn makeShape(b: *Bridge, crossing: Crossing) Error!*Shape {
         },
         .trait => |d| {
             const target = b.matchOf(from, d).?.decl;
-            s.calls = try b.gpa.alloc(?Shape.Call, b.unit(from.other()).decl(target).kind.trait.slots);
+            s.calls = try b.gpa.alloc(?Shape.Call, b.unit(from.other()).decl(target).kind.trait.slotsOn(b.variantOf(from.other())));
             @memset(s.calls, null);
             var here: std.ArrayList(Placed) = .empty;
             defer here.deinit(b.gpa);

@@ -838,7 +838,7 @@ const Gen = struct {
                 },
             },
             .static => |s| {
-                try g.need(s.type, false);
+                try g.need(s.type, s.table);
                 switch (s.found) {
                     .located => |at| try g.emit(x.attributes[at].decl),
                     .@"export" => {},
@@ -1122,8 +1122,9 @@ const Gen = struct {
         const n = try g.name(d);
         var out: std.Io.Writer.Allocating = .init(g.a);
         const w = &out.writer;
-        const find = try g.pointer(t, false, false, try std.fmt.allocPrint(g.a, "{s}_find(void)", .{n}), "");
-        const get = try g.pointer(t, false, false, try std.fmt.allocPrint(g.a, "{s}(void)", .{n}), "");
+        const table_type: ?[]const u8 = if (g.decl(d).kind.static.table) try std.fmt.allocPrint(g.a, "const {s}_Vtbl *", .{try g.name(g.typeOf(t).decl)}) else null;
+        const find = if (table_type) |at| try std.fmt.allocPrint(g.a, "{s}{s}_find(void)", .{ at, n }) else try g.pointer(t, false, false, try std.fmt.allocPrint(g.a, "{s}_find(void)", .{n}), "");
+        const get = if (table_type) |at| try std.fmt.allocPrint(g.a, "{s}{s}(void)", .{ at, n }) else try g.pointer(t, false, false, try std.fmt.allocPrint(g.a, "{s}(void)", .{n}), "");
         if (g.options.linked.has(g.u, found)) {
             const name_on = exportOn(found.@"export", v) orelse return null;
             if (g.u.variants[v].platform.os() == .windows) {
@@ -1151,7 +1152,7 @@ const Gen = struct {
             \\    return ({s})at;
             \\}}
             \\
-        , .{ l.before, find, l.call, try g.pointer(t, false, false, "", "") });
+        , .{ l.before, find, l.call, table_type orelse try g.pointer(t, false, false, "", "") });
         const at = try g.pointer(t, false, false, "at", "");
         if (g.decl(d).kind.static.instance) {
             try w.print("static inline {s} {{ return {s}_find(); }}\n", .{ get, n });

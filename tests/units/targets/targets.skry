@@ -17,6 +17,15 @@ opaque Healer {
     fn treat(amount: u32) void;
 }
 
+/// Its table's functions are in other places in each.
+[Virtual, At(Kai: 0x1300, Kuro: 0x2300, Cs2 | Cs1: 0x330)]
+trait Calls {
+    [Slot(Kai: 1, Kuro: 2, Cs2 | Cs1: 3)] fn more(by: u32) u32;
+
+    /// Only there in Kuro.
+    [Slot(Kuro: 4)] fn most() u32;
+}
+
 /// Differs because of Status.
 struct Fighter { status: Status, level: u16 }
 
@@ -32,7 +41,7 @@ struct Plain { a: u32 }
 
 enum Element: u8 { fire, water, [Only(Kuro..)] wind }
 
-[Locates, On(fn, static)] attribute At { address: u64 }
+[Locates, On(fn, static, trait)] attribute At { address: u64 }
 
 [At(Kai: 0x1000, Kuro: 0x2000, Cs2 | Cs1: 0x300)]
 fn heal(fighter: *Fighter, amount: u32) void;

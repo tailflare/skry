@@ -507,6 +507,9 @@ pub const Static = struct {
 
     /// A struct's `instance` or a field's place: `X()` is where it's found, null if it isn't.
     instance: bool = false,
+
+    /// It's the table of the Virtual trait `type` is.
+    table: bool = false,
 };
 
 pub const Trait = struct {
@@ -517,8 +520,15 @@ pub const Trait = struct {
     /// A COM interface's id.
     iid: ?Guid = null,
 
-    /// How many slots its table has, with its bases'.
+    /// How many slots its table has, with its bases'. The first variant's, if they differ.
     slots: u32,
+
+    /// How many it has on each variant, if they differ.
+    slots_on: []const SlotOn = &.{},
+
+    pub fn slotsOn(t: *const Trait, v: usize) u32 {
+        return slotIn(t.slots_on, v) orelse t.slots;
+    }
 
     pub const Dispatch = enum {
         /// Skry's own: a data pointer and a table pointer.
@@ -545,8 +555,11 @@ pub const Trait = struct {
         /// The signature as the caller sees it.
         asked: ?Signature = null,
 
-        /// Its place in the table.
+        /// Its place in the table. The first it has, if they differ.
         slot: u32,
+
+        /// Its place on each variant, if they differ.
+        slot_on: []const SlotOn = &.{},
 
         /// Takes no object, like a root API's functions.
         static: bool = false,
@@ -565,7 +578,20 @@ pub const Trait = struct {
 
         /// Its signature's hash, without the name.
         hash: u64 = 0,
+
+        pub fn slotOn(m: *const Method, v: usize) u32 {
+            return slotIn(m.slot_on, v) orelse m.slot;
+        }
     };
+
+    /// A place in a table, or how many there are, on some variants.
+    pub const SlotOn = struct { when: Variants, slot: u32 };
+
+    fn slotIn(on: []const SlotOn, v: usize) ?u32 {
+        return for (on) |s| {
+            if (s.when.contains(v)) break s.slot;
+        } else null;
+    }
 };
 
 /// A type parameter of a generic function.

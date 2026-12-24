@@ -2323,7 +2323,8 @@ const Gen = struct {
         const owner = g.owner[@backingInt(x)];
         const mn = if (owner) |o| try g.memberName(x, o) else n;
         const find = if (owner != null) try g.print("Self::{s}_find()", .{mn}) else try g.print("{s}_find()", .{n});
-        const tt = try g.ty(t);
+        const is_table = g.d(x).kind.static.table;
+        const tt = if (is_table) try g.print("{s}_Vtbl", .{try g.ty(t)}) else try g.ty(t);
         var out: std.ArrayList(u8) = .empty;
         var items: std.ArrayList(u8) = .empty;
         if (owner != null) try g.docs(&items, g.d(x).doc, "");
@@ -2349,7 +2350,7 @@ const Gen = struct {
             , .{ mn, tt, l.before, l.call, tt });
         }
         if (g.d(x).kind.static.instance) {
-            try items.print(g.a, "pub fn {s}() -> Option<&'static mut {s}> {{\n    unsafe {{ {s}.as_mut() }}\n}}\n", .{ mn, tt, find });
+            try items.print(g.a, "pub fn {s}() -> Option<&'static {s}{s}> {{\n    unsafe {{ {s}.{s}() }}\n}}\n", .{ mn, if (is_table) "" else "mut ", tt, find, if (is_table) "as_ref" else "as_mut" });
         } else {
             try items.print(g.a, "pub fn {s}() -> *mut {s} {{\n    let at = {s};\n    if at.is_null() {{\n        {s}::missing({s});\n    }}\n    at\n}}\n", .{ mn, tt, find, g.skryCrate(), try quoted(g.a, g.d(x).name) });
         }
@@ -2397,7 +2398,7 @@ const Gen = struct {
         const n = try g.shortName(x);
         const slots = try shared.slots(g.a, g.u, x, v);
         const base_trait = shared.baseTrait(g.u, x);
-        const first: u32 = if (base_trait) |b| g.d(b).kind.trait.slots else 0;
+        const first: u32 = if (base_trait) |b| g.d(b).kind.trait.slotsOn(v) else 0;
         var out: std.ArrayList(u8) = .empty;
         // Calls can change it through `&self`, so it can't be `Freeze`
         try out.print(g.a, "#[repr(C)]\npub struct {s} {{\n    pub vtbl: *const {s}_Vtbl,\n    cells: ::core::cell::UnsafeCell<()>,\n}}\n\n", .{ n, n });

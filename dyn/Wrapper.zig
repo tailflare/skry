@@ -60,7 +60,7 @@ pub fn trait(a: Allocator, stubs: *Stubs, u: *const Unit, v: usize, d: Unit.Decl
         .trait => |t| t,
         else => return error.WrongKind,
     };
-    const w = try make(a, t.slots, handler, data);
+    const w = try make(a, t.slotsOn(v), handler, data);
     errdefer w.destroy(a, stubs);
     try w.place(a, u, v, d, 0, t.dispatch);
     for (0..w.slots.len) |i| if (w.slots[i].plan != null) try w.bind(a, stubs, @intCast(i));
@@ -88,7 +88,7 @@ pub fn sharedTrait(a: Allocator, stubs: *Stubs, u: *const Unit, v: usize, d: Uni
         .trait => |t| if (t.dispatch == .object) t else return error.WrongKind,
         else => return error.WrongKind,
     };
-    const w = try make(a, t.slots, handler, data);
+    const w = try make(a, t.slotsOn(v), handler, data);
     errdefer w.destroy(a, stubs);
     w.shared = true;
     try w.place(a, u, v, d, 0, t.dispatch);
@@ -115,12 +115,12 @@ fn place(w: *Wrapper, a: Allocator, u: *const Unit, v: usize, d: Unit.DeclId, at
     for (t.bases) |b| {
         const bd = u.resolved(b).decl;
         try w.place(a, u, v, bd, next, dispatch);
-        next += u.decl(bd).kind.trait.slots;
+        next += u.decl(bd).kind.trait.slotsOn(v);
     }
     for (t.functions) |m| {
         if (!m.only.contains(v)) continue;
         // COM and Virtual tables carry on from their base's slots
-        const s = &w.slots[if (dispatch == .object) at + m.slot else m.slot];
+        const s = &w.slots[if (dispatch == .object) at + m.slot else m.slotOn(v)];
         s.method = m;
         s.self = !m.static;
         s.plan = if (dispatch != .object) try Plan.method(a, u, m.signature, v) else if (m.static) try Plan.make(a, u, m.signature, v, &.{}) else try Plan.withData(a, u, m.signature, v);

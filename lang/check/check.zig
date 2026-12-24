@@ -179,6 +179,9 @@ pub const Pending = struct {
         /// The one instance of a struct that's found.
         instance: Unit.DeclId,
 
+        /// The table of a Virtual trait that's found.
+        trait_table: Unit.DeclId,
+
         /// An opaque's field, as the function that gets it.
         field: struct { item: *const Ast.Item, place: Unit.DeclId = undefined },
 
@@ -715,12 +718,12 @@ pub const Checker = struct {
                 lowered = try attributes.lower(c, pending.file, pending.scope, item.attributes, place(item), pending.scope.only);
                 c.decls.items[@backingInt(id)].doc = item.doc;
             },
-            .instance => |of| {
+            .instance, .trait_table => |of| {
                 const d = c.decls.items[@backingInt(of)];
                 const found = try calls.found(c, d, null, false);
                 lowered.only = d.only;
                 if (found) |f| lowered.list = d.attributes[f.located..][0..1];
-                c.decls.items[@backingInt(id)].doc = "The one there is.";
+                c.decls.items[@backingInt(id)].doc = if (pending.item == .instance) "The one there is." else "Its functions, by slot.";
             },
             .field => |f| {
                 lowered = try attributes.lower(c, pending.file, pending.scope, f.item.attributes, .field, pending.scope.only);
@@ -752,6 +755,7 @@ pub const Checker = struct {
         c.decls.items[@backingInt(id)].kind = kind;
         c.pending.items[@backingInt(id)].state = .done;
         try c.addInstance(id);
+        try c.addTable(id);
         try c.addSet(id);
     }
 
@@ -766,6 +770,21 @@ pub const Checker = struct {
         for (d.kind.@"struct".fields) |f| if (std.mem.eql(u8, f.name, "instance")) return c.fail(f.source.file, f.source.at, "{s}.instance is where the one there is is found, so a field can't have its name", .{d.name});
         const p = c.pending.items[@backingInt(id)];
         _ = try c.add(.{ .instance = id }, p.file, p.scope, &.{"instance"}, a.source.at);
+    }
+
+    /// Adds `S_table` for a Virtual trait that's found.
+    fn addTable(c: *Checker, id: Unit.DeclId) Error!void {
+        const d = c.decls.items[@backingInt(id)];
+        if (d.kind != .trait or d.instance != null) return;
+        const a = for (d.attributes) |a| {
+            if (c.finds(a)) break a;
+        } else return;
+        if (d.kind.trait.dispatch != .virtual) return c.fail(a.source.file, a.source.at, "only a Virtual trait's table can be found", .{});
+        if (d.generics.len > 0) return c.fail(a.source.file, a.source.at, "{s} is generic, so its table can't be found", .{d.name});
+        const p = c.pending.items[@backingInt(id)];
+        const full = try std.fmt.allocPrint(c.a, "{s}_table", .{d.name});
+        const last = full[if (std.mem.lastIndexOfScalar(u8, full, '.')) |i| i + 1 else 0..];
+        _ = try c.addAs(full, .{ .trait_table = id }, p.file, p.scope, try c.a.dupe([]const u8, &.{last}), a.source.at, null);
     }
 
     /// Whether `a` finds what it's on.
@@ -932,6 +951,7 @@ pub const Checker = struct {
             .inline_container => |x| return c.container(p, x.container),
             .table => |a| return calls.table(c, p, a),
             .instance => |of| return .{ .static = .{ .type = try c.intern(.{ .decl = of }), .found = .{ .located = 0 }, .instance = true } },
+            .trait_table => |of| return .{ .static = .{ .type = try c.intern(.{ .decl = of }), .found = .{ .located = 0 }, .instance = true, .table = true } },
             .field => |f| return c.fieldKind(p, f.item, p.item),
             .field_place, .field_set => |of| return c.fieldKind(p, c.pending.items[@backingInt(of)].item.field.item, p.item),
             .substitute, .imported => unreachable,
@@ -1152,8 +1172,9 @@ pub const Checker = struct {
         var p = outer_;
         if (dispatch == .object) p.scope = try generics.lend(c, p.scope);
         var bases: std.ArrayList(Unit.TypeId) = .empty;
-        // A table starts with its bases' slots
-        var next: u32 = 0;
+        // A table starts with its bases' slots, on each variant
+        const next = try c.a.alloc(u32, c.variants.len);
+        @memset(next, 0);
         for (x.bases) |b| {
             const id = try c.typeOf(p, b, null);
             const base: ?Unit.Trait = switch (c.types.items[@backingInt(id)]) {
@@ -1172,7 +1193,7 @@ pub const Checker = struct {
             };
             if (t.dispatch != dispatch) try c.fail(p.file, b.at, "a trait's bases have to be {t} too", .{dispatch});
             try bases.append(c.a, id);
-            next += t.slots;
+            for (next, 0..) |*n, v| n.* += t.slotsOn(v);
         }
         if (dispatch != .object and bases.items.len > 1) try c.fail(at.file, at.at, "a {t} trait can only have one base", .{dispatch});
         var functions: std.ArrayList(Unit.Trait.Method) = .empty;
@@ -1182,12 +1203,25 @@ pub const Checker = struct {
             .function => |f| {
                 if (f.is_static and dispatch != .object) try c.fail(p.file, m.at, "a COM or Virtual trait can't have static functions", .{});
                 const lowered = try attributes.lower(c, p.file, p.scope, m.attributes, .method, c.here());
+                var only = lowered.only;
                 if (c.attributeNamed(lowered.list, "Skry.Slot")) |a| {
-                    const slot = a.args[0].value.int;
                     if (dispatch == .object) try c.fail(a.source.file, a.source.at, "Slot only works in COM and Virtual traits", .{});
-                    if (slot < next) try c.fail(a.source.file, a.source.at, "slot {d} is taken; the next is {d}", .{ slot, next });
-                    if (slot >= next) next = @intCast(slot);
+                    // With a slot on only some variants, the function's only on those
+                    var keyed = try targets.none(c);
+                    for (a.args) |arg| keyed = try targets.either(c, keyed, arg.when orelse break) else only = try targets.both(c, only, keyed);
+                    var said: ?Unit.Value = null;
+                    for (next, 0..) |*n, v| if (only.contains(v)) {
+                        const slot = a.arg(0, v).?.int;
+                        if (slot >= n.*) {
+                            n.* = @intCast(slot);
+                            continue;
+                        }
+                        if (said) |s| if (s.int == slot) continue;
+                        said = .{ .int = slot };
+                        try c.fail(a.source.file, a.source.at, "slot {d} is taken; the next is {d}", .{ slot, n.* });
+                    };
                 }
+                const slot, const slot_on = try c.slotsOf(next, only);
                 const in, const params, const asked, const types = if (f.generics.len > 0) try generics.function(c, p, f) else .{ p, f.params, p, &.{} };
                 if (types.len > 0 and dispatch != .object) try c.fail(p.file, m.at, "a COM or Virtual trait can't have generic functions", .{});
                 const convention = try calls.convention(c, lowered.list) orelse conv;
@@ -1200,13 +1234,17 @@ pub const Checker = struct {
                     .default = if (f.default) |e| try c.defaultResult(in, e, signature_, dispatch) else null,
                     .generics = types,
                     .asked = if (types.len > 0) try c.signature(asked, params, f.variadic, f.ret, convention) else null,
-                    .only = lowered.only,
+                    .only = only,
                     .attributes = lowered.list,
-                    .slot = next,
+                    .slot = slot,
+                    .slot_on = slot_on,
                     .static = f.is_static,
                 };
                 try functions.append(c.a, method);
-                next += 1;
+                // One that's only there for its slot takes none elsewhere
+                for (next, 0..) |*n, v| if (only.contains(v) or !lowered.only.contains(v)) {
+                    n.* += 1;
+                };
                 const parks = c.attributeNamed(lowered.list, "Skry.Parks") orelse continue;
                 if (dispatch != .object) try c.fail(parks.source.file, parks.source.at, "Parks doesn't work in COM and Virtual traits", .{});
                 if (f.default) |e| try c.fail(p.file, e.at, "a function with Parks can't have a default", .{});
@@ -1220,7 +1258,7 @@ pub const Checker = struct {
                 version.signature = try c.promised(in, method.signature, f.ret);
                 if (method.asked) |x_| version.asked = try c.promised(asked, x_, f.ret);
                 version.attributes = if (c.attributeNamed(lowered.list, "Skry.Deprecated")) |d| try c.a.dupe(Unit.Attribute, &.{d}) else &.{};
-                version.slot = next;
+                version.slot = slot + 1;
                 version.async_of = at_index;
                 // What languages where the async one has the plain name call the other
                 const waiting = try std.fmt.allocPrint(c.a, "{s}Sync", .{method.name});
@@ -1230,11 +1268,28 @@ pub const Checker = struct {
                     if (std.mem.eql(u8, n, waiting)) try c.fail(p.file, o.at, "{s} is already what waits for {s} in some languages", .{ n, method.name });
                 };
                 try functions.append(c.a, version);
-                next += 1;
+                for (next) |*n| n.* += 1;
             },
             else => try c.fail(p.file, m.at, "a trait holds functions", .{}),
         };
-        return .{ .trait = .{ .bases = bases.items, .functions = functions.items, .dispatch = dispatch, .iid = iid, .slots = next } };
+        const slots, const slots_on = try c.slotsOf(next, c.everywhere);
+        return .{ .trait = .{ .bases = bases.items, .functions = functions.items, .dispatch = dispatch, .iid = iid, .slots = slots, .slots_on = slots_on } };
+    }
+
+    /// The first of `slots`, one for each variant, and all those on `only` if they differ.
+    fn slotsOf(c: *Checker, slots: []const u32, only: Unit.Variants) Error!struct { u32, []const Unit.Trait.SlotOn } {
+        var out: std.ArrayList(Unit.Trait.SlotOn) = .empty;
+        for (slots, 0..) |slot, v| if (only.contains(v)) {
+            const words = @constCast(for (out.items) |x| {
+                if (x.slot == slot) break x.when.words;
+            } else blk: {
+                const when = try targets.none(c);
+                try out.append(c.a, .{ .when = when, .slot = slot });
+                break :blk when.words;
+            });
+            words[v / 64] |= @as(u64, 1) << @intCast(v % 64);
+        };
+        return .{ if (out.items.len > 0) out.items[0].slot else 0, if (out.items.len > 1) out.items else &.{} };
     }
 
     /// What a trait's function gives if it's left out.
@@ -1436,7 +1491,7 @@ pub const Checker = struct {
         const id = try c.lookup(p.file, p.scope, at, path) orelse return c.intern(.void);
         const is_type = switch (c.pending.items[@backingInt(id)].item) {
             .inline_container, .substitute => true,
-            .table, .instance, .field, .field_place, .field_set => false,
+            .table, .instance, .trait_table, .field, .field_place, .field_set => false,
             .imported => switch (c.decls.items[@backingInt(id)].kind) {
                 .constant, .function, .static, .attribute, .table => false,
                 else => true,

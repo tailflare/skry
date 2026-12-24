@@ -2092,7 +2092,8 @@ const Gen = struct {
         const n = try g.qualifiedName(d);
         var out: std.ArrayList(u8) = .empty;
         const arr = g.resolved(t) == .array;
-        const ptr = try g.declare(t, if (arr) "(*)" else "*", "");
+        // C++ has no type for a class's table, so it's its functions by slot
+        const ptr = if (g.decl(d).kind.static.table) "void *const *" else try g.declare(t, if (arr) "(*)" else "*", "");
         const ref = try g.declare(t, if (arr) "(&)" else "&", "");
         if (g.options.linked.has(g.u, found)) {
             const name_on = shared.exportOn(found.@"export", v) orelse return null;
@@ -2237,7 +2238,7 @@ const Gen = struct {
         const n = try g.declaredName(d);
         const slots = try shared.slots(g.a, g.u, d, v);
         const base_trait = shared.baseTrait(g.u, d);
-        const first: u32 = if (base_trait) |b| g.decl(b).kind.trait.slots else 0;
+        const first: u32 = if (base_trait) |b| g.decl(b).kind.trait.slotsOn(v) else 0;
         const taken = try g.a.dupe([]const u8, &.{ n, "IID" });
         var out: std.ArrayList(u8) = .empty;
         if (base_trait) |b| try out.print(g.a, "struct {s} : {s} {{\n", .{ n, try g.name(b) }) else try out.print(g.a, "struct {s} {{\n", .{n});

@@ -2994,7 +2994,7 @@ const Gen = struct {
     /// Writes `X_find` and `X` for a static. C# can't link data, so it's always looked up.
     fn static(g: *Gen, x: Unit.DeclId, t: Unit.TypeId, found: Unit.Found, v: usize) Error!?[]const u8 {
         const n = try g.nameIn(x);
-        const tt = try g.staticType(t);
+        const tt = if (g.d(x).kind.static.table) try g.print("{s}_Vtbl", .{try g.ty(t)}) else try g.staticType(t);
         const l = try g.lookup(x, n, found, v) orelse return null;
         if (g.d(x).kind.static.instance) return try g.print(
             \\static readonly nint* {s}_slot = global::Skry.Native.Slot();
@@ -3068,7 +3068,7 @@ const Gen = struct {
         const n = try g.shortName(x);
         const slots = try shared.slots(g.a, g.u, x, v);
         const base_trait = shared.baseTrait(g.u, x);
-        const first: u32 = if (base_trait) |b| g.d(b).kind.trait.slots else 0;
+        const first: u32 = if (base_trait) |b| g.d(b).kind.trait.slotsOn(v) else 0;
         const vt = try g.print("{s}_Vtbl", .{n});
         var fields: std.ArrayList(u8) = .empty;
         var fills: std.ArrayList(u8) = .empty;

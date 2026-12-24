@@ -2090,6 +2090,11 @@ const Gen = struct {
         };
     }
 
+    /// What a static's found as.
+    fn staticPointer(g: *Gen, s: Unit.Static) Error![]const u8 {
+        return if (s.table) g.print("*const {s}.VTable", .{try g.typeText(s.type)}) else g.print("*{s}", .{try g.typeText(s.type)});
+    }
+
     /// Writes `X` and `X_find` for a static.
     fn static(g: *Gen, d: Unit.DeclId, s: Unit.Static, out: std.ArrayList(u8)) Error![]const u8 {
         var o = out;
@@ -2100,7 +2105,7 @@ const Gen = struct {
             defer g.leave(sc);
             const tags = try g.tagParams(d);
             const passed = try g.tagArgs(d) orelse "";
-            const ptr = try g.print("*{s}", .{try g.typeText(s.type)});
+            const ptr = try g.staticPointer(s);
             try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n    return {s}{s}({s});\n}}\n\n", .{ try g.id(n), tags, ptr, g.inType(d), find, passed });
             try o.print(g.a, "pub fn {s}OrFail({s}) error{{NotFound}}!{s} {{\n    return {s}{s}({s}) orelse error.NotFound;\n}}\n\n", .{ n, tags, ptr, g.inType(d), try g.id(n), passed });
         } else {
@@ -2113,7 +2118,7 @@ const Gen = struct {
         const sc = try g.enter();
         defer g.leave(sc);
         const tags = try g.tagParams(d);
-        const ptr = try g.print("*{s}", .{try g.typeText(s.type)});
+        const ptr = try g.staticPointer(s);
         const how = try indent(g.a, try g.finding(d, s.found, ptr, true), 4, false);
         try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n{s}    return {s};\n}}\n\n", .{ find, tags, ptr, try indent(g.a, try g.discards(sc), 4, true), how });
         return o.items;
