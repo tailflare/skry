@@ -618,6 +618,67 @@ test "a host runs calls into guarded code where it wants" {
     try testing.expectEqual(1, ran);
 }
 
+const Fiber = struct {
+    extern "kernel32" fn CreateFiber(stack: usize, start: *const fn (?*anyopaque) callconv(.winapi) void, param: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+    extern "kernel32" fn DeleteFiber(fiber: *anyopaque) callconv(.winapi) void;
+    extern "kernel32" fn SwitchToFiber(fiber: *anyopaque) callconv(.winapi) void;
+    extern "kernel32" fn ConvertThreadToFiber(param: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+    extern "kernel32" fn ConvertFiberToThread() callconv(.winapi) i32;
+};
+
+/// A guarded call that parks, going on in another thread.
+const Parked = struct {
+    var owner: R.Owner = .{};
+    var home: ?*anyopaque = null;
+    var fiber: ?*anyopaque = null;
+    var pair: [2]usize = undefined;
+    var after: u32 = 0;
+
+    fn get(_: *Thing) callconv(.c) u32 {
+        Fiber.SwitchToFiber(home.?);
+        after = rt.Guards.insideOf(&owner);
+        return 3;
+    }
+
+    fn run(_: ?*anyopaque) callconv(.winapi) void {
+        const t: *const Thing.Table = @ptrFromInt(pair[1]);
+        _ = t.get(@ptrFromInt(pair[0]));
+        Fiber.SwitchToFiber(home.?);
+    }
+
+    /// Runs the fiber here till it parks or ends.
+    fn go(left: *u32) void {
+        home = Fiber.ConvertThreadToFiber(null);
+        defer _ = Fiber.ConvertFiberToThread();
+        Fiber.SwitchToFiber(fiber.?);
+        left.* = rt.Guards.insideOf(&owner);
+    }
+};
+
+test "a guarded call that parks is its task's, not its thread's" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    const l = try loaded();
+    defer l.deinit();
+    const guards = l.unit.guards(&Parked.owner);
+    defer guards.drop();
+    var table = Thing.table;
+    table.get = Parked.get;
+    var thing: Thing = .{ .n = 0 };
+    Parked.pair = .{ @intFromPtr(&thing), @intFromPtr(&table) };
+    try ok(guards.guard(at(try l.typeNamed("T.Thing"), @intFromPtr(&Parked.pair))));
+    Parked.fiber = Fiber.CreateFiber(256 << 10, Parked.run, null).?;
+    defer Fiber.DeleteFiber(Parked.fiber.?);
+    var left: u32 = 9;
+    Parked.go(&left);
+    try testing.expectEqual(0, left);
+    const other = try std.Thread.spawn(.{}, Parked.go, .{&left});
+    other.join();
+    try testing.expectEqual(0, left);
+    try testing.expectEqual(1, Parked.after);
+    try testing.expectEqual(0, rt.Guards.insideOf(&Parked.owner));
+    l.runtime.close(&Parked.owner);
+}
+
 test "blobs are counted, and others' are copied" {
     const runtime = rt.skry_rt();
     defer runtime.drop();

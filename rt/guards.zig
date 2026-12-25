@@ -12,6 +12,7 @@ const U = lang.Unit;
 const R = api.SkryRt;
 const Owner = R.Owner;
 const SpinLock = @import("promise.zig").SpinLock;
+const TaskLocal = @import("task_local.zig").TaskLocal;
 
 const Guards = @This();
 
@@ -62,15 +63,16 @@ const Guard = struct {
 
 pub const Error = dyn.Wrapper.Error;
 
-/// An owner whose code this thread is in, so closing it from there doesn't wait for itself.
+/// An owner whose code this task is in, so closing it from there doesn't wait for itself.
 const Inside = struct { owner: *Owner, outer: ?*Inside };
 
-threadlocal var inside: ?*Inside = null;
+/// The task's, as a call can park and go on in another thread.
+var inside: TaskLocal(struct { newest: ?*Inside = null }) = .{};
 
-/// How many calls this thread is in that count for `o`, as calls through a child count for its parents.
+/// How many calls this task is in that count for `o`, as calls through a child count for its parents.
 pub fn insideOf(o: *const Owner) u32 {
     var n: u32 = 0;
-    var at = inside;
+    var at = if (inside.there()) |list| list.newest else null;
     while (at) |x| : (at = x.outer) {
         var owner: ?*const Owner = x.owner;
         while (owner) |y| : (owner = y.parent) if (y == o) {
@@ -269,9 +271,11 @@ fn call(data: ?*anyopaque, slot: u32, args: []const *anyopaque, result: *anyopaq
         owner: *Owner,
 
         fn run(n_: *@This()) void {
-            var in: Inside = .{ .owner = n_.owner, .outer = inside };
-            inside = &in;
-            defer inside = in.outer;
+            // No memory to track it, so it isn't called
+            const list = inside.get() orelse return @memset(@as([*]u8, @ptrCast(n_.result))[0..n_.plan.ret_size], 0);
+            var in: Inside = .{ .owner = n_.owner, .outer = list.newest };
+            list.newest = &in;
+            defer list.newest = in.outer;
             dyn.call(n_.plan, n_.function, n_.args, n_.result);
         }
     };
