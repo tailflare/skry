@@ -101,6 +101,9 @@ pub fn use(c: *Checker, file: u32, scope: Scope, a: Ast.Attribute, where: Use) E
         break :last null;
     };
     var rest: std.ArrayList(*const Ast.Expr) = .empty;
+    var keys: std.ArrayList([]const Ast.Pick) = .empty;
+    for (a.args orelse &.{}) |arg| if (arg.key) |key| if (fieldNamed(decl, key) == null) try keys.append(c.a, key);
+    var key_at: usize = 0;
     for (a.args orelse &.{}) |arg| {
         var field: u32 = 0;
         var when: ?Unit.Variants = null;
@@ -110,7 +113,8 @@ pub fn use(c: *Checker, file: u32, scope: Scope, a: Ast.Attribute, where: Use) E
         }
         if (arg.key) |key| {
             if (fieldNamed(decl, key)) |i| field = i else {
-                when = try targets.condition(c, file, arg.at, key) orelse continue;
+                defer key_at += 1;
+                when = try targets.nearest(c, try targets.condition(c, file, arg.at, key) orelse continue, keys.items, key_at);
                 if (decl.fields.len != 1) {
                     try c.fail(file, arg.at, "only attributes with one field can differ by platform, like x86: 4", .{});
                     continue;

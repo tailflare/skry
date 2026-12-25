@@ -1,11 +1,11 @@
-/// Game versions: two on x64 with different types, two on x86 with the same ones.
+/// Game versions: two on x64 with different types and one built on another, two on x86 with the same ones.
 namespace Game;
 
-targets Trails { Kai: x64, Kuro: x64, Cs2: x86, Cs1: x86 }
+targets Trails { Kai: x64, KaiJp: Kai, Kuro: x64, Cs2: x86, Cs1: x86 }
 
 struct Status {
     [Offset(0)] hp: u32,
-    [Offset(Kai: 8, Kuro: 12, Cs2 | Cs1: 4)] mp: u32,
+    [Offset(Kai: 8, KaiJp: 16, Kuro: 12, Cs2 | Cs1: 4)] mp: u32,
 
     [At(Kai: 0x1100, Kuro: 0x2100, Cs2 | Cs1: 0x310)]
     fn rest(amount: u32) void;

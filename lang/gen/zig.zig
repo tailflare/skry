@@ -1270,7 +1270,20 @@ const Gen = struct {
             out.items.len -= 1;
             try out.print(g.a, " => {s},\n", .{text});
         }
-        try out.appendSlice(g.a, "    };\n};\n\n");
+        try out.appendSlice(g.a, "    };\n");
+        for (set.tags) |t| {
+            if (t.base != null) break;
+        } else {
+            try out.appendSlice(g.a, "};\n\n");
+            return out.items;
+        }
+        try out.appendSlice(g.a, "\n    /// The one it's built on at the bottom, or itself.\n    pub fn base(tag: @This()) @This() {\n        return switch (tag) {\n");
+        for (set.tags, 0..) |t, n| if (t.base != null) {
+            var at: usize = n;
+            while (set.tags[at].base) |b| at = b;
+            try out.print(g.a, "            .{s} => .{s},\n", .{ try g.id(t.name), try g.id(set.tags[at].name) });
+        };
+        try out.appendSlice(g.a, "            else => tag,\n        };\n    }\n};\n\n");
         return out.items;
     }
 

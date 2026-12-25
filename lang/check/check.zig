@@ -897,7 +897,7 @@ pub const Checker = struct {
             const tags = try c.a.dupe(Unit.Tag, set.tags);
             for (tags, t.item.kind.targets.tags) |*tag, written| {
                 for (written.attributes) |a| if (a.name.len == 1 and std.mem.eql(u8, a.name[0], "Only")) try c.fail(t.file, a.at, "where a tag runs goes after it, like {s}: x64", .{written.name});
-                tag.attributes = (try attributes.lower(c, t.file, t.scope, written.attributes, .tag, t.scope.only)).list;
+                tag.attributes = (try attributes.lower(c, t.file, t.scope, try std.mem.concat(c.a, Ast.Attribute, &.{ written.attributes, written.inherited }), .tag, t.scope.only)).list;
             }
             set.tags = tags;
         };

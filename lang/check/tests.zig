@@ -463,6 +463,34 @@ test "an attribute can have a type's name, unless it locates" {
     try fails("attribute A {}\nattribute A {}", "A is declared twice");
 }
 
+test "a tag built on another is it too, but for what's its own" {
+    var c = try ok(
+        \\[On(tag)] attribute Exes { names: []string }
+        \\[On(tag)] attribute Id { id: string }
+        \\targets Game { [Id("one"), Exes("a.exe")] V1: windows-x64, V2: windows-x64, [Exes("b.exe")] V1Jp: V1, V1Jp2: V1Jp, V2Jp: V2 }
+        \\struct S { [Offset(V1: 8, V2: 16, V1Jp: 4)] a: u32, [Only(V1)] b: u32, [Only(V1, !V1Jp)] c: u32, [Only(V2..)] d: u32 }
+    );
+    defer c.deinit();
+    const tags = c.unit.targets[0].tags;
+    try testing.expectEqual(0, tags[2].base.?);
+    try testing.expectEqual(null, tags[0].base);
+    try testing.expectEqual(1, tags[3].platforms.count());
+    try testing.expectEqualStrings("b.exe", c.unit.attribute(tags[3].attributes, "Exes").?.args[0].value.items[0].string);
+    try testing.expectEqual(1, tags[2].attributes.len - 1);
+    try testing.expectEqualStrings("one", c.unit.attribute(tags[3].attributes, "Id").?.args[0].value.string);
+    const fields = c.decl("S").kind.@"struct".fields;
+    for ([_]i128{ 8, 16, 4, 4, 16 }, 0..) |offset, i| {
+        const v = c.unit.variant(.windows_x64, &.{tags[i].name}).?;
+        try testing.expectEqual(offset, c.unit.attribute(fields[0].attributes, "Skry.Offset").?.arg(0, v).?.int);
+        try testing.expectEqual(i != 1 and i != 4, fields[1].only.contains(v));
+        try testing.expectEqual(i == 0, fields[2].only.contains(v));
+        try testing.expectEqual(i != 0, fields[3].only.contains(v));
+    }
+    try fails("targets Game { V1Jp: V1, V1: x64 }", "V1 isn't a platform");
+    try fails("targets Game { V1, V1Jp: V1 }\nstruct S { [Offset(V1: 8, V1: 4)] a: u32 }", "given twice");
+    try fails("targets Game { V1, V1Jp: V1 }\nstruct S { [Offset(V1Jp: 8, V1..: 4)] a: u32 }", "given twice");
+}
+
 test "a target set's tags have attributes, whose lists can be just one" {
     var c = try ok(
         \\[On(tag)] attribute Exes { names: []string }

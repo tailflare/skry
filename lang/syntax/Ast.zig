@@ -74,7 +74,7 @@ pub const Namespace = struct {
     items: ?[]Item,
 };
 
-/// `targets Game { V1: x86, V2: { x86, x64 }, V3 }`. No platform means all of them.
+/// `targets Game { V1: x86, V2: { x86, x64 }, V3, V3Jp: V3 }`. No platform means all of them.
 pub const Targets = struct {
     name: []const u8,
     tags: []Tag,
@@ -85,7 +85,15 @@ pub const Targets = struct {
         doc: ?[]const u8 = null,
         attributes: []Attribute = &.{},
         name: []const u8,
+
+        /// Its base's, if it has one.
         platforms: []const Platform,
+
+        /// The tag before it that it's built on.
+        base: ?u32 = null,
+
+        /// Its base's attributes, without those it has its own of.
+        inherited: []const Attribute = &.{},
     };
 
     /// Like `x64`, `windows` or `linux-x64`.

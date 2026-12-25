@@ -48,9 +48,11 @@ fn main() {
     {
         const _: () = assert!(core::mem::offset_of!(Game::Status_Kai, mp) == 8);
         const _: () = assert!(core::mem::offset_of!(Game::Trails::Kuro::Status, mp) == 12);
+        const _: () = assert!(core::mem::offset_of!(Game::Status_KaiJp, mp) == 16);
         let only_kuro = Game::New { x: 2 };
         assert!(only_kuro.x == 2 && Game::Element_Kuro::wind.0 == 2);
         Kai::run(0x1000);
+        KaiJp::run(0x1000);
         Kuro::run(0x2000);
     }
     #[cfg(target_arch = "x86")]

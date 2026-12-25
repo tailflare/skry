@@ -30,7 +30,7 @@ pub fn collect(c: *Checker, inputs: []const check.Input, asts: []const ?Ast, def
                         break :blk .empty;
                     });
                     if (taken(sets.items, defines.items, tag.name)) try c.fail(@intCast(file), tag.at, "{s} is already a tag or define", .{tag.name});
-                    out.* = .{ .name = tag.name, .doc = tag.doc, .source = .{ .file = @intCast(file), .at = tag.at }, .platforms = platforms };
+                    out.* = .{ .name = tag.name, .doc = tag.doc, .source = .{ .file = @intCast(file), .at = tag.at }, .platforms = platforms, .base = tag.base };
                 }
                 try sets.append(c.a, .{ .name = t.name, .doc = item.doc, .source = .{ .file = @intCast(file), .at = item.at }, .tags = tags });
             },
@@ -170,16 +170,12 @@ fn pick(c: *Checker, file: u32, at: u32, p: Ast.Pick) Error!?Unit.Variants {
 
 fn named(c: *Checker, file: u32, at: u32, p: Ast.Pick) Error!?Unit.Variants {
     for (c.targets, 0..) |set, s| for (set.tags, 0..) |tag, i| if (std.mem.eql(u8, tag.name, p.name)) {
-        const lo: u32, const hi: u32 = switch (p.range) {
-            .one => .{ @intCast(i), @intCast(i) },
-            .onward => .{ @intCast(i), @intCast(set.tags.len - 1) },
-            .through => .{ 0, @intCast(i) },
-        };
+        const lo: u32, const hi: u32 = reach(set, @intCast(i), p.range);
         return try matching(c, struct {
-            fn f(ctx: struct { usize, u32, u32 }, v: Unit.Variant) bool {
-                return v.tags[ctx[0]] >= ctx[1] and v.tags[ctx[0]] <= ctx[2];
+            fn f(ctx: struct { []const Unit.Tag, usize, u32, u32 }, v: Unit.Variant) bool {
+                return stepsTo(ctx[0], v.tags[ctx[1]], ctx[2], ctx[3]) != null;
             }
-        }.f, .{ s, lo, hi });
+        }.f, .{ set.tags, s, lo, hi });
     };
     if (p.range != .one) {
         try c.fail(file, at, "a range like {s}.. only works with a target set's tags", .{p.name});
@@ -197,6 +193,47 @@ fn named(c: *Checker, file: u32, at: u32, p: Ast.Pick) Error!?Unit.Variants {
             return ps.contains(v.platform);
         }
     }.f, platforms);
+}
+
+/// How many bases down from `tag` the first from `lo` to `hi` is. Null if there's none.
+fn stepsTo(tags: []const Unit.Tag, tag: u32, lo: u32, hi: u32) ?u32 {
+    var at = tag;
+    var steps: u32 = 0;
+    while (at < lo or at > hi) : (steps += 1) at = tags[at].base orelse return null;
+    return steps;
+}
+
+/// `when`, which `keys[mine]` holds on, without where another key names a nearer tag, as `V3Jp: 2` does by `V3: 1`.
+pub fn nearest(c: *Checker, when: Unit.Variants, keys: []const []const Ast.Pick, mine: usize) Error!Unit.Variants {
+    const w = try c.a.dupe(u64, when.words);
+    for (c.variants, 0..) |v, i| if (when.contains(i)) {
+        const steps = nearness(c, v, keys[mine]) orelse continue;
+        for (keys) |other| if ((nearness(c, v, other) orelse continue) < steps) {
+            w[i / 64] &= ~(@as(u64, 1) << @intCast(i % 64));
+            break;
+        };
+    };
+    return .{ .words = w, .written = when.written };
+}
+
+/// The fewest steps from `v`'s tags to one `picks` names.
+fn nearness(c: *Checker, v: Unit.Variant, picks: []const Ast.Pick) ?u32 {
+    var least: ?u32 = null;
+    for (picks) |p| if (!p.negated) for (c.targets, v.tags) |set, tag| for (set.tags, 0..) |t, i| if (std.mem.eql(u8, t.name, p.name)) {
+        const lo: u32, const hi: u32 = reach(set, @intCast(i), p.range);
+        const steps = stepsTo(set.tags, tag, lo, hi) orelse continue;
+        least = @min(least orelse steps, steps);
+    };
+    return least;
+}
+
+/// The first and last tag of a range from or to `at`.
+fn reach(set: Unit.Targets, at: u32, range: @FieldType(Ast.Pick, "range")) struct { u32, u32 } {
+    return switch (range) {
+        .one => .{ at, at },
+        .onward => .{ at, @intCast(set.tags.len - 1) },
+        .through => .{ 0, at },
+    };
 }
 
 /// Like `windows-x64`, or `windows-x64 Kai` with a tag.

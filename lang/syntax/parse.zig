@@ -482,7 +482,19 @@ const Parser = struct {
             const at = p.tok.start;
             const tag = try p.name();
             var platforms: std.ArrayList(Ast.Targets.Platform) = .empty;
-            if (p.eat(.colon)) {
+            const base: ?u32 = base: {
+                if (p.tok.tag != .colon) break :base null;
+                const named = p.peek();
+                for (tags.items, 0..) |t, i| if (std.mem.eql(u8, t.name, p.source[named.start..named.end])) {
+                    p.advance();
+                    p.advance();
+                    break :base @intCast(i);
+                };
+                break :base null;
+            };
+            if (base) |i| {
+                try platforms.appendSlice(p.arena, tags.items[i].platforms);
+            } else if (p.eat(.colon)) {
                 if (p.eat(.l_brace)) {
                     while (true) {
                         try platforms.append(p.arena, try p.platform());
@@ -492,11 +504,22 @@ const Parser = struct {
                     }
                 } else try platforms.append(p.arena, try p.platform());
             }
-            try tags.append(p.arena, .{ .at = at, .end = p.taken, .doc = h.doc, .attributes = h.attributes, .name = tag, .platforms = try platforms.toOwnedSlice(p.arena) });
+            try tags.append(p.arena, .{ .at = at, .end = p.taken, .doc = h.doc, .attributes = h.attributes, .name = tag, .platforms = try platforms.toOwnedSlice(p.arena), .base = base, .inherited = if (base) |i| try p.inherited(h.attributes, tags.items[i]) else &.{} });
             if (p.tok.tag != .r_brace) _ = try p.expect(.comma, "',' or '}'");
         }
         if (tags.items.len == 0) return p.fail(p.tok.start, "expected tags, like targets Game {{ V1, V2 }}", .{});
         return .{ .targets = .{ .name = n, .tags = try tags.toOwnedSlice(p.arena) } };
+    }
+
+    /// What `from` has that isn't in `own`, by the last part of its name.
+    fn inherited(p: *Parser, own: []const Ast.Attribute, from: Ast.Targets.Tag) Error![]const Ast.Attribute {
+        var list: std.ArrayList(Ast.Attribute) = .empty;
+        for ([_][]const Ast.Attribute{ from.attributes, from.inherited }) |all| for (all) |x| {
+            for (own) |o| {
+                if (std.mem.eql(u8, o.name[o.name.len - 1], x.name[x.name.len - 1])) break;
+            } else try list.append(p.arena, x);
+        };
+        return list.toOwnedSlice(p.arena);
     }
 
     fn isOs(n: []const u8) bool {

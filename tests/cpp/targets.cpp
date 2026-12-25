@@ -39,10 +39,12 @@ int main() {
     CHECK(plain.a == 1);
 #if defined(SKRY_WINDOWS_X64) || defined(SKRY_LINUX_X64) || defined(SKRY_MACOS_X64)
     static_assert(offsetof(Game::Status_Kai, mp) == 8, "Kai's mp");
+    static_assert(offsetof(Game::Status_KaiJp, mp) == 16, "KaiJp's mp");
     static_assert(offsetof(Game::Status_Kuro, mp) == 12, "Kuro's mp");
     Game::New only_kuro = { 2 };
     CHECK(only_kuro.x == 2 && int(Game::Element_Kuro::wind) == 2);
     try_Kai(0x1000);
+    try_KaiJp(0x1000);
     try_Kuro(0x2000);
 #elif defined(SKRY_WINDOWS_X86) || defined(SKRY_LINUX_X86)
     static_assert(offsetof(Game::Status_Cs2, mp) == 4, "Cs2's mp");

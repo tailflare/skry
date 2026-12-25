@@ -113,6 +113,11 @@ pub const Tag = struct {
     doc: ?[]const u8 = null,
     source: Source,
     platforms: Platforms,
+
+    /// The tag before it in the set that it's built on. Conditions that name that one hold for it too.
+    base: ?u32 = null,
+
+    /// With its base's, other than those it has its own of.
     attributes: []const Attribute = &.{},
 };
 

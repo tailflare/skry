@@ -51,10 +51,12 @@ int main(void) {
     CHECK(plain.a == 1);
 #if defined(SKRY_WINDOWS_X64) || defined(SKRY_LINUX_X64) || defined(SKRY_MACOS_X64)
     SKRY_ASSERT(offsetof(Game_Status_Kai, mp) == 8, "Kai's mp");
+    SKRY_ASSERT(offsetof(Game_Status_KaiJp, mp) == 16, "KaiJp's mp");
     SKRY_ASSERT(offsetof(Game_Status_Kuro, mp) == 12, "Kuro's mp");
     Game_New only_kuro = { 2 };
     CHECK(only_kuro.x == 2 && Game_Element_Kuro_wind == 2);
     try_Kai(0x1000);
+    try_KaiJp(0x1000);
     try_Kuro(0x2000);
 #elif defined(SKRY_WINDOWS_X86) || defined(SKRY_LINUX_X86)
     SKRY_ASSERT(offsetof(Game_Status_Cs2, mp) == 4, "Cs2's mp");
