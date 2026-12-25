@@ -1,6 +1,4 @@
-/* Finds located.skry's declarations through locators of its own, and checks each is looked
- * for once, again after its slot is cleared, every time if it's kept out of it, and not at all once
- * it isn't there. */
+/* Finds located.skry's declarations with its own locators, and checks when they're asked. */
 
 #include <stdarg.h>
 #include <stdio.h>

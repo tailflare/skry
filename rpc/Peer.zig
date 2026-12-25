@@ -20,10 +20,12 @@ io: std.Io,
 
 /// Makes our calls' promises.
 rt: rtz.Runtime,
+
 unit: *const Unit,
 
 /// This platform's variant of `unit`.
 variant: usize,
+
 out: *std.Io.Writer,
 
 /// Held while writing a line to `out`.
@@ -31,6 +33,7 @@ sending: std.Io.Mutex = .init,
 
 /// Held for everything below.
 lock: std.Io.Mutex = .init,
+
 stubs: dyn.Stubs = .{},
 said_hello: bool = false,
 closed: bool = false,
@@ -38,6 +41,7 @@ served: std.array_hash_map.String(*Served) = .empty,
 
 /// The other end's traits and hashes, once it's said hello.
 remote: ?std.hash_map.String(u64) = null,
+
 names: std.heap.ArenaAllocator,
 
 /// Spare arenas, so messages don't need new ones.
@@ -45,6 +49,7 @@ rooms: std.ArrayList(*Room) = .empty,
 
 /// For `rooms`. Take it after `lock` if you need both.
 rooms_lock: std.Io.Mutex = .init,
+
 next_id: u64 = 1,
 next_fn: u64 = 1,
 calls: std.array_hash_map.Auto(u64, *Call) = .empty,
@@ -57,6 +62,7 @@ clients: std.ArrayList(*Client) = .empty,
 
 /// How many replies are being sent. `close` waits for them.
 replying: usize = 0,
+
 replied: std.Io.Condition = .init,
 
 /// How many of the other end's calls aren't freed yet.
@@ -318,10 +324,12 @@ const Incoming = struct {
 
     /// Our own number for it, as the other end's ids can repeat.
     seq: u64,
+
     kind: *PromiseKind,
 
     /// The arena it's in, with its arguments and result.
     room: *Room,
+
     promise: [2]usize = .{ 0, 0 },
 
     /// Whoever sets it sends the reply. Needs the lock.
@@ -398,6 +406,7 @@ const Callee = struct {
 
     /// The other end's id for the call, and our `seq`.
     call: u64,
+
     seq: u64,
 
     /// Needs the lock.
@@ -891,6 +900,7 @@ const PromiseKind = struct {
 
     /// Its slots in the table.
     drop_slot: u32,
+
     then: u32,
     take: u32,
     cancel: u32,
@@ -942,6 +952,7 @@ const Method = struct {
 
     /// How to call it on an object we serve.
     plan: ?Plan = null,
+
     kind: *PromiseKind,
 
     /// Each parameter's kind, if it's a `fn`.

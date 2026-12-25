@@ -173,16 +173,19 @@ pub const Places = std.EnumSet(Place);
 pub const Namespace = struct {
     /// The full name.
     name: []const u8,
+
     doc: ?[]const u8 = null,
     source: Source,
 
     /// The one it's in, or null for a file.
     parent: ?u32 = null,
+
     only: Variants,
     attributes: []const Attribute = &.{},
 
     /// In the order they're written.
     decls: []const DeclId = &.{},
+
     code: []const Code = &.{},
 };
 
@@ -193,10 +196,12 @@ pub const Code = struct {
 
     /// Where its text starts.
     source: Source,
+
     doc: ?[]const u8 = null,
 
     /// Empty for a function's code, as the function has them.
     attributes: []const Attribute = &.{},
+
     only: Variants,
 };
 
@@ -206,12 +211,14 @@ pub const Visibility = enum { public, internal, private };
 pub const Decl = struct {
     /// The full name. Two files can each have a private one with the same name, and two libraries an internal one.
     name: []const u8,
+
     doc: ?[]const u8 = null,
     source: Source,
     visibility: Visibility = .public,
 
     /// Which variants it's on.
     only: Variants,
+
     attributes: []const Attribute = &.{},
 
     /// A generic's parameters. Only its instances have a layout.
@@ -219,10 +226,14 @@ pub const Decl = struct {
 
     /// The generic and arguments it was made from.
     instance: ?Instance = null,
+
     kind: Kind,
 
     /// Its type, if it is one.
     type: ?TypeId = null,
+
+    /// The struct, union or opaque a function or static is in, like `Manager` for `Manager.give`.
+    owner: ?DeclId = null,
 
     /// Its layout on each variant, or null where it isn't there.
     layout: []const ?Layout = &.{},
@@ -286,12 +297,22 @@ pub const Layout = struct {
 
     /// Where a tagged union's payload starts.
     payload: u64 = 0,
+
+    /// The packing a compiler needs to lay it out like this, if any.
+    pack: ?u64 = null,
+
+    /// Whether its alignment is above what its fields and base give it.
+    raised: bool = false,
+
+    /// Unused bytes after a struct's last field, or a union's biggest.
+    gap: u64 = 0,
 };
 
 /// Where a field is. In bits, for a bitfield.
 pub const Placed = struct {
     /// Index into the container's fields.
     field: u32,
+
     offset: u64,
     size: u64,
 
@@ -300,11 +321,21 @@ pub const Placed = struct {
 
     /// Its type's normal alignment.
     natural: u64 = 1,
+
+    /// Unused bytes before it, in a struct.
+    gap: u64 = 0,
+
+    /// Whether the gap is more than a compiler leaves, so it has to be written.
+    padded: bool = false,
+
+    /// Whether a compiler would align it higher, so it has to be written as bytes.
+    bytes: bool = false,
 };
 
 pub const Container = struct {
     /// A struct's base, a bitfield's backing type or a union's tag.
     base: ?TypeId = null,
+
     fields: []const Field,
 
     /// An empty struct still takes a byte.
@@ -326,6 +357,7 @@ pub const Field = struct {
 
     /// The default value, if it has one.
     default: ?Value = null,
+
     only: Variants,
     attributes: []const Attribute = &.{},
 };
@@ -368,6 +400,7 @@ pub const Value = union(enum) {
 
     /// A struct's fields by name, or a list's items in order.
     fields: []const struct { name: []const u8, value: Value },
+
     items: []const Value,
 
     /// A union's member.
@@ -402,6 +435,7 @@ pub const Signature = struct {
 
     /// How it gives a generic `T`, which goes through its last parameter.
     result: ?Result = null,
+
     variadic: bool = false,
     convention: Convention = .c,
 };
@@ -420,6 +454,7 @@ pub const Convention = enum {
 
     /// stdcall on 32-bit Windows, C everywhere else.
     system,
+
     stdcall,
     thiscall,
     fastcall,
@@ -470,6 +505,7 @@ pub const Access = struct {
 pub const Table = struct {
     /// Takes a name and gives an address, like `vkGetDeviceProcAddr`.
     loader: DeclId,
+
     functions: []const DeclId,
 };
 
@@ -480,6 +516,7 @@ pub const Export = struct {
     pub const Name = struct {
         /// The variants it's for, or null for the rest.
         when: ?Variants = null,
+
         library: []const u8,
         symbol: []const u8,
     };
@@ -500,6 +537,7 @@ pub const Param = struct {
 pub const Static = struct {
     /// Void if it's only an address.
     type: TypeId,
+
     found: Found,
 
     /// What it starts as. Null if it's found.
@@ -602,6 +640,7 @@ pub const OfType = struct {
     pub const CanBe = enum {
         /// Any named type that isn't a trait.
         any,
+
         @"struct",
         trait,
 
@@ -691,6 +730,7 @@ pub const Attribute = struct {
 
         /// The variants it's for, like `x86: 1`, or null for the rest.
         when: ?Variants = null,
+
         value: Value,
     };
 
@@ -724,10 +764,12 @@ pub const Type = union(enum) {
 
     /// The name of a declaration or field. Only in attributes.
     name,
+
     pointer: Pointer,
 
     /// `?T`: null for pointers and such, else the value and a flag byte.
     optional: TypeId,
+
     array: Array,
 
     /// `[]T`: a pointer, then a count.
@@ -738,6 +780,7 @@ pub const Type = union(enum) {
 
     /// What a `*fn` points at.
     function: Signature,
+
     decl: DeclId,
 
     /// A generic's type parameter.
@@ -788,9 +831,15 @@ pub fn resolved(u: *const @This(), t: TypeId) Type {
 
 /// Whether `?T` is just a null `T`, with no flag.
 pub fn nullable(u: *const @This(), t: TypeId) bool {
-    return switch (u.resolved(t)) {
+    return isNullable(u.decls, u.resolved(t));
+}
+
+/// `nullable`, of a resolved type.
+pub fn isNullable(decls: []const Decl, t: Type) bool {
+    return switch (t) {
+        // A fn value is null if its table is
         .pointer, .cstring, .osstring, .string, .slice, .function => true,
-        .decl => |d| switch (u.decl(d).kind) {
+        .decl => |d| switch (decls[@backingInt(d)].kind) {
             .trait => |x| x.dispatch == .object,
             else => false,
         },

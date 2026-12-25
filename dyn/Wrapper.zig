@@ -14,6 +14,7 @@ const Wrapper = @This();
 
 /// A COM or Virtual object's table. The object is this field's address.
 vtbl: usize,
+
 handler: Handler,
 data: ?*anyopaque,
 
@@ -22,6 +23,7 @@ dropped: ?*const fn (data: ?*anyopaque) void,
 
 /// Many objects share this table, so the handler gets the data pointer first. `drop` is slot 0 and `call` slot 1.
 shared: bool = false,
+
 table: []usize,
 slots: []Slot,
 
@@ -37,6 +39,7 @@ pub const Slot = struct {
 
     /// Whether it takes an object pointer, which the handler isn't given.
     self: bool = true,
+
     plan: ?Plan = null,
     closure: ?*Closure = null,
 };

@@ -9,10 +9,12 @@ const Pool = @This();
 
 /// Blocks are powers of two, from `smallest` to `spare_limit`.
 const smallest = 64;
+
 const alignment: Alignment = .@"16";
 
 /// How much can be spare at once. Anything more goes back to `gpa`.
 const spare_limit = 4 << 20;
+
 const sizes = std.math.log2_int(usize, spare_limit / smallest) + 1;
 
 const Spare = struct { next: ?*Spare };
@@ -24,6 +26,7 @@ spare_bytes: usize = 0,
 
 /// Blocks that aren't freed yet. They can outlive whoever made the pool.
 out: usize = 0,
+
 closed: bool = false,
 
 pub fn create(gpa: Allocator) Allocator.Error!*Pool {

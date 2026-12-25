@@ -26,6 +26,7 @@ pub const Run = struct {
 
     /// The `define`s to check with.
     defines: []const []const u8 = &.{},
+
     outputs: []const Output = &.{},
 
     /// `slangc -reflection-json` files to check against the unit.
@@ -49,6 +50,7 @@ pub const As = union(enum) {
 
     /// Every declaration's and trait function's hash and name, one per line.
     hashes,
+
     c: c.Options,
     zig: zig.Options,
     cpp: cpp.Options,

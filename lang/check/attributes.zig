@@ -21,6 +21,7 @@ pub const Lowered = struct {
 
     /// An attribute's `On` and `Locates`.
     on: Unit.Places = .full,
+
     within: []const Unit.DeclId = &.{},
     locates: bool = false,
 };
@@ -89,7 +90,7 @@ pub fn use(c: *Checker, file: u32, scope: Scope, a: Ast.Attribute, where: Use) E
     var args: std.ArrayList(Unit.Attribute.Arg) = .empty;
     var whole = true;
     var next: u32 = 0;
-    // A list takes the rest, if it's the last field or those after it are optional, so they're only given by name
+    // A list takes the rest if only optional fields come after it, which are then given by name
     const last: ?u32 = last: {
         var i = decl.fields.len;
         while (i > 0) : (i -= 1) {

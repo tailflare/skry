@@ -127,6 +127,7 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
     try c.lowerTags();
     try values.checkNames(&c);
     try c.checkDefaults();
+    try c.findOwners();
     if (diagnostics.items.len > 0) return error.CheckFailed;
     try imports.renew(&c, &im);
     try layout.run(&c);
@@ -165,6 +166,7 @@ pub const Pending = struct {
 
     /// The namespaces it's in, with its own name last.
     scope: Scope,
+
     state: enum { waiting, lowering, done } = .waiting,
 
     const Item = union(enum) {
@@ -222,10 +224,12 @@ pub const Scope = struct {
 const Namespace = struct {
     /// Null for a file.
     item: ?*const Ast.Item,
+
     file: u32,
 
     /// What's around it.
     scope: Scope,
+
     name: []const u8 = "",
     parent: ?u32 = null,
     decls: std.ArrayList(Unit.DeclId) = .empty,
@@ -246,6 +250,7 @@ pub const Checker = struct {
 
     /// Library names, Skry's last.
     libraries: []const []const u8 = &.{},
+
     name: ?[]const u8 = null,
     diagnostics: *std.ArrayList(Diagnostic),
     pending: std.ArrayList(Pending) = .empty,
@@ -271,6 +276,7 @@ pub const Checker = struct {
 
     /// Where each target set is written.
     tagged: std.ArrayList(Tagged) = .empty,
+
     variants: []const Unit.Variant = &.{},
     defines: []const []const u8 = &.{},
     defined: []const []const u8 = &.{},
@@ -380,7 +386,7 @@ pub const Checker = struct {
         }
     }
 
-    /// A struct's or opaque's constants, statics and functions, as declarations in it. Its functions take it as `this`, unless they're static.
+    /// A struct's or opaque's members as declarations. Its functions take it as `this`, unless they're static.
     fn collectMembers(c: *Checker, file: u32, scope: Scope, item: *const Ast.Item, name: Ast.Path, of: Unit.DeclId, members: []const Ast.Item) Error!void {
         const inside: Scope = .{ .path = try join(c.a, scope.path, name), .uses = scope.uses, .only = scope.only, .visibility = scope.visibility, .table = scope.table };
         const is_opaque = item.kind == .opaque_;
@@ -439,7 +445,22 @@ pub const Checker = struct {
         try got.value_ptr.append(c.a, id);
     }
 
-    /// Gives each struct and opaque its base's functions that take `this`, taking it instead, unless it has one of that name.
+    /// Gives each function and static the type it's in, by its name.
+    fn findOwners(c: *Checker) Error!void {
+        for (c.decls.items, 0..) |*d, i| {
+            if (d.owner != null or (d.kind != .function and d.kind != .static)) continue;
+            const dot = std.mem.lastIndexOfScalar(u8, d.name, '.') orelse continue;
+            d.owner = c.this_of.get(@fromBackingInt(@intCast(i))) orelse for ([_]Unit.Visibility{ .private, .internal, .public }) |visibility| {
+                const of = c.by_name.get(try c.nameKey(visibility, d.source.file, d.name[0..dot])) orelse continue;
+                switch (c.decls.items[@backingInt(of)].kind) {
+                    .@"struct", .@"union", .@"opaque" => break of,
+                    else => {},
+                }
+            } else null;
+        }
+    }
+
+    /// Gives each struct and opaque its base's functions that take `this`, unless it has one of that name.
     fn inherit(c: *Checker) Error!void {
         var done: std.AutoHashMapUnmanaged(Unit.DeclId, void) = .empty;
         const count = c.decls.items.len;
@@ -571,7 +592,7 @@ pub const Checker = struct {
                     const now_extern = isExtern(item);
                     const reaches = c.libraryOf(p.file) == c.libraryOf(file);
                     if (isExtern(p.item) != now_extern and p.item == .item and reaches) {
-                        // It's where the extern one is, so it's that library's, with the full one's body
+                        // It stays where the extern one is, with the full one's body
                         const d = &c.decls.items[@backingInt(was)];
                         if (now_extern) {
                             p.item = .{ .item = try c.joined(item.item, p.item.item) };
@@ -1666,16 +1687,7 @@ pub const Checker = struct {
 
     /// Whether `?T` is just a null `T`.
     pub fn nullable(c: *Checker, id: Unit.TypeId) bool {
-        return switch (c.resolved(id)) {
-            // A fn value is null if its table is
-            .pointer, .cstring, .osstring, .string, .slice, .function => true,
-            .decl => |d| switch (c.decls.items[@backingInt(d)].kind) {
-                .trait => |t| t.dispatch == .object,
-                else => false,
-            },
-            .of => |x| x.can_be == .trait or x.can_be == .@"fn",
-            else => false,
-        };
+        return Unit.isNullable(c.decls.items, c.resolved(id));
     }
 
     /// The one `TypeId` for `t`.

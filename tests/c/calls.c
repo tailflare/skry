@@ -1,5 +1,4 @@
-/* Calls what calls.skry declares, through the generated header, and checks what comes back. It runs
- * on Windows, and only compiles elsewhere. CALLS_LOADED is set when its exports are loaded. */
+/* Calls what calls.skry declares. Only Windows runs it. CALLS_LOADED is set when its exports are loaded. */
 
 #include <stdio.h>
 #include <string.h>
@@ -19,7 +18,7 @@ static int failed;
         } \
     } while (0)
 
-/* A COM object in C: its table, then what it keeps. */
+/* A COM object in C: its table, then its own fields. */
 typedef struct Counter {
     Calls_ICounter base;
     uint32_t refs;

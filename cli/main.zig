@@ -8,7 +8,7 @@ fn usage() noreturn {
         \\usage: skry json <out.json> [options] <folder>
         \\       skry skb <out folder> [options] <folder>
         \\       skry hash <out.txt> [options] <folder>
-        \\       skry c <out.h> [--prefix p] [--linked[=a.dll,...]] [options] <folder>
+        \\       skry c <out.h> [--linked[=a.dll,...]] [options] <folder>
         \\       skry zig <out.zig> [--linked[=a.dll,...]] [--type Name=module.Type]... [options] <folder>
         \\       skry zig <out.zig> --skry
         \\       skry zig reflect <out.zig> [--type Name=module.Type]...
@@ -104,8 +104,6 @@ pub fn main(init: std.process.Init) !void {
                 .json, .skb, .hashes, .slang => unreachable,
                 inline else => |*options| options.linked = if (names.items.len > 0) .{ .only = names.items } else .all,
             }
-        } else if (as == .c and std.mem.eql(u8, arg, "--prefix")) {
-            as.c.prefix = args.next() orelse usage();
         } else if (as == .zig and std.mem.eql(u8, arg, "--skry")) {
             as.zig.skry = true;
         } else if (as == .zig and std.mem.eql(u8, arg, "--type")) {

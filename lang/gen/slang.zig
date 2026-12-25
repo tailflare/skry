@@ -1,4 +1,4 @@
-//! Writes shared types as Slang. Only what's marked for shaders, and what that uses. Layouts that don't match on every target are errors.
+//! Writes types marked for shaders, and what they use, as Slang. A layout that differs between targets is an error.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -109,6 +109,7 @@ const Gen = struct {
 
     /// The namespace being written.
     open: []const u8 = "",
+
     module: ?Module = null,
 
     /// The libraries it uses.

@@ -25,6 +25,7 @@ around: ?Around = null,
 
 /// Entry points for wrappers. Needs `lock`, like the lists.
 stubs: dyn.Stubs = .{},
+
 lock: SpinLock = .{},
 
 /// Every guard made.
@@ -52,6 +53,7 @@ const Guard = struct {
 
     /// The real object's data pointer and table.
     original: [2]usize,
+
     wrapper: *dyn.Wrapper,
 
     /// The slot of `Owned.drop`, if it's owned.

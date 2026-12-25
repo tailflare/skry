@@ -80,6 +80,7 @@ const Value = struct {
 
     /// Which `TaskLocal` it's for.
     of: *const anyopaque,
+
     end: *const fn (v: *Value) void,
     free: *const fn (v: *Value) void,
 };

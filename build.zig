@@ -105,7 +105,7 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    // skry.find's dlopen off Windows
+    // It needs libc off Windows, for skry.find's dlopen
     const rt = b.addModule("skry_rt", .{ .root_source_file = b.path("rt/root.zig"), .target = target, .optimize = optimize, .link_libc = needsLibc(target), .imports = &.{
         .{ .name = "skry_lang", .module = lang },
         .{ .name = "skry_dyn", .module = dyn },
@@ -118,7 +118,7 @@ pub fn build(b: *std.Build) void {
     const rt_hpp = generate(b, cli, .{ .as = .{ .cpp = .{ .linked = .all } }, .name = "skryrt.hpp", .library = rt_folder });
     const rt_rs = generate(b, cli, .{ .as = .{ .rust = .{} }, .name = "skryrt.rs", .library = rt_folder });
     const rt_cs = generate(b, cli, .{ .as = .{ .cs = .{} }, .name = "skryrt.cs", .library = rt_folder });
-    // A library and one that uses it. `Shapes.Shade` and `Shapes.Tint` are extern: they're reflected from the program's own
+    // A library and one that uses it. Its extern types are reflected from given.zig
     const given_host = b.createModule(.{ .root_source_file = b.path("tests/zig/given.zig"), .target = b.graph.host });
     const shapes = withReflected(b, cli, b.path("tests/libs/shapes"), .{ .types = &.{ .{ "Shapes.Shade", "given.Shade" }, .{ "Shapes.Tint", "given.Tint" } }, .modules = &.{.{ "given", given_host }} });
     const with_shapes: []const Library = b.allocator.dupe(Library, &.{.{ .name = "Shapes", .dir = shapes }}) catch @panic("OOM");
@@ -460,8 +460,9 @@ pub const Generate = struct {
 
         /// A folder with the library's `.skb`, and in `deps` the `.skb` of each library it uses.
         skb,
+
         hash,
-        c: struct { prefix: []const u8 = "", linked: Linked = .none },
+        c: struct { linked: Linked = .none },
         zig: struct {
             linked: Linked = .none,
 
@@ -482,6 +483,7 @@ pub const Generate = struct {
 
     /// The libraries it uses that its `skry.json` lists without a path.
     libraries: []const Library = &.{},
+
     defines: []const []const u8 = &.{},
 };
 
@@ -513,7 +515,6 @@ pub fn generate(b: *std.Build, skry: *std.Build.Step.Compile, g: Generate) std.B
         },
     }
     if (g.as == .zig) for (g.as.zig.types) |t| run.addArgs(&.{ "--type", b.fmt("{s}={s}", .{ t[0], t[1] }) });
-    if (g.as == .c and g.as.c.prefix.len > 0) run.addArgs(&.{ "--prefix", g.as.c.prefix });
     for (g.defines) |d| run.addArgs(&.{ "-D", d });
     var tracked: std.hash_map.String(void) = .empty;
     for (g.libraries) |l| {
@@ -640,36 +641,28 @@ pub fn runtimeLibrary(dep: *std.Build.Dependency) Library {
 
 /// Skry's own types for Zig, imported as `skry`.
 pub fn skryModule(b: *std.Build, skry: *std.Build.Step.Compile) std.Build.LazyPath {
-    const run = b.addRunArtifact(skry);
-    run.addArg("zig");
-    const out = run.addOutputFileArg("skry.zig");
-    run.addArg("--skry");
-    return out;
+    return skryTypes(b, skry, "zig", "skry.zig");
 }
 
 /// Skry's own types for C++, `skry.hpp`.
 pub fn skryHeader(b: *std.Build, skry: *std.Build.Step.Compile) std.Build.LazyPath {
-    const run = b.addRunArtifact(skry);
-    run.addArg("cpp");
-    const out = run.addOutputFileArg("skry.hpp");
-    run.addArg("--skry");
-    return out;
+    return skryTypes(b, skry, "cpp", "skry.hpp");
 }
 
 /// Skry's own types for Rust, the `skry` crate.
 pub fn skryCrate(b: *std.Build, skry: *std.Build.Step.Compile) std.Build.LazyPath {
-    const run = b.addRunArtifact(skry);
-    run.addArg("rust");
-    const out = run.addOutputFileArg("skry.rs");
-    run.addArg("--skry");
-    return out;
+    return skryTypes(b, skry, "rust", "skry.rs");
 }
 
 /// Skry's own types for C#, `Skry.cs`.
 pub fn skryCs(b: *std.Build, skry: *std.Build.Step.Compile) std.Build.LazyPath {
+    return skryTypes(b, skry, "cs", "Skry.cs");
+}
+
+fn skryTypes(b: *std.Build, skry: *std.Build.Step.Compile, language: []const u8, name: []const u8) std.Build.LazyPath {
     const run = b.addRunArtifact(skry);
-    run.addArg("cs");
-    const out = run.addOutputFileArg("Skry.cs");
+    run.addArg(language);
+    const out = run.addOutputFileArg(name);
     run.addArg("--skry");
     return out;
 }
@@ -800,6 +793,7 @@ const Rust = struct {
 
         /// A program. Only checked if it can't link.
         main: bool = false,
+
         cfgs: []const []const u8 = &.{},
 
         /// Objects to link.

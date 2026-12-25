@@ -61,7 +61,7 @@ pub fn explain(name: []const u8, message: []const u8) void {
     s.pending = Told.make(task_local.gpa, name, message);
 }
 
-/// Why this task's call failed with `name`, or empty. Lasts until the next call.
+/// Why this task's call failed with `name`, or empty. Clears it. Lasts until the next call.
 pub fn explanation(name: []const u8) []const u8 {
     const s = slots.there() orelse return "";
     const t = s.pending orelse return "";

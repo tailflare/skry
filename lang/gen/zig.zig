@@ -56,7 +56,7 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     try g.namespace(root, 0);
     for (options.types, g.used) |given, used| if (!used) return g.unsupported(try g.print("there's no struct, union or enum '{s}' here to use '{s}' for", .{ given.name, given.is }));
     const checks = try g.instanceChecks();
-    if (checks.len > 0) try w.print("comptime {{\n{s}}}\n", .{try indent(a, checks, 4, true)});
+    if (checks.len > 0) try w.print("comptime {{\n{s}}}\n", .{try shared.indent(a, checks, 4)});
     for (g.fns.values()) |text| try w.writeAll(text);
     try g.givenTypes();
 }
@@ -612,6 +612,7 @@ const Node = struct {
 
     /// A target set's index, if it's one.
     set: ?usize = null,
+
     children: std.ArrayList(*Node) = .empty,
 };
 
@@ -623,10 +624,12 @@ const Gen = struct {
 
     /// What goes inside the declaration being written.
     members: ?[]const u8 = null,
+
     note: *[]const u8,
 
     /// Type names for the generic function being written.
     asked: []const []const u8 = &.{},
+
     inline_of: []?Inline,
 
     /// Which of `options.types` got used.
@@ -648,6 +651,7 @@ const Gen = struct {
 
         /// Its scope, and the fn values that use its parameters.
         scope: ?*Scope = null,
+
         fns: ?*std.array_hash_map.String([]const u8) = null,
     } = .{},
 
@@ -1030,7 +1034,7 @@ const Gen = struct {
             try g.namespace(c, depth + 1);
             try g.indented("};\n\n", depth);
         }
-        if (checks.items.len > 0) try g.indented(try g.print("comptime {{\n{s}}}\n", .{try indent(g.a, checks.items, 4, true)}), depth);
+        if (checks.items.len > 0) try g.indented(try g.print("comptime {{\n{s}}}\n", .{try shared.indent(g.a, checks.items, 4)}), depth);
     }
 
     /// What's in a type. If it's written once per tag, that uses its tags' names.
@@ -1059,11 +1063,11 @@ const Gen = struct {
     fn withMembers(g: *Gen, text: []const u8) Error![]const u8 {
         const members = g.members orelse return text;
         const end = std.mem.lastIndexOfScalar(u8, text, '}') orelse return g.unsupported("Zig writes declarations only inside a struct, union, bitfield or enum");
-        return g.print("{s}\n{s}\n{s}", .{ text[0..end], try indent(g.a, std.mem.trimEnd(u8, members, "\n"), 4, true), text[end..] });
+        return g.print("{s}\n{s}\n{s}", .{ text[0..end], try shared.indent(g.a, std.mem.trimEnd(u8, members, "\n"), 4), text[end..] });
     }
 
     fn indented(g: *Gen, text: []const u8, depth: usize) Error!void {
-        try g.w.writeAll(try indent(g.a, text, depth * 4, true));
+        try g.w.writeAll(try shared.indent(g.a, text, depth * 4));
     }
 
     // Declarations
@@ -1100,7 +1104,7 @@ const Gen = struct {
             for (texts, 0..) |*t, v| t.* = if (x.only.contains(v)) if (try g.typeExpr(d, v)) |t_| try g.withMembers(t_) else null else null;
             const chosen = try g.select(d, texts);
             try out.print(g.a, "pub fn {s}({s}) type {{\n{s}    return {s};\n}}\n\n", .{
-                n, tags, try indent(g.a, try g.discards(sc), 4, true), try indent(g.a, chosen, 4, false),
+                n, tags, try shared.indent(g.a, try g.discards(sc), 4), try shared.indentRest(g.a, chosen, 4),
             });
             return out.items;
         }
@@ -1192,7 +1196,7 @@ const Gen = struct {
                 try text.appendSlice(g.a, "extern struct {\n");
                 if (c.base) |b| try text.print(g.a, "    base: {s},\n", .{try g.typeText(b)});
                 for (c.fields) |f| {
-                    if (g.counted(f) != null) return g.unsupported("Zig doesn't write a generic with a counted array");
+                    if (shared.counted(g.u, f) != null) return g.unsupported("Zig doesn't write a generic with a counted array");
                     try g.memberDocs(&text, f.doc);
                     const default = if (f.default) |val| try g.value(f.type.?, val) else try g.zero(f.type.?);
                     try text.print(g.a, "    {s}: {s} = {s},\n", .{ try g.id(f.name), try g.typeText(f.type.?), default });
@@ -1224,12 +1228,12 @@ const Gen = struct {
         if (fns.count() > 0) {
             const close = std.mem.lastIndexOfScalar(u8, text.items, '}').?;
             var local: std.ArrayList(u8) = .empty;
-            for (fns.values()) |f| try local.appendSlice(g.a, try indent(g.a, f, 4, true));
+            for (fns.values()) |f| try local.appendSlice(g.a, try shared.indent(g.a, f, 4));
             try text.insertSlice(g.a, close, local.items);
         }
         const at_parts = try g.parts(d);
         try out.print(g.a, "pub fn {s}({s}) type {{\n{s}    return {s};\n}}\n\n", .{
-            try g.id(at_parts[at_parts.len - 1]), params.items, try indent(g.a, try g.discards(sc), 4, true), try indent(g.a, text.items, 4, false),
+            try g.id(at_parts[at_parts.len - 1]), params.items, try shared.indent(g.a, try g.discards(sc), 4), try shared.indentRest(g.a, text.items, 4),
         });
         return out.items;
     }
@@ -1333,7 +1337,7 @@ const Gen = struct {
                 } else try out.print(g.a, " .{s},", .{try g.id(g.u.targets[sets[level - 1]].tags[j].name)});
             };
             out.items.len -= 1;
-            try out.print(g.a, " => {s},\n", .{try indent(g.a, text, 4, false)});
+            try out.print(g.a, " => {s},\n", .{try shared.indentRest(g.a, text, 4)});
         }
         if (covered == 0) return null;
         if (covered < keys) try out.print(g.a, "    else => @compileError(\"{f}\"),\n", .{std.zig.fmtString(message)});
@@ -1342,18 +1346,12 @@ const Gen = struct {
     }
 
     fn docs(g: *Gen, out: *std.ArrayList(u8), doc: ?[]const u8) Error!void {
-        return g.docsAt(out, doc, "");
+        return shared.docs(g.a, out, doc, "");
     }
 
     /// Docs for a field or member, indented.
     fn memberDocs(g: *Gen, out: *std.ArrayList(u8), doc: ?[]const u8) Error!void {
-        return g.docsAt(out, doc, "    ");
-    }
-
-    fn docsAt(g: *Gen, out: *std.ArrayList(u8), doc: ?[]const u8, before: []const u8) Error!void {
-        const text = doc orelse return;
-        var it = std.mem.splitScalar(u8, text, '\n');
-        while (it.next()) |line| try out.print(g.a, "{s}///{s}{s}\n", .{ before, if (line.len > 0) " " else "", line });
+        return shared.docs(g.a, out, doc, "    ");
     }
 
     /// A type on variant `v`, or null if it isn't there.
@@ -1396,21 +1394,20 @@ const Gen = struct {
                 try out.appendSlice(g.a, "extern struct {\n");
                 var most: u64 = 1;
                 if (c.base) |b| most = g.u.mem(b, v).alignment;
-                for (lay.fields) |pl| if (g.counted(c.fields[pl.field]) == null) {
+                for (lay.fields) |pl| if (shared.counted(g.u, c.fields[pl.field]) == null) {
                     most = @max(most, pl.alignment);
                 };
                 // Raise the alignment through the first field
                 var raise: ?u64 = if (lay.alignment > most) lay.alignment else null;
-                var cursor: u64 = 0;
                 if (c.base) |b| {
-                    try out.print(g.a, "    base: {s}{s},\n", .{ try g.typeText(b), try alignText(g.a, raise) });
+                    const packed_: ?u64 = if (g.u.mem(b, v).alignment > lay.alignment) lay.alignment else null;
+                    try out.print(g.a, "    base: {s}{s},\n", .{ try g.typeText(b), try alignText(g.a, raise orelse packed_) });
                     raise = null;
-                    cursor = g.u.mem(b, v).size;
                 }
                 var accessors: std.ArrayList(u8) = .empty;
                 for (lay.fields) |pl| {
                     const f = c.fields[pl.field];
-                    if (g.counted(f)) |arr| {
+                    if (shared.counted(g.u, f)) |arr| {
                         try accessors.print(g.a, "\npub fn {s}(self: *const @This()) []{s} {{\n    const at: [*]{s} = @ptrFromInt(@intFromPtr(self) + {d});\n    return at[0..@intCast(self.{s})];\n}}\n", .{
                             try g.id(f.name), try g.typeText(arr.child), try g.typeText(arr.child), pl.offset, try g.id(arr.count.?),
                         });
@@ -1418,25 +1415,23 @@ const Gen = struct {
                     }
                     // Zig would already put it there
                     const raised: ?u64 = if (pl.alignment != pl.natural) pl.alignment else null;
-                    const natural = std.mem.alignForward(u64, cursor, pl.alignment);
-                    if (pl.offset > natural) try out.print(g.a, "    _pad{x}: [{d}]u8 = @splat(0),\n", .{ cursor, pl.offset - cursor });
+                    if (pl.gap >= pl.alignment) try out.print(g.a, "    _pad{x}: [{d}]u8 = @splat(0),\n", .{ pl.offset - pl.gap, pl.gap });
                     try g.memberDocs(&out, f.doc);
                     const wanted = if (raise) |r| @max(r, raised orelse pl.natural) else raised;
                     raise = null;
                     const default = try g.print(" = {s}", .{if (f.default) |val| try g.value(f.type.?, val) else try g.zero(f.type.?)});
                     try out.print(g.a, "    {s}: {s}{s}{s},\n", .{ try g.id(f.name), try g.fieldType(f, v), try alignText(g.a, wanted), default });
-                    cursor = pl.offset + pl.size;
                 }
-                if (lay.size > std.mem.alignForward(u64, cursor, lay.alignment)) try out.print(g.a, "    _pad{x}: [{d}]u8 = @splat(0),\n", .{ cursor, lay.size - cursor });
-                if (accessors.items.len > 0) try out.appendSlice(g.a, try indent(g.a, accessors.items, 4, true));
+                if (lay.gap >= lay.alignment) try out.print(g.a, "    _pad{x}: [{d}]u8 = @splat(0),\n", .{ lay.size - lay.gap, lay.gap });
+                if (accessors.items.len > 0) try out.appendSlice(g.a, try shared.indent(g.a, accessors.items, 4));
                 try out.appendSlice(g.a, "}");
             },
             .@"union" => |c| {
                 const members = try g.unionMembers(c, lay, v);
                 if (c.base) |b| {
                     try out.print(g.a, "extern struct {{\n    tag: {s},\n", .{try g.typeText(b)});
-                    if (members.len > 0) try out.print(g.a, "    payload: extern union {{\n{s}    }},\n", .{try indent(g.a, members, 4, true)});
-                    try out.appendSlice(g.a, try indent(g.a, try g.nativeUnion(c, lay, try g.typeText(b), members.len > 0), 4, true));
+                    if (members.len > 0) try out.print(g.a, "    payload: extern union {{\n{s}    }},\n", .{try shared.indent(g.a, members, 4)});
+                    try out.appendSlice(g.a, try shared.indent(g.a, try g.nativeUnion(c, lay, try g.typeText(b), members.len > 0), 4));
                     try out.appendSlice(g.a, "}");
                 } else try out.print(g.a, "extern union {{\n{s}}}", .{members});
             },
@@ -1490,7 +1485,6 @@ const Gen = struct {
         var most: u64 = 1;
         for (lay.fields) |pl| most = @max(most, pl.alignment);
         var raise: ?u64 = if (lay.alignment > most) lay.alignment else null;
-        var largest: u64 = 0;
         for (lay.fields) |pl| {
             const f = c.fields[pl.field];
             if (f.type == null) continue;
@@ -1499,9 +1493,8 @@ const Gen = struct {
             const wanted = if (raise) |r| @max(r, raised orelse pl.natural) else raised;
             raise = null;
             try out.print(g.a, "    {s}: {s}{s},\n", .{ try g.id(f.name), try g.fieldType(f, v), try alignText(g.a, wanted) });
-            largest = @max(largest, pl.size);
         }
-        if (lay.size - lay.payload > largest) try out.print(g.a, "    _size: [{d}]u8,\n", .{lay.size - lay.payload});
+        if (lay.gap > 0) try out.print(g.a, "    _size: [{d}]u8,\n", .{lay.size - lay.payload});
         return out.items;
     }
 
@@ -1510,13 +1503,9 @@ const Gen = struct {
         const t = f.type.?;
         if (g.typeOf(t) == .decl) {
             const x = g.typeOf(t).decl;
-            if (g.inline_of[@backingInt(x)] != null) return indent(g.a, (try g.typeExpr(x, v)).?, 4, false);
+            if (g.inline_of[@backingInt(x)] != null) return shared.indentRest(g.a, (try g.typeExpr(x, v)).?, 4);
         }
         return g.typeText(t);
-    }
-
-    fn counted(g: *Gen, f: Unit.Field) ?Unit.Array {
-        return shared.counted(g.u, f);
     }
 
     /// A packed struct with a field for each range of bits, and padding for gaps.
@@ -1663,7 +1652,7 @@ const Gen = struct {
                 try out.print(g.a, " .{t},", .{p});
             };
             out.items.len -= 1;
-            try out.print(g.a, " => {{\n{s}    }},\n", .{try indent(g.a, text, 8, true)});
+            try out.print(g.a, " => {{\n{s}    }},\n", .{try shared.indent(g.a, text, 8)});
         }
         if (!seen.eql(.full)) try out.appendSlice(g.a, "    else => {},\n");
         try out.appendSlice(g.a, "}\n");
@@ -1696,7 +1685,7 @@ const Gen = struct {
         };
         if (fields.len > 0) for (lay.fields) |pl| {
             const f = fields[pl.field];
-            if (g.counted(f) != null) continue;
+            if (shared.counted(g.u, f) != null) continue;
             try offsets.print(g.a, ".{{ \"{f}\", {d} }}, ", .{ std.zig.fmtString(f.name), pl.offset });
         };
         if (g.isTagged(d) and g.unionHasPayload(d)) try offsets.print(g.a, ".{{ \"payload\", {d} }}, ", .{lay.payload});
@@ -2047,7 +2036,7 @@ const Gen = struct {
         if (g.options.linked.has(g.u, f.found) and !sig.variadic and g.rel[@backingInt(d)] == 0) {
             const ptr = try g.print("*const {s}", .{try g.fnType(sig, null)});
             try o.print(g.a, "pub const {s} = {s};\n\n", .{ fn_type, ptr });
-            try o.print(g.a, "pub const {s} = {s};\n\n", .{ try g.id(n), try indent(g.a, try g.finding(d, f.found, fn_type, false), 0, false) });
+            try o.print(g.a, "pub const {s} = {s};\n\n", .{ try g.id(n), try shared.indentRest(g.a, try g.finding(d, f.found, fn_type, false), 0) });
             try o.print(g.a, "pub fn {s}() ?{s} {{\n    return {s};\n}}\n\n", .{ find, fn_type, try g.id(n) });
             return o.items;
         }
@@ -2075,8 +2064,8 @@ const Gen = struct {
         const ptr = if (find_tags.len == 0) fn_type else written;
         if (find_tags.len == 0) try o.print(g.a, "pub const {s} = {s};\n\n", .{ fn_type, written });
         const typed = if (find_tags.len == 0) try g.print("{s}{s}", .{ g.inType(d), ptr }) else ptr;
-        const how = try indent(g.a, try g.finding(d, f.found, typed, false), 4, false);
-        try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n{s}    return {s};\n}}\n\n", .{ find, find_tags, typed, try indent(g.a, try g.discards(fsc), 4, true), how });
+        const how = try shared.indentRest(g.a, try g.finding(d, f.found, typed, false), 4);
+        try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n{s}    return {s};\n}}\n\n", .{ find, find_tags, typed, try shared.indent(g.a, try g.discards(fsc), 4), how });
         return o.items;
     }
 
@@ -2119,8 +2108,8 @@ const Gen = struct {
         defer g.leave(sc);
         const tags = try g.tagParams(d);
         const ptr = try g.staticPointer(s);
-        const how = try indent(g.a, try g.finding(d, s.found, ptr, true), 4, false);
-        try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n{s}    return {s};\n}}\n\n", .{ find, tags, ptr, try indent(g.a, try g.discards(sc), 4, true), how });
+        const how = try shared.indentRest(g.a, try g.finding(d, s.found, ptr, true), 4);
+        try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n{s}    return {s};\n}}\n\n", .{ find, tags, ptr, try shared.indent(g.a, try g.discards(sc), 4), how });
         return o.items;
     }
 
@@ -2162,7 +2151,7 @@ const Gen = struct {
             });
         };
         // Nothing to load, so the arguments are unused
-        const unused = try indent(g.a, try g.discards(sc), 8, true);
+        const unused = try shared.indent(g.a, try g.discards(sc), 8);
         g.leave(sc);
         const hsc = try g.enter();
         defer g.leave(hsc);
@@ -2417,6 +2406,7 @@ const Gen = struct {
         for (c.through) |b| try through.print(g.a, "{s}.", .{try g.id(shared.lastName(g.decl(b).name))});
         const sc = try g.enter();
         defer g.leave(sc);
+        if (c.drops) return out.print(g.a, "\n    /// Does nothing if it's `none`.\n    pub fn {[f]s}(x: @This()) void {{\n        if (x.table) |t| t.{[through]s}{[f]s}(x.self);\n    }}\n", .{ .f = try g.id(m.name), .through = through.items });
         if (m.asked) |asked| return g.genericCall(out, m, asked, through.items);
         const wr = try g.writtenOf(sig, 0, null);
         const self: []const u8 = if (m.static) "" else if (wr.passed.len > 0) "x.self, " else "x.self";
@@ -2492,7 +2482,7 @@ const Gen = struct {
             .decl => |d| if (shared.fnOf(g.u, t)) |f| g.fnValue(f, g.typeOf(f).function) else g.path(d),
             .name => unreachable,
             // By value, a function type a generic takes is a fn value too
-            .of, .param => if (g.isFnParam(t)) g.print("skry.FnOf({s})", .{try g.paramName(t)}) else g.paramName(t),
+            .of, .param => if (shared.isFnParam(g.u, t)) g.print("skry.FnOf({s})", .{try g.paramName(t)}) else g.paramName(t),
         };
     }
 
@@ -2505,24 +2495,15 @@ const Gen = struct {
         };
     }
 
-    /// Whether `t` is a type parameter that takes function types.
-    fn isFnParam(g: *Gen, t: Unit.TypeId) bool {
-        return switch (g.typeOf(t)) {
-            .of => |x| x.can_be == .@"fn",
-            .param => |p| g.decl(p.decl).generics[p.index].function,
-            else => false,
-        };
-    }
-
     /// A function type as Zig's, not a fn value, for a generic that takes function types.
     fn fnTypeText(g: *Gen, t: Unit.TypeId) Error![]const u8 {
-        if (g.isFnParam(t)) return g.paramName(t);
+        if (shared.isFnParam(g.u, t)) return g.paramName(t);
         if (g.typeOf(t) == .decl and shared.fnOf(g.u, t) != null) return g.path(g.typeOf(t).decl);
         return g.fnType(g.typeOf(t).function, null);
     }
 
     fn pointer(g: *Gen, p: Unit.Pointer) Error![]const u8 {
-        if (g.isFnParam(p.child)) return g.print("*const {s}", .{try g.paramName(p.child)});
+        if (shared.isFnParam(g.u, p.child)) return g.print("*const {s}", .{try g.paramName(p.child)});
         // A named function type is a Zig one, so its pointer is a function pointer
         if (g.typeOf(p.child) == .decl and shared.fnOf(g.u, p.child) != null) return g.print("*const {s}", .{try g.path(g.typeOf(p.child).decl)});
         if (g.typeOf(p.child) == .function) return g.print("*const {s}", .{try g.fnType(g.typeOf(p.child).function, null)});
@@ -2817,19 +2798,6 @@ fn convention(c: Unit.Convention) []const u8 {
 
 fn alignText(a: Allocator, n: ?u64) Allocator.Error![]const u8 {
     return if (n) |x| std.fmt.allocPrint(a, " align({d})", .{x}) else "";
-}
-
-/// Indents `text` by `n` spaces. `first` is whether to do the first line.
-fn indent(a: Allocator, text: []const u8, n: usize, first: bool) Allocator.Error![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    var i: usize = 0;
-    while (it.next()) |line| : (i += 1) {
-        if (i > 0) try out.append(a, '\n');
-        if (line.len > 0 and (i > 0 or first)) try out.appendNTimes(a, ' ', n);
-        try out.appendSlice(a, line);
-    }
-    return out.items;
 }
 
 test "a layout that differs by tag is checked once for each on their platform" {

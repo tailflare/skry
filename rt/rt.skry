@@ -22,6 +22,7 @@ enum Status: u32 {
 
     /// The runtime can't do it here.
     unsupported,
+
     out_of_memory,
 }
 
@@ -144,10 +145,12 @@ trait Unit: Owned {
 
     /// The type with this full name, like `Game.Player`.
     fn type_named(name: string, out: *Type) Status;
+
     fn kind(type: Type) Kind;
 
     /// A declared type's full name, or empty.
     fn type_name(type: Type) string;
+
     fn size_of(type: Type) usize;
 
     /// How many fields it has, including ones for other platforms.
@@ -210,6 +213,7 @@ trait Unit: Owned {
 
     /// Marks an optional as set, and gives its value to fill in.
     fn set_some(value: Value, out: *Value) Status;
+
     fn set_none(value: Value) Status;
 
     /// An error union's payload.
@@ -223,6 +227,7 @@ trait Unit: Owned {
 
     /// Like `int`, for numbers too big for an i64.
     fn uint(value: Value, out: *u64) Status;
+
     fn set_int(value: Value, to: i64) Status;
     fn set_uint(value: Value, to: u64) Status;
     fn float(value: Value, out: *f64) Status;
@@ -232,14 +237,17 @@ trait Unit: Owned {
 
     /// The member an enum or error set is. `missing` if there isn't one.
     fn member(value: Value, out: *string) Status;
+
     fn set_member(value: Value, name: string) Status;
 
     /// A bitfield's field, with its sign.
     fn bits(value: Value, field: string, out: *i64) Status;
+
     fn set_bits(value: Value, field: string, to: i64) Status;
 
     /// A pointer's, cstring's or osstring's address.
     fn address(value: Value, out: *usize) Status;
+
     fn set_address(value: Value, to: usize) Status;
 
     /// Sets a slice's or string's address and length.
@@ -253,6 +261,7 @@ trait Unit: Owned {
 
     /// A fn value's or trait object's data pointer and table.
     fn pair(value: Value, data: *usize, table: *usize) Status;
+
     fn set_pair(value: Value, data: usize, table: usize) Status;
 
     // Copies and wrappers. Drop each one to free it

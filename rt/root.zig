@@ -93,6 +93,7 @@ pub const Runtime = struct {
 
     /// For short-lived things, like promises.
     pool: *Pool,
+
     stubs: dyn.Stubs = .{},
     readable: ?R.Readable = null,
     locators: std.hash_map.String(R.Locator) = .empty,

@@ -8,14 +8,18 @@ pub const Path = []const []const u8;
 
 pub const Item = struct {
     at: u32,
+
     /// Just after its last token, so its text can be replaced.
     end: u32 = 0,
+
     /// Its `///` lines without the slashes.
     doc: ?[]const u8 = null,
+
     attributes: []Attribute = &.{},
 
-    /// Whether it says `public`, `internal` or `private`. Null if it says none.
+    /// Whether it says `public`, `internal` or `private`.
     visibility: ?Visibility = null,
+
     kind: Kind,
 };
 
@@ -26,6 +30,7 @@ pub const Kind = union(enum) {
 
     /// `define Demo;`, a build option.
     define: []const u8,
+
     container: Container,
     enumeration: Enumeration,
 
@@ -34,11 +39,13 @@ pub const Kind = union(enum) {
 
     /// `type X = T;`, another name for `T`.
     alias: Alias,
+
     constant: Constant,
     field: Field,
 
     /// `opaque X;`, or with a base and functions, `opaque X: Base { ... }`. A size would be in its attributes.
     opaque_: Opaque,
+
     function: Function,
     static: Static,
     interface: Interface,
@@ -56,6 +63,7 @@ pub const Code = struct {
 
     /// The text between its braces, and where it starts.
     text: []const u8,
+
     at: u32,
 };
 
@@ -92,10 +100,12 @@ pub const Container = struct {
 
     /// Empty if it's inline, like a field's `union { a: u32, b: f32 }`.
     name: Path,
+
     generics: []Generic = &.{},
 
     /// A struct's base, a bitfield's backing type or a union's tag.
     base: ?*Type = null,
+
     members: []Item,
 
     /// `extern struct X;`, filled by another declaration of its name, like one a program's types are reflected into.
@@ -176,6 +186,7 @@ pub const Field = struct {
 
     /// An inline bitfield's members, like `relation: u8 { party: bool }`.
     bits: ?[]Item = null,
+
     default: ?*Expr = null,
 };
 
@@ -184,10 +195,12 @@ pub const Function = struct {
 
     /// Like `fn get<T: trait>() ?T`. Only in traits.
     generics: []const Generic = &.{},
+
     params: []Param,
 
     /// Ends in `...`, like C's `printf`.
     variadic: bool = false,
+
     ret: *Type,
 
     /// Called without an object.
@@ -213,6 +226,7 @@ pub const Static = struct {
 
     /// Null for `static x;`, which is only a place.
     type: ?*Type,
+
     default: ?*Expr = null,
 };
 
@@ -240,6 +254,7 @@ pub const Attribute = struct {
 
     /// Just after its last token.
     end: u32 = 0,
+
     name: Path,
 
     /// Null without brackets, like `[Winapi]`.
@@ -253,6 +268,7 @@ pub const Arg = struct {
 
     /// A map key that isn't a name, like `"fdk"` or `3`.
     key_value: ?*Expr = null,
+
     value: *Expr,
 };
 
@@ -273,16 +289,19 @@ pub const Expr = struct {
 
         /// What's between the quotes, with its escapes.
         string: []const u8,
+
         path: Path,
 
         /// Only tags, like `..V2` or `V1 | V2`.
         picks: []Pick,
+
         call: struct { callee: Path, args: []Arg },
         literal: []Arg,
         negate: *Expr,
 
         /// `[x]`, only in an `expr`.
         bracket: *Expr,
+
         binary: struct { op: Op, lhs: *Expr, rhs: *Expr },
     },
 
@@ -294,6 +313,7 @@ pub const Type = struct {
 
     /// Just after its last token, so it can be replaced.
     end: u32 = 0,
+
     kind: union(enum) {
         name: struct { path: Path, args: []TypeArg = &.{} },
         pointer: Pointer,
@@ -314,6 +334,7 @@ pub const Pointer = struct {
 
     /// `[*]T`, for any number of them.
     many: bool = false,
+
     constant: bool = false,
     @"volatile": bool = false,
 };

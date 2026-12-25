@@ -54,7 +54,7 @@ OBJECTS_API(&exported_api, &api_table)
 static float turned(float at, uint8_t turns) { return at + turns; }
 OBJECTS_TURNED(turned)
 
-/* A bus keeping the handler it's given, and dropping it when another comes. */
+/* A bus that holds one handler at a time. */
 typedef struct Bus {
     Skry_Fn_1u32bool handler;
 } Bus;
@@ -128,7 +128,7 @@ static Objects_Source_Objects_Pair feed_pairs(void *self) {
 }
 static const Objects_Feed_Table feed_table = { .numbers = feed_numbers, .pairs = feed_pairs };
 
-/* Keeps one object of any trait, by which it is. */
+/* Holds one object of any trait, found by its type's id. */
 typedef struct Keeps {
     Skry_TypeId of;
     Skry_Any it;
@@ -272,6 +272,10 @@ int main(void) {
     CHECK(Objects_Stream_read(stream, into) == 3 && buffer[2] == 'v');
     Objects_Stream_drop(stream);
     CHECK(streams_dropped == 1);
+
+    /* Dropping nothing does nothing */
+    Objects_Stream_drop((Objects_Stream){ 0 });
+    Skry_Owned_drop((Skry_Owned){ 0 });
 
     /* Traits that take each other */
     uint32_t total = 1;

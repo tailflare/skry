@@ -23,7 +23,6 @@ sealed unsafe class Cube : ISolid
     public float area() => 6 * side * side;
 }
 
-/// A bus that holds one handler at a time. It's also its streams.
 /// <summary>Leaves out all it can.</summary>
 sealed class Leaves : IQuiet
 {
@@ -49,6 +48,7 @@ sealed class Starts : IQuieter<Cell>
     }
 }
 
+/// A bus that holds one handler at a time. It's also its streams.
 sealed class Hub : IBus, IStream
 {
     public Fn_1u32bool handler;
@@ -618,6 +618,9 @@ static unsafe class Test
         source.drop();
         Check(numbers.countdown.dropped && feed.pairs().IsNull, "generic trait dropped");
         feed.Free();
+        default(Source<uint>).drop();
+        default(Stream).drop();
+        default(Skry.Owned).drop();
 
         Fn_3Tagu32oTagoTag.Body mark = (_, number, maybe) => number == 7 ? maybe : default;
         var marks = new Marks { mark = Fn_3Tagu32oTagoTag.To(mark) };

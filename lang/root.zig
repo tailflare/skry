@@ -12,6 +12,7 @@ pub const location = lex.location;
 
 /// A checked unit. It's what generators and the JSON read.
 pub const Unit = @import("Unit.zig");
+
 const checker = @import("check/check.zig");
 pub const check = checker.check;
 pub const CheckInput = checker.Input;
@@ -63,6 +64,7 @@ pub const cpp = @import("gen/cpp.zig");
 
 /// Rust crates.
 pub const rust = @import("gen/rust.zig");
+
 pub const cs = @import("gen/cs.zig");
 
 /// Slang, for types shared with shaders.

@@ -36,6 +36,7 @@ const Writer = struct {
 
     /// The attribute it's for.
     of: Unit.DeclId,
+
     out: std.ArrayList(u8) = .empty,
 
     fn fail(w: *Writer, at: u32, comptime fmt: []const u8, args: anytype) Error!bool {

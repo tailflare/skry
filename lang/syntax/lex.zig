@@ -6,8 +6,10 @@ pub const Tag = enum {
     identifier,
     number,
     string,
+
     /// A `///` line. Its text starts after the slashes.
     doc,
+
     l_brace,
     r_brace,
     l_paren,
@@ -21,8 +23,10 @@ pub const Tag = enum {
     colon,
     dot,
     dot_dot,
+
     /// `...`, for variadic functions.
     ellipsis,
+
     bang,
     question,
     star,

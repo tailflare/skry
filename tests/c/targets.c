@@ -1,5 +1,4 @@
-/* Uses targets.skry's types and functions for each game on the platform, through Trails_EACH,
- * and checks each game's layout and where its functions are found. arm64 has no games. */
+/* Checks targets.skry's layouts and functions for each game on the platform. arm64 has none. */
 
 #include <stdio.h>
 

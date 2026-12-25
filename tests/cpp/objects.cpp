@@ -39,7 +39,6 @@ struct Stream {
 
 static Stream shared_stream;
 
-// A bus that holds one handler at a time
 /// Leaves out all it can.
 struct Leaves {
     uint32_t needed() { return 1; }
@@ -72,6 +71,7 @@ static bool gives_defaults(Objects::Quiet q) {
         && q.some() == 3u && !q.made() && !q.stream() && !q.at() && q.taken<Objects::Cell>(1);
 }
 
+// A bus that holds one handler at a time
 struct Bus {
     Handler handler{};
     void subscribe(Handler h) {
@@ -329,6 +329,9 @@ int main() {
     Skry::Own<Skry::Owned> base = bus.open();
     base.reset();
     CHECK(streams_dropped == 2);
+    // Dropping nothing does nothing
+    Objects::Stream{}.drop();
+    Skry::Owned{}.drop();
     // A lent one isn't dropped
     Lender lender_state;
     auto lent = Objects::Lender::from(&lender_state).stream();

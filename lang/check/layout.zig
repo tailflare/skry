@@ -49,6 +49,11 @@ pub fn run(c: *Checker) Error!void {
         };
         d.layout = layouts[i * n ..][0..n];
     }
+    if (c.diagnostics.items.len > 0) return;
+    for (c.decls.items) |*d| if (d.layout.len > 0) switch (d.kind) {
+        .@"struct", .@"union" => |x| d.layout = try l.spelled(d.*, x),
+        else => {},
+    };
 }
 
 /// The best alignment a field can have at `offset`.
@@ -66,8 +71,10 @@ test fitAlign {
 
 const Layouter = struct {
     c: *Checker,
+
     /// By declaration, then variant.
     states: []State,
+
     layouts: []?Unit.Layout,
 
     /// Skry's layout attributes.
@@ -259,7 +266,9 @@ const Layouter = struct {
         if (x.base) |b| if (try l.memOf(b, p, d.source)) |bm| {
             cursor = bm.size;
             end = bm.size;
-            max_align = bm.alignment;
+            // Pack doesn't lower an Align of the base's own in MSVC
+            const aligned = l.number(l.decl(l.c.resolved(b).decl).attributes, l.attrs.alignment, p) != null;
+            max_align = if (pack != null and !aligned) @min(bm.alignment, pack.?) else bm.alignment;
         } else {
             ok = false;
         };
@@ -368,6 +377,47 @@ const Layouter = struct {
         for (placed.items) |*o| o.offset = payload;
         const w = try l.whole(d, p, payload + size, @max(tag.alignment, alignment)) orelse return null;
         return .{ .size = w.size, .alignment = w.alignment, .fields = placed.items, .payload = payload };
+    }
+
+    /// `d`'s layouts with what a compiler needs told to get them.
+    fn spelled(l: *Layouter, d: Unit.Decl, x: Unit.Container) Error![]const ?Unit.Layout {
+        const out = try l.c.a.dupe(?Unit.Layout, d.layout);
+        for (out, l.c.variants, 0..) |*maybe, v, vi| if (maybe.*) |*lay| {
+            const first: Mem = if (x.base) |b| (try l.memOf(b, .{ .v = vi, .platform = v.platform }, d.source)).? else .{ .size = 0, .alignment = 1 };
+            const fields = try l.c.a.dupe(Unit.Placed, lay.fields);
+            lay.fields = fields;
+            var natural = first.alignment;
+            var below = false;
+            for (fields) |f| {
+                natural = @max(natural, f.natural);
+                if (f.alignment < f.natural) below = true;
+            }
+            lay.pack = if (below or lay.alignment < natural) lay.alignment else null;
+            const most = lay.pack orelse natural;
+            lay.raised = lay.alignment > @min(natural, most);
+            if (d.kind == .@"union") {
+                var largest: u64 = 0;
+                for (fields) |f| largest = @max(largest, f.size);
+                lay.gap = lay.size - lay.payload - largest;
+                continue;
+            }
+            var end = first.size;
+            for (fields) |*f| {
+                if (l.isCounted(x.fields[f.field])) continue;
+                const usual = @min(f.natural, most);
+                f.bytes = f.alignment < usual;
+                f.gap = f.offset -| end;
+                f.padded = f.gap >= if (f.bytes) 1 else usual;
+                end = f.offset + f.size;
+            }
+            lay.gap = lay.size -| end;
+        };
+        return out;
+    }
+
+    fn isCounted(l: *Layouter, f: Unit.Field) bool {
+        const t = l.typeOf(f.type.?);
+        return t == .array and t.array.count != null;
     }
 
     fn bitfieldLayout(l: *Layouter, d: Unit.Decl, x: Unit.Container, p: Where) Error!?Unit.Layout {

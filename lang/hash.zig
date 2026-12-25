@@ -1,4 +1,4 @@
-//! Hashes each declaration: the first 8 bytes of a SHA-256 of its text and every type it has in it. What's behind a pointer counts by name only.
+//! Hashes each declaration by its text and the types in it. What's behind a pointer counts by name only.
 
 const std = @import("std");
 const Unit = @import("Unit.zig");

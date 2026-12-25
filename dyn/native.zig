@@ -1,4 +1,4 @@
-//! Registers as the assembly in `asm/` sees them. It hard-codes the offsets.
+//! Registers as `dyn.S` sees them. It hard-codes the offsets.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -77,6 +77,7 @@ pub const Frame = extern struct {
 
     /// 1 for an f32 on x87, 2 for an f64.
     x87: usize = 0,
+
     pop: usize = 0,
 };
 

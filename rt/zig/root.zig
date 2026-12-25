@@ -5,6 +5,7 @@ const Allocator = std.mem.Allocator;
 
 /// `rt.skry`'s generated types, and Skry's own.
 pub const api = @import("api");
+
 pub const Skry = api.Skry;
 pub const Runtime = api.SkryRt.Runtime;
 pub const Resolver = api.SkryRt.Resolver;
@@ -127,7 +128,7 @@ pub fn explain(rt: Runtime, err: anytype, comptime fmt: []const u8, args: anytyp
     return err;
 }
 
-/// Why this task's call failed with `err`, or empty. Lasts until the next call.
+/// Why this task's call failed with `err`, or empty. Clears it. Lasts until the next call.
 pub fn explanation(rt: Runtime, err: anyerror) []const u8 {
     return rt.explanation(@errorName(err));
 }

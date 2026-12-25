@@ -10,6 +10,7 @@ platform: Platform,
 
 /// The signature's arguments, then the variadic ones.
 args: []const Arg,
+
 ret: Ret,
 
 /// The result's size.

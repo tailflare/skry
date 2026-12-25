@@ -32,7 +32,7 @@ pub const Copy = struct {
     }
 };
 
-/// What copying works in, kept by whoever copies often so it's allocated once.
+/// What copying works in. Reuse it to allocate only once.
 pub const Scratch = struct {
     seen: std.hash_map.Auto(Key, u64) = .empty,
     work: std.ArrayList(Work) = .empty,

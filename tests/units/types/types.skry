@@ -6,6 +6,8 @@ struct Wide { a: u8, b: u64 }
 struct Pointers { p: *u8, c: *const u8, many: [*]u32, vol: *volatile u32, pp: *const *u8, text: cstring, os: osstring }
 struct Base { x: u32 }
 struct Derived: Base { y: u8 }
+struct Eight { x: u64 }
+[Pack(2)] struct Tight: Eight { a: u8, b: u32 }
 struct Tail { n: u32, items: [0]u16 }
 struct Text { s: string, n: u8 }
 struct Grid { cells: [4][3]u8, rows: *[3]u8 }

@@ -27,12 +27,14 @@ defaults: []const ?Value,
 
 /// Held for everything below.
 lock: SpinLock = .{},
+
 stubs: dyn.Stubs = .{},
 shapes: std.hash_map.Auto(Crossing, *Shape) = .empty,
 tables: std.hash_map.Auto(TableKey, *Table) = .empty,
 
 /// `tables` by the one each made.
 made: std.hash_map.Auto(usize, *Table) = .empty,
+
 copies: std.hash_map.Auto(CopyKey, []align(16) u8) = .empty,
 
 /// Copies that got too small. Someone may still be reading them.
@@ -51,6 +53,7 @@ const Match = struct { decl: U.DeclId, alike: bool };
 
 /// A trait or fn type going from `from`'s unit to the other.
 const Crossing = struct { from: Side, kind: Kind };
+
 const Kind = union(enum) { trait: U.DeclId, function: U.TypeId };
 const TableKey = struct { crossing: Crossing, table: usize };
 const CopyKey = struct { from: Side, type: U.TypeId, address: usize };
@@ -64,6 +67,7 @@ const Shape = struct {
 
         /// Takes the object's data pointer first.
         self: bool,
+
         plan: dyn.Plan,
         from: U.Signature,
         to: U.Signature,
@@ -76,6 +80,7 @@ const Table = struct {
 
     /// The one it stands in for.
     original: usize,
+
     shape: *const Shape,
     wrapper: *dyn.Wrapper,
 };

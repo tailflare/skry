@@ -1,4 +1,4 @@
-//! Skry's own declarations, in every unit. `On`, `Only` and `Locates` aren't here, as the checker has those.
+//! Skry's own declarations, in every unit. `On`, `Only`, `Locates` and `Loads` aren't here, as the checker has those.
 
 namespace Skry;
 
@@ -140,6 +140,7 @@ struct FnShape {
 
     /// `none` for void.
     result: ValueShape,
+
     variadic: bool,
 }
 
@@ -155,6 +156,7 @@ enum ValueKind: u8 {
 
     /// An integer, bool, enum or pointer.
     int,
+
     float,
 
     /// A struct or union by value.

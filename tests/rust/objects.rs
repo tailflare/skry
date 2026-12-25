@@ -572,6 +572,10 @@ fn main() {
     events.data.owner.drop();
     assert!(bus_state.streams_dropped.load(Ordering::Relaxed) == 2);
 
+    // Dropping nothing does nothing
+    Objects::Stream::NULL.drop();
+    skry::Owned::NULL.drop();
+
     // Counted arrays come right after the struct
     let mut memory = [0u64; 16];
     let list = unsafe { &mut *(memory.as_mut_ptr() as *mut Objects::List) };

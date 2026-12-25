@@ -22,6 +22,7 @@ pub const json = @import("json.zig");
 
 /// Fn values and traits made at run time.
 pub const Wrapper = @import("Wrapper.zig");
+
 const native = @import("native.zig");
 
 /// The platform this runs on, if calls work here.
@@ -117,6 +118,7 @@ pub const Handler = *const fn (data: ?*anyopaque, args: []const *anyopaque, resu
 pub const Closure = struct {
     /// Bytes its entry reserves. The stub's context points here.
     scratch: usize,
+
     plan: *const Plan,
     handler: Handler,
     data: ?*anyopaque,

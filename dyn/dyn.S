@@ -1,6 +1,6 @@
 // dyn's assembly. skry_dyn_call(Call *) makes a call, skry_dyn_entry is where closures' stubs jump.
-// Offsets match native.zig's Call and Frame. On 64-bit Windows both say how they unwind, as nothing past one that
-// doesn't is told of an exception, the handler for what nothing handled included.
+// Offsets match native.zig's Call and Frame.
+// 64-bit Windows needs both to say how they unwind, or no handler past them hears of an exception, the unhandled one included.
 
 #if defined(__APPLE__) || (defined(_WIN32) && defined(__i386__))
 #define SYM(name) _##name

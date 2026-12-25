@@ -376,7 +376,7 @@ pub fn fill(c: *Checker, im: *const Imports) Error!void {
     c.targets = sets;
 }
 
-/// Hashes what holds a declaration that's changed again, and leaves its layout to be done again.
+/// Hashes again what holds a changed declaration, and leaves its layout to be redone.
 pub fn renew(c: *Checker, im: *const Imports) Error!void {
     if (!im.mixed) return;
     const decls = c.decls.items[0..im.from.len];

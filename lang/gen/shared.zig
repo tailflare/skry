@@ -4,6 +4,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const Unit = @import("../Unit.zig");
+const Scope = @import("Scope.zig");
 
 pub const Error = Allocator.Error || std.Io.Writer.Error;
 
@@ -220,7 +221,13 @@ pub fn isLent(u: *const Unit, m: Unit.Trait.Method) bool {
 }
 
 /// A call on a Skry trait: its function, and the bases to go through, outermost first.
-pub const Call = struct { method: Unit.Trait.Method, through: []const Unit.DeclId };
+pub const Call = struct {
+    method: Unit.Trait.Method,
+    through: []const Unit.DeclId,
+
+    /// Whether it's `Skry.Owned`'s, which does nothing on an empty object.
+    drops: bool,
+};
 
 /// Every call a Skry trait has on variant `v`: its own, then its bases' unless they're hidden.
 pub fn objectCalls(a: Allocator, u: *const Unit, d: Unit.DeclId, v: usize) Allocator.Error![]const Call {
@@ -232,10 +239,11 @@ pub fn objectCalls(a: Allocator, u: *const Unit, d: Unit.DeclId, v: usize) Alloc
 
 fn objectCallsOf(a: Allocator, u: *const Unit, of: Unit.DeclId, through: []const Unit.DeclId, v: usize, out: *std.ArrayList(Call), seen: *std.hash_map.String(void)) Allocator.Error!void {
     const t = u.decl(of).kind.trait;
+    const drops = std.mem.eql(u8, u.decl(of).name, "Skry.Owned");
     for (t.functions) |m| {
         if (!m.only.contains(v)) continue;
         if ((try seen.getOrPut(a, m.name)).found_existing) continue;
-        try out.append(a, .{ .method = m, .through = through });
+        try out.append(a, .{ .method = m, .through = through, .drops = drops });
     }
     for (t.bases) |b| {
         const bd = u.resolved(b).decl;
@@ -460,8 +468,7 @@ pub fn refsOf(a: Allocator, u: *const Unit, x: Unit.Decl, out: *std.ArrayList(Un
 }
 
 /// The types `x` itself uses, not the ones inside those.
-pub fn typesOf(a: Allocator, u: *const Unit, x: Unit.Decl, out: *std.ArrayList(Unit.TypeId)) Allocator.Error!void {
-    _ = u;
+pub fn typesOf(a: Allocator, x: Unit.Decl, out: *std.ArrayList(Unit.TypeId)) Allocator.Error!void {
     switch (x.kind) {
         .@"struct", .@"union", .bitfield => |c| {
             if (c.base) |b| try out.append(a, b);
@@ -559,7 +566,7 @@ pub fn bitsNumber(u: *const Unit, d: Unit.DeclId, n: i128) u128 {
 /// Every fn type in `x`'s types.
 pub fn fnsOf(a: Allocator, u: *const Unit, x: Unit.Decl, out: *std.ArrayList(Unit.TypeId)) Allocator.Error!void {
     var refs: std.ArrayList(Unit.TypeId) = .empty;
-    try typesOf(a, u, x, &refs);
+    try typesOf(a, x, &refs);
     while (refs.pop()) |t| switch (u.typeOf(t)) {
         .pointer => |p| try refs.append(a, p.child),
         .optional => |c| try refs.append(a, c),
@@ -574,4 +581,218 @@ pub fn fnsOf(a: Allocator, u: *const Unit, x: Unit.Decl, out: *std.ArrayList(Uni
         .decl => |y| if (u.decl(y).kind == .alias) try refs.append(a, u.decl(y).kind.alias),
         else => {},
     };
+}
+
+// Variants
+
+/// Variants that have the same text.
+pub const Group = struct { text: []const u8, variants: std.ArrayList(usize) = .empty };
+
+/// Each different text of the variants', null for one that has none.
+pub fn groups(a: Allocator, texts: []const ?[]const u8) Allocator.Error![]const Group {
+    var out: std.ArrayList(Group) = .empty;
+    for (texts, 0..) |maybe, v| {
+        const text = maybe orelse continue;
+        const at = for (out.items) |*gr| {
+            if (std.mem.eql(u8, gr.text, text)) break gr;
+        } else blk: {
+            try out.append(a, .{ .text = text });
+            break :blk &out.items[out.items.len - 1];
+        };
+        try at.variants.append(a, v);
+    }
+    return out.items;
+}
+
+/// Writes `d` for every variant with C's or C++'s `g`, in `#if`s where they differ.
+pub fn perVariant(g: anytype, d: Unit.DeclId, comptime each: anytype) !void {
+    const saved = g.v;
+    defer g.v = saved;
+    const texts = try g.a.alloc(?[]const u8, g.u.variants.len);
+    for (texts, 0..) |*t, v| t.* = if (g.u.decl(d).only.contains(v)) blk: {
+        g.v = v;
+        break :blk try each(g, d, v);
+    } else null;
+    try g.grouped(texts);
+    try g.w.writeAll("\n");
+}
+
+// Declarations
+
+/// The type a function or static is written in, if it isn't in a table or given by the code.
+pub fn ownerOf(u: *const Unit, d: Unit.DeclId) ?Unit.DeclId {
+    const x = u.decl(d);
+    if (x.kind == .function and (x.kind.function.found == .table or isGiven(x.kind.function.found))) return null;
+    return x.owner;
+}
+
+/// Whether it takes its type as `this`.
+pub fn hasThis(sig: Unit.Signature) bool {
+    return sig.params.len > 0 and std.mem.eql(u8, sig.params[0].name, "this");
+}
+
+/// Whether Skry trait `d` is `Skry.Owned` or extends it.
+pub fn extendsOwned(u: *const Unit, d: Unit.DeclId) bool {
+    const x = u.decl(d);
+    if (std.mem.eql(u8, x.name, "Skry.Owned")) return true;
+    for (x.kind.trait.bases) |b| switch (u.resolved(b)) {
+        .decl => |bd| if (extendsOwned(u, bd)) return true,
+        else => {},
+    };
+    return false;
+}
+
+/// A promise's result type, or `Done`.
+pub const Later = union(enum) { none, done, promise: Unit.TypeId };
+
+pub fn later(u: *const Unit, t: Unit.TypeId) Later {
+    const d = switch (u.resolved(t)) {
+        .decl => |d| d,
+        else => return .none,
+    };
+    if (std.mem.eql(u8, u.decl(d).name, "Skry.Done")) return .done;
+    const inst = u.decl(d).instance orelse return .none;
+    if (!std.mem.eql(u8, u.decl(inst.of).name, "Skry.Promise")) return .none;
+    return .{ .promise = inst.args[0].type };
+}
+
+/// Whether `t` is a type parameter that takes function types.
+pub fn isFnParam(u: *const Unit, t: Unit.TypeId) bool {
+    return switch (u.typeOf(t)) {
+        .of => |x| x.can_be == .@"fn",
+        .param => |p| u.decl(p.decl).generics[p.index].function,
+        else => false,
+    };
+}
+
+// Text
+
+/// Indents each line of `text` by `n` spaces, apart from empty ones.
+pub fn indent(a: Allocator, text: []const u8, n: usize) Allocator.Error![]const u8 {
+    return indentFrom(a, text, n, 0);
+}
+
+/// As `indent`, but not the first line.
+pub fn indentRest(a: Allocator, text: []const u8, n: usize) Allocator.Error![]const u8 {
+    return indentFrom(a, text, n, 1);
+}
+
+fn indentFrom(a: Allocator, text: []const u8, n: usize, from: usize) Allocator.Error![]const u8 {
+    if (n == 0) return text;
+    var out: std.ArrayList(u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    var i: usize = 0;
+    while (it.next()) |line| : (i += 1) {
+        if (i > 0) try out.append(a, '\n');
+        if (line.len > 0 and i >= from) try out.appendNTimes(a, ' ', n);
+        try out.appendSlice(a, line);
+    }
+    return out.items;
+}
+
+/// Writes `doc` as `///` lines, each after `before`.
+pub fn docs(a: Allocator, out: *std.ArrayList(u8), doc: ?[]const u8, before: []const u8) Allocator.Error!void {
+    const text = doc orelse return;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |line| try out.print(a, "{s}///{s}{s}\n", .{ before, if (line.len > 0) " " else "", line });
+}
+
+/// `[a, b, c]`, each written by `g`.
+pub fn values(g: anytype, child: Unit.TypeId, items: []const Unit.Value) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.append(g.a, '[');
+    for (items, 0..) |item, i| {
+        if (i > 0) try out.appendSlice(g.a, ", ");
+        try out.appendSlice(g.a, try g.expr(child, item));
+    }
+    try out.append(g.a, ']');
+    return out.items;
+}
+
+/// Passes `given` on, marking them used in `scope`.
+pub fn args(a: Allocator, scope: *Scope, given: []const []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (given, 0..) |n, i| {
+        if (i > 0) try out.appendSlice(a, ", ");
+        try out.appendSlice(a, scope.use(n));
+    }
+    return out.items;
+}
+
+// C and C++
+
+/// The `#if` for some variants, like `defined(SKRY_WINDOWS_X64) || ...`.
+pub fn platformsDefined(a: Allocator, u: *const Unit, vs: []const usize) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var seen: Unit.Platforms = .empty;
+    for (vs) |v| {
+        const p = u.variants[v].platform;
+        if (seen.contains(p)) continue;
+        seen.insert(p);
+        if (out.items.len > 0) try out.appendSlice(a, " || ");
+        try out.appendSlice(a, "defined(SKRY_");
+        for (p.name()) |ch| try out.append(a, if (ch == '-') '_' else std.ascii.toUpper(ch));
+        try out.append(a, ')');
+    }
+    return out.items;
+}
+
+/// Its calling convention in C. Empty for C's own, the default.
+pub fn cConvention(c: Unit.Convention) []const u8 {
+    return switch (c) {
+        .c => "",
+        .system => "SKRY_SYSTEM ",
+        .stdcall => "SKRY_STDCALL ",
+        .thiscall => "SKRY_THISCALL ",
+        .fastcall => "SKRY_FASTCALL ",
+        .vectorcall => "SKRY_VECTORCALL ",
+    };
+}
+
+/// A number in C, with the suffix its type needs.
+pub fn cInt(a: Allocator, v: i128, int: Unit.Type.Int) Allocator.Error![]const u8 {
+    if (int.bits < 64) return std.fmt.allocPrint(a, "{d}", .{v});
+    // Too big for `int`, so it needs a suffix
+    if (int.signed) {
+        if (v == std.math.minInt(i64)) return "(-9223372036854775807LL - 1)";
+        return std.fmt.allocPrint(a, "{d}LL", .{v});
+    }
+    return std.fmt.allocPrint(a, "{d}ULL", .{v});
+}
+
+pub const Link = struct { label: []const u8, pragma: []const u8 };
+
+/// Binds the name `ours` to `theirs`, for clang and for cl.exe.
+pub fn link(a: Allocator, u: *const Unit, ours: []const u8, theirs: []const u8, sig: ?Unit.Signature, v: usize) Allocator.Error!Link {
+    const p = u.variants[v].platform;
+    // Fastcall and vectorcall symbols have no leading underscore
+    var before: []const u8 = if (p == .windows_x86) "_" else "";
+    var after: []const u8 = "";
+    if (sig) |s| switch (p) {
+        .windows_x86 => switch (s.convention) {
+            .c, .thiscall => {},
+            .stdcall, .system => after = try std.fmt.allocPrint(a, "@{d}", .{argBytes(u, s, v, 4)}),
+            .fastcall => {
+                before = "@";
+                after = try std.fmt.allocPrint(a, "@{d}", .{argBytes(u, s, v, 4)});
+            },
+            .vectorcall => {
+                before = "";
+                after = try std.fmt.allocPrint(a, "@@{d}", .{argBytes(u, s, v, 4)});
+            },
+        },
+        .windows_x64 => if (s.convention == .vectorcall) {
+            after = try std.fmt.allocPrint(a, "@@{d}", .{argBytes(u, s, v, 8)});
+        },
+        else => {},
+    };
+    const raw = p == .windows_x86 and !std.mem.eql(u8, before, "_");
+    // Clang decorates 64-bit vectorcall names itself
+    const labelled = if (p == .windows_x64) "" else after;
+    const label = if (raw)
+        try std.fmt.allocPrint(a, "SKRY_LINK_RAW(\"{s}{s}{s}\")", .{ before, theirs, labelled })
+    else
+        try std.fmt.allocPrint(a, "SKRY_LINK(\"{s}{s}\")", .{ theirs, labelled });
+    if (p.os() != .windows) return .{ .label = label, .pragma = "" };
+    return .{ .label = label, .pragma = try std.fmt.allocPrint(a, "#ifdef SKRY_LINK_MSVC\n#  pragma comment(linker, \"/alternatename:{s}{s}{s}={s}{s}{s}\")\n#endif\n", .{ before, ours, after, before, theirs, after }) };
 }

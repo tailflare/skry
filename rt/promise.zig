@@ -58,6 +58,7 @@ pub const Future = struct {
 
     /// One for the promise and one for the resolver.
     refs: std.atomic.Value(u32) = .init(2),
+
     bits: std.atomic.Value(u32) = .init(0),
     failure: Failure = ok,
     size: usize,
@@ -272,6 +273,7 @@ pub const Future = struct {
 
 /// Futures that owners still have to settle, newest first.
 var owed_head: ?*Future = null;
+
 var owed_lock: SpinLock = .{};
 
 pub const SpinLock = struct {

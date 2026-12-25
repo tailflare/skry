@@ -23,7 +23,6 @@ pub fn write(a: Allocator, given: *const Unit, options: Options, w: *Writer, not
     var g: Gen = .{ .a = a, .u = u, .options = options, .note = note, .rel = undefined };
     g.rel = try shared.relevance(a, u) orelse return g.unsupported("C# writes at most 64 target sets");
     g.names = try shared.names(a, u);
-    g.owners = try owners(a, u);
     g.home = if (options.skry) "Skry" else try g.homeOf(null);
     try g.findWriters();
     try w.writeAll(if (options.skry) skry_file else unit_head);
@@ -34,31 +33,6 @@ pub fn write(a: Allocator, given: *const Unit, options: Options, w: *Writer, not
 
 fn id(i: usize) Unit.DeclId {
     return @fromBackingInt(@intCast(i));
-}
-
-/// The type each function and static is in, like `Manager` for `Manager.give`, if it's a struct, union or opaque.
-fn owners(a: Allocator, u: *const Unit) Allocator.Error![]?Unit.DeclId {
-    var types: std.hash_map.String(Unit.DeclId) = .empty;
-    for (u.decls, 0..) |x, i| switch (x.kind) {
-        .@"struct", .@"union", .@"opaque" => if (x.generics.len == 0 and x.instance == null) try types.put(a, x.name, id(i)),
-        else => {},
-    };
-    const out = try a.alloc(?Unit.DeclId, u.decls.len);
-    for (out, u.decls) |*o, x| {
-        const member = switch (x.kind) {
-            .function => |f| f.found != .table and !shared.isGiven(f.found),
-            .static => true,
-            else => false,
-        };
-        const dot = std.mem.lastIndexOfScalar(u8, x.name, '.');
-        o.* = if (member and dot != null) types.get(x.name[0..dot.?]) else null;
-    }
-    return out;
-}
-
-/// Whether it takes its type as `this`.
-fn hasThis(sig: Unit.Signature) bool {
-    return sig.params.len > 0 and std.mem.eql(u8, sig.params[0].name, "this");
 }
 
 const unit_head =
@@ -572,7 +546,7 @@ const skry_file =
     \\        }
     \\    }
     \\
-    \\    /// A promise kept by a task.
+    \\    /// A promise a task settles.
     \\    sealed unsafe class TaskPromise<T> : IPromise<T> where T : unmanaged
     \\    {
     \\        readonly Task task;
@@ -611,7 +585,7 @@ const skry_file =
     \\        public void Dispose() { }
     \\    }
     \\
-    \\    /// A `Done` kept by a task.
+    \\    /// A `Done` a task settles.
     \\    sealed class TaskDone : IDone
     \\    {
     \\        readonly Task task;
@@ -676,9 +650,6 @@ const Gen = struct {
     /// Every declaration's full name.
     names: std.hash_map.String(void) = .empty,
 
-    /// The type each function and static is a member of.
-    owners: []?Unit.DeclId = &.{},
-
     /// The variant being written.
     v: usize = 0,
 
@@ -688,7 +659,7 @@ const Gen = struct {
     /// Writing a call to a `[Parks(Moves)]` method's async version.
     moves: bool = false,
 
-    /// Whether the value being written is made once and kept for good, like a constant's or a location's.
+    /// Whether the value being written is made once and never freed, like a constant's or a location's.
     lasts: bool = false,
 
     /// The namespace being written.
@@ -717,6 +688,7 @@ const Gen = struct {
 
         /// Size checks and fn values for each variant.
         checks: []std.ArrayList(u8) = &.{},
+
         fns: []std.array_hash_map.String([]const u8) = &.{},
     };
 
@@ -1079,12 +1051,6 @@ const Gen = struct {
         return g.print("{s}Globals", .{try g.nsPath(ns)});
     }
 
-    fn docs(g: *Gen, out: *std.ArrayList(u8), doc: ?[]const u8, pad: []const u8) Error!void {
-        const text = doc orelse return;
-        var it = std.mem.splitScalar(u8, text, '\n');
-        while (it.next()) |line| try out.print(g.a, "{s}///{s}{s}\n", .{ pad, if (line.len > 0) " " else "", line });
-    }
-
     // Types
 
     /// `t` as a C# type.
@@ -1198,11 +1164,13 @@ const Gen = struct {
 
         /// With idioms and text: the parameters with `string` for text, its buffers, and passing them on.
         strings: []const u8 = "",
+
         buffers: []const u8 = "",
         to_spans: []const u8 = "",
 
         /// With idioms: what a call gives, and what an implementation gives back.
         gives: []const u8 = "",
+
         returns: []const u8 = "",
     };
 
@@ -1299,6 +1267,7 @@ const Gen = struct {
 
         /// `string`, or a `ReadOnlySpan<byte>` a call takes.
         text,
+
         maybe_text,
 
         /// `Span<T>` or `ReadOnlySpan<T>`.
@@ -1323,10 +1292,10 @@ const Gen = struct {
             .string => .text,
             .slice => .items,
             .optional => |ch| if (!g.u.nullable(ch))
-                (if (g.idiomKind(ch) == .none and g.later(ch) == .none) .option else .none)
+                (if (g.idiomKind(ch) == .none and shared.later(g.u, ch) == .none) .option else .none)
             else if (g.resolved(ch) == .string) .maybe_text else .none,
             .function => .function,
-            else => if (g.later(t) != .none) .later else .none,
+            else => if (shared.later(g.u, t) != .none) .later else .none,
         };
     }
 
@@ -1380,24 +1349,10 @@ const Gen = struct {
         };
     }
 
-    /// A promise's result type, or `Done`.
-    const Later = union(enum) { none, done, promise: Unit.TypeId };
-
-    fn later(g: *Gen, t: Unit.TypeId) Later {
-        const x = switch (g.resolved(t)) {
-            .decl => |x| x,
-            else => return .none,
-        };
-        if (std.mem.eql(u8, g.d(x).name, "Skry.Done")) return .done;
-        const inst = g.d(x).instance orelse return .none;
-        if (!std.mem.eql(u8, g.d(inst.of).name, "Skry.Promise")) return .none;
-        return .{ .promise = inst.args[0].type };
-    }
-
     /// `Task` or `Task<T>` for a promise or `Done`, or a `Moving` if it moves its caller.
     fn laterType(g: *Gen, t: Unit.TypeId, way: Way) Error![]const u8 {
         const task = "global::System.Threading.Tasks.Task";
-        const pt = switch (g.later(t)) {
+        const pt = switch (shared.later(g.u, t)) {
             .promise => |pt| pt,
             else => return if (g.moves) "global::Skry.Moving" else task,
         };
@@ -1424,7 +1379,7 @@ const Gen = struct {
     /// Promise or `Done` `x` as what `laterType` says.
     fn laterFrom(g: *Gen, t: Unit.TypeId, x: []const u8) Error![]const u8 {
         const await_ = if (g.moves) try g.print("new {s}", .{try g.laterType(t, .gives)}) else "global::Skry.Native.Await";
-        const pt = switch (g.later(t)) {
+        const pt = switch (shared.later(g.u, t)) {
             .promise => |pt| pt,
             else => return g.print("{s}({s})", .{ await_, x }),
         };
@@ -1445,7 +1400,7 @@ const Gen = struct {
 
     /// Task `x` as a promise of `t`, or a `Done`.
     fn laterTo(g: *Gen, t: Unit.TypeId, x: []const u8) Error![]const u8 {
-        const pt = switch (g.later(t)) {
+        const pt = switch (shared.later(g.u, t)) {
             .promise => |pt| pt,
             else => return g.print("global::Skry.Native.DoneOf({s})", .{x}),
         };
@@ -1536,12 +1491,12 @@ const Gen = struct {
         const last = try g.print("{s}{s};", .{ if (b.gives) "return " else "", b.value });
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "\n{s}{{\n", .{spaces(pad)});
-        if (b.before.len > 0) try out.print(g.a, "{s}\n", .{try indent(g.a, std.mem.trimEnd(u8, b.before, "\n"), pad + 4)});
+        if (b.before.len > 0) try out.print(g.a, "{s}\n", .{try shared.indent(g.a, std.mem.trimEnd(u8, b.before, "\n"), pad + 4)});
         const inner = try g.print("{s}{s}", .{ b.lines, last });
         if (b.fixed.len > 0) {
-            try out.print(g.a, "{s}\n{s}{{\n{s}\n{s}}}\n", .{ try indent(g.a, std.mem.trimEnd(u8, b.fixed, "\n"), pad + 4), spaces(pad + 4), try indent(g.a, inner, pad + 8), spaces(pad + 4) });
-        } else try out.print(g.a, "{s}\n", .{try indent(g.a, inner, pad + 4)});
-        if (b.after.len > 0) try out.print(g.a, "{s}\n", .{try indent(g.a, std.mem.trimEnd(u8, b.after, "\n"), pad + 4)});
+            try out.print(g.a, "{s}\n{s}{{\n{s}\n{s}}}\n", .{ try shared.indent(g.a, std.mem.trimEnd(u8, b.fixed, "\n"), pad + 4), spaces(pad + 4), try shared.indent(g.a, inner, pad + 8), spaces(pad + 4) });
+        } else try out.print(g.a, "{s}\n", .{try shared.indent(g.a, inner, pad + 4)});
+        if (b.after.len > 0) try out.print(g.a, "{s}\n", .{try shared.indent(g.a, std.mem.trimEnd(u8, b.after, "\n"), pad + 4)});
         try out.print(g.a, "{s}}}", .{spaces(pad)});
         return out.items;
     }
@@ -1549,8 +1504,7 @@ const Gen = struct {
     /// A native call, through `raw_` when it gives something.
     const Via = struct { call: []const u8, helper: []const u8 = "" };
 
-    /// Calls `callee`, a pointer of type `through` or else a function, through a local function that only calls and returns.
-    /// x86's JIT then keeps the result in EAX, away from what `x86Jit` is about.
+    /// Calls `callee`, a function or a pointer of type `through`, in a local function, so x86's JIT keeps the result in EAX. See `x86Jit`.
     fn via(g: *Gen, ret: []const u8, callee: []const u8, through: ?[]const u8, types: []const []const u8, args: []const u8) Error!Via {
         if (std.mem.eql(u8, ret, "void")) return .{ .call = try g.print("{s}({s})", .{ callee, args }) };
         var params: std.ArrayList(u8) = .empty;
@@ -1611,7 +1565,7 @@ const Gen = struct {
         if (wr.strings.len == 0) return "";
         const has_value = !std.mem.eql(u8, wr.gives, "void");
         const lines = try g.print("{s}{s}{s}{s}({s});", .{ wr.buffers, if (has_value) "return " else "", target, name, wr.to_spans });
-        return g.print("\n{s}{s} {s} {s}({s})\n{s}{{\n{s}\n{s}}}\n", .{ spaces(pad), head, wr.gives, name, wr.strings, spaces(pad), try indent(g.a, lines, pad + 4), spaces(pad) });
+        return g.print("\n{s}{s} {s} {s}({s})\n{s}{{\n{s}\n{s}}}\n", .{ spaces(pad), head, wr.gives, name, wr.strings, spaces(pad), try shared.indent(g.a, lines, pad + 4), spaces(pad) });
     }
 
     /// Lines storing raw result `x` of an implementation where `sig` wants it.
@@ -1638,21 +1592,21 @@ const Gen = struct {
                 const plain = std.mem.trimEnd(u8, if (std.mem.startsWith(u8, lines, "return ")) lines["return ".len..] else lines, ";");
                 return g.print(" => {s};", .{plain});
             }
-            return g.print("\n{s}{{\n{s}\n{s}}}", .{ spaces(pad), try indent(g.a, lines, pad + 4), spaces(pad) });
+            return g.print("\n{s}{{\n{s}\n{s}}}", .{ spaces(pad), try shared.indent(g.a, lines, pad + 4), spaces(pad) });
         };
         const caught = try g.print("catch (global::Skry.SkryException<{s}> e_)", .{try g.ty(set)});
         const ok, const failed = if (gv.nothing)
             .{ try g.print("{s};\nreturn default;", .{call}), "return e_.Error;" }
         else
             .{ try g.putsLines(sig, try g.print("{s}.Ok({s})", .{ wr.ret, try g.retTo(gv, call) })), try g.putsLines(sig, try g.print("{s}.Fail(e_.Error)", .{wr.ret})) };
-        const lines = try g.print("try\n{{\n{s}\n}}\n{s}\n{{\n{s}\n}}", .{ try indent(g.a, ok, 4), caught, try indent(g.a, failed, 4) });
-        return g.print("\n{s}{{\n{s}\n{s}}}", .{ spaces(pad), try indent(g.a, lines, pad + 4), spaces(pad) });
+        const lines = try g.print("try\n{{\n{s}\n}}\n{s}\n{{\n{s}\n}}", .{ try shared.indent(g.a, ok, 4), caught, try shared.indent(g.a, failed, 4) });
+        return g.print("\n{s}{{\n{s}\n{s}}}", .{ spaces(pad), try shared.indent(g.a, lines, pad + 4), spaces(pad) });
     }
 
     /// The body of a call, returning what `sig` does.
     fn gives(g: *Gen, sig: Unit.Signature, wr: Written, asked: ?Unit.Signature, v: Via) Error![]const u8 {
         const call = v.call;
-        const helper = try indent(g.a, std.mem.trimEnd(u8, v.helper, "\n"), 8);
+        const helper = try shared.indent(g.a, std.mem.trimEnd(u8, v.helper, "\n"), 8);
         const by = sig.result orelse {
             const value = if (asked) |x| if (shared.usesParam(g.u, x.ret)) try g.bitCast(call, try g.ty(sig.ret), wr.ret) else call else try g.typed(call, sig.ret);
             if (v.helper.len == 0) return g.print(" => {s};", .{value});
@@ -1944,7 +1898,7 @@ const Gen = struct {
             .gives = try g.gives(f, wr, null, try g.via(try g.erased(f.ret), "table->call", try g.fnPointerType(f, "void*"), try g.passedTypes(f, "void*"), try g.print("@this{s}", .{wr.passed}))),
             .rt = rt,
             .raw = raw.decls,
-            .puts = try indent(g.a, try g.puts(f, try g.print("body_({s})", .{wr.unpacked})), 4),
+            .puts = try shared.indent(g.a, try g.puts(f, try g.print("body_({s})", .{wr.unpacked})), 4),
             .call = try g.fnPointerType(f, "void*"),
             .only = try g.callersOnly(f.convention),
             .comma = comma,
@@ -1969,8 +1923,8 @@ const Gen = struct {
             g.v = v;
             t.* = try g.declOn(x, v);
             // A member goes in its type
-            if (t.*) |text| if (g.owners[@backingInt(x)]) |o| {
-                t.* = try g.print("public unsafe partial struct {s}\n{{\n{s}\n}}\n", .{ try g.shortName(o), try indent(g.a, std.mem.trimEnd(u8, text, "\n"), 4) });
+            if (t.*) |text| if (shared.ownerOf(g.u, x)) |o| {
+                t.* = try g.print("public unsafe partial struct {s}\n{{\n{s}\n}}\n", .{ try g.shortName(o), try shared.indent(g.a, std.mem.trimEnd(u8, text, "\n"), 4) });
             };
             if (t.* != null and decl_.layout.len > 0) if (decl_.layout[v]) |lay| {
                 try sp.checks[v].print(g.a, "global::Skry.Native.Expect(sizeof({s}) == {d}, \"{s}'s size\");\n", .{ try g.path(x), lay.size, decl_.name });
@@ -1978,7 +1932,7 @@ const Gen = struct {
         }
         g.v = 0;
         const text = try g.grouped(texts);
-        const into = if (g.owners[@backingInt(x)] != null) &sp.types else switch (decl_.kind) {
+        const into = if (shared.ownerOf(g.u, x) != null) &sp.types else switch (decl_.kind) {
             .function, .static, .constant => &sp.globals,
             else => &sp.types,
         };
@@ -2002,7 +1956,7 @@ const Gen = struct {
         const convs = if (c.len == 0) "" else try g.print(", CallConvs = new[] {{ typeof(global::System.Runtime.CompilerServices.CallConv{s}) }}", .{c});
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(g.a, "/// What a binary built with this gives whoever loads it.\npublic static unsafe partial class Entry\n{\n");
-        try g.docs(&out, g.d(x).doc, "    ");
+        try shared.docs(g.a, &out, g.d(x).doc, "    ");
         try out.print(g.a, "    public static partial {s} {s}();\n\n    [{s}(EntryPoint = {s}{s})]\n    static {s} {s}_export() => {s};\n}}\n\n", .{
             partial_type, n, ucs, try quoted(g.a, f.found.entry), convs, try g.ty(r), n, made,
         });
@@ -2018,7 +1972,7 @@ const Gen = struct {
         const ret = try g.ty(f.signature.ret);
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(g.a, "/// What a binary built with this gives whoever loads it.\npublic static unsafe partial class Entry\n{\n");
-        try g.docs(&out, g.d(x).doc, "    ");
+        try shared.docs(g.a, &out, g.d(x).doc, "    ");
         try out.print(g.a, "    public static partial {s} {s}({s});\n\n    [{s}(EntryPoint = {s}{s})]\n    static {s} {s}_export({s}) => {s}({s});\n}}\n\n", .{
             ret, n, params.decls, ucs, try quoted(g.a, f.found.given), convs, ret, n, params.decls, n, params.names,
         });
@@ -2049,7 +2003,7 @@ const Gen = struct {
             .attribute => |at| try g.scheme(x, at) orelse return null,
         };
         var out: std.ArrayList(u8) = .empty;
-        try g.docs(&out, decl_.doc, "");
+        try shared.docs(g.a, &out, decl_.doc, "");
         if (shared.isNamed(g.u, x)) try out.print(g.a, "[global::Skry.Named(\"{s}\", 0x{x:0>16})]\n", .{ decl_.name, decl_.hash });
         try out.appendSlice(g.a, text);
         return out.items;
@@ -2079,24 +2033,12 @@ const Gen = struct {
         return out.items;
     }
 
-    const Group = struct { text: []const u8, variants: std.ArrayList(usize) = .empty };
-
     /// Writes each different text once, in an `#if` for its variants.
     fn grouped(g: *Gen, texts: []const ?[]const u8) Error![]const u8 {
-        var groups: std.ArrayList(Group) = .empty;
-        for (texts, 0..) |maybe, v| {
-            const text = maybe orelse continue;
-            const at = for (groups.items) |*gr| {
-                if (std.mem.eql(u8, gr.text, text)) break gr;
-            } else blk: {
-                try groups.append(g.a, .{ .text = text });
-                break :blk &groups.items[groups.items.len - 1];
-            };
-            try at.variants.append(g.a, v);
-        }
-        if (groups.items.len == 1 and groups.items[0].variants.items.len == texts.len) return groups.items[0].text;
+        const groups = try shared.groups(g.a, texts);
+        if (groups.len == 1 and groups[0].variants.items.len == texts.len) return groups[0].text;
         var out: std.ArrayList(u8) = .empty;
-        for (groups.items) |gr| try out.print(g.a, "#if {s}\n{s}#endif\n", .{ try g.condition(gr.variants.items), gr.text });
+        for (groups) |gr| try out.print(g.a, "#if {s}\n{s}#endif\n", .{ try g.condition(gr.variants.items), gr.text });
         return out.items;
     }
 
@@ -2122,15 +2064,15 @@ const Gen = struct {
             }
             var class: std.ArrayList(u8) = .empty;
             try class.appendSlice(g.a, sp.globals.items);
-            if (any_check) try class.print(g.a, "/// Throws if a layout is wrong.\npublic static void {s}()\n{{\n{s}}}\n", .{ try g.checksName(ns), try indent(g.a, try g.grouped(checks), 4) });
-            if (class.items.len > 0) try all.print(g.a, "public static unsafe partial class Globals\n{{\n{s}\n}}\n", .{try indent(g.a, std.mem.trimEnd(u8, class.items, "\n"), 4)});
+            if (any_check) try class.print(g.a, "/// Throws if a layout is wrong.\npublic static void {s}()\n{{\n{s}}}\n", .{ try g.checksName(ns), try shared.indent(g.a, try g.grouped(checks), 4) });
+            if (class.items.len > 0) try all.print(g.a, "public static unsafe partial class Globals\n{{\n{s}\n}}\n", .{try shared.indent(g.a, std.mem.trimEnd(u8, class.items, "\n"), 4)});
             const text = std.mem.trimEnd(u8, all.items, "\n");
             if (ns.len == 0) {
                 try w.print("{s}\n\n", .{text});
                 continue;
             }
             const full = try g.nsPath(ns);
-            try w.print("namespace {s}\n{{\n{s}\n}}\n\n", .{ full["global::".len .. full.len - 1], try indent(g.a, text, 4) });
+            try w.print("namespace {s}\n{{\n{s}\n}}\n\n", .{ full["global::".len .. full.len - 1], try shared.indent(g.a, text, 4) });
         }
     }
 
@@ -2164,7 +2106,7 @@ const Gen = struct {
 
     /// `[StructLayout]`, with its size and its packing if needed.
     fn layoutAttr(g: *Gen, lay: Unit.Layout) Error![]const u8 {
-        const pack = if (packing(lay)) |p| try g.print(", Pack = {d}", .{p}) else "";
+        const pack = if (lay.pack) |p| try g.print(", Pack = {d}", .{p}) else "";
         return g.print("[global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Explicit, Size = {d}{s})]\n", .{ lay.size, pack });
     }
 
@@ -2266,7 +2208,7 @@ const Gen = struct {
                     const t = f.type orelse continue;
                     // An empty array takes no room
                     if (g.typeOf(t) == .array and g.typeOf(t).array.len == 0) continue;
-                    try g.docs(&members, f.doc, "    ");
+                    try shared.docs(g.a, &members, f.doc, "    ");
                     try g.fieldIn(&members, x, pl.offset, t, field, &nested);
                 }
                 // .NET doesn't pass empty structs the way C does
@@ -2280,7 +2222,7 @@ const Gen = struct {
                 for (lay.fields) |pl| {
                     const f = c.fields[pl.field];
                     const t = f.type orelse continue;
-                    try g.docs(&fields, f.doc, "    ");
+                    try shared.docs(g.a, &fields, f.doc, "    ");
                     try g.fieldIn(&fields, x, 0, t, try g.member(f.name, un), &nested);
                 }
                 if (c.base) |b| {
@@ -2288,7 +2230,7 @@ const Gen = struct {
                     if (fields.items.len > 0) {
                         try members.print(g.a, "    {s}public {s} payload;\n", .{ try g.fieldOffset(lay.payload), un });
                         try out.print(g.a, "[global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Explicit, Size = {d})]\npublic unsafe struct {s}\n{{\n{s}{s}}}\n\n", .{
-                            lay.size - lay.payload, un, try indent(g.a, nested.items, 4), fields.items,
+                            lay.size - lay.payload, un, try shared.indent(g.a, nested.items, 4), fields.items,
                         });
                         nested.clearRetainingCapacity();
                     }
@@ -2330,7 +2272,7 @@ const Gen = struct {
             else => unreachable,
         }
         _ = v;
-        try out.print(g.a, "{s}public unsafe partial struct {s}\n{{\n{s}{s}}}\n", .{ try g.layoutAttr(lay), n, try indent(g.a, nested.items, 4), members.items });
+        try out.print(g.a, "{s}public unsafe partial struct {s}\n{{\n{s}{s}}}\n", .{ try g.layoutAttr(lay), n, try shared.indent(g.a, nested.items, 4), members.items });
         return out.items;
     }
 
@@ -2367,7 +2309,7 @@ const Gen = struct {
             const field = try g.member(f.name, n);
             const mask = if (pl.size >= 64) ~@as(u64, 0) else (@as(u64, 1) << @intCast(pl.size)) - 1;
             try out.append(g.a, '\n');
-            try g.docs(&out, f.doc, "    ");
+            try shared.docs(g.a, &out, f.doc, "    ");
             const raw = try g.print("(((ulong)Value >> {d}) & 0x{x}UL)", .{ pl.offset, mask });
             try out.print(g.a, "    public {s} {s}\n    {{\n        readonly get => {s};\n        set => Value = ({s})(((ulong)Value & ~(0x{x}UL << {d})) | (({s} & 0x{x}UL) << {d}));\n    }}\n", .{
                 try g.ty(ft), field, try g.fromBits(ft, raw), b, mask, pl.offset, try g.toBits(ft, "value"), mask, pl.offset,
@@ -2411,7 +2353,7 @@ const Gen = struct {
         try out.print(g.a, "public enum {s} : {s}\n{{\n", .{ n, try g.ty(e.backing) });
         const int = g.typeOf(e.backing).int;
         for (e.members) |m| if (m.only.contains(v)) {
-            try g.docs(&out, m.doc, "    ");
+            try shared.docs(g.a, &out, m.doc, "    ");
             try out.print(g.a, "    {s} = {s},\n", .{ try g.member(m.name, n), try intLiteral(g.a, m.value, int) });
         };
         try out.appendSlice(g.a, "}\n");
@@ -2446,7 +2388,7 @@ const Gen = struct {
         return g.print("public static readonly {s} {s} = {s};\n", .{ t, n, val });
     }
 
-    fn expr(g: *Gen, t: Unit.TypeId, val: Unit.Value) Error![]const u8 {
+    pub fn expr(g: *Gen, t: Unit.TypeId, val: Unit.Value) Error![]const u8 {
         return g.exprIn(t, val, null);
     }
 
@@ -2509,13 +2451,13 @@ const Gen = struct {
             .fields => |fields| g.structExpr(t, fields),
             .items => |items| switch (r) {
                 .array => |arr| if (array) |name|
-                    g.print("global::Skry.Native.Fill<{s}, {s}>({s})", .{ name, try g.ty(arr.child), try g.list(arr.child, items) })
+                    g.print("global::Skry.Native.Fill<{s}, {s}>({s})", .{ name, try g.ty(arr.child), try shared.values(g, arr.child, items) })
                 else
                     g.unsupported("C# writes an array's value only as a field's"),
                 .slice => |sl| if (items.len == 0) "default" else switch (g.resolved(sl.child)) {
                     // Constants never move
-                    .int, .float, .bool, .usize, .isize, .utf8, .utf16 => g.print("global::Skry.Slice<{s}>.Of({s})", .{ try g.ty(sl.child), try g.list(sl.child, items) }),
-                    else => if (!g.lasts) g.unsupported("C# writes a slice of other than numbers only as a constant's or a location's") else g.print("global::Skry.Slice<{s}>.Of(global::Skry.Native.Copy<{s}>({s}), {d})", .{ try g.ty(sl.child), try g.ty(sl.child), try g.list(sl.child, items), items.len }),
+                    .int, .float, .bool, .usize, .isize, .utf8, .utf16 => g.print("global::Skry.Slice<{s}>.Of({s})", .{ try g.ty(sl.child), try shared.values(g, sl.child, items) }),
+                    else => if (!g.lasts) g.unsupported("C# writes a slice of other than numbers only as a constant's or a location's") else g.print("global::Skry.Slice<{s}>.Of(global::Skry.Native.Copy<{s}>({s}), {d})", .{ try g.ty(sl.child), try g.ty(sl.child), try shared.values(g, sl.child, items), items.len }),
                 },
                 else => g.unsupported("C# writes items only as an array or slice"),
             },
@@ -2553,18 +2495,6 @@ const Gen = struct {
             }
         }
         try out.appendSlice(g.a, "(char)0]");
-        return out.items;
-    }
-
-    /// `[a, b, c]`.
-    fn list(g: *Gen, child: Unit.TypeId, items: []const Unit.Value) Error![]const u8 {
-        var out: std.ArrayList(u8) = .empty;
-        try out.append(g.a, '[');
-        for (items, 0..) |item, i| {
-            if (i > 0) try out.appendSlice(g.a, ", ");
-            try out.appendSlice(g.a, try g.expr(child, item));
-        }
-        try out.append(g.a, ']');
         return out.items;
     }
 
@@ -2644,7 +2574,7 @@ const Gen = struct {
                 continue;
             }
             if (m.signature.variadic) return g.unsupported("a trait's function can't be variadic");
-            try g.docs(&fields, m.doc, "    ");
+            try shared.docs(g.a, &fields, m.doc, "    ");
             try fields.print(g.a, "    public {s} {s};\n", .{ try g.fnPointerType(m.signature, if (m.static) null else "void*"), mn });
             if (!can) continue;
             const params = try g.paramList(m.signature);
@@ -2662,7 +2592,7 @@ const Gen = struct {
             const hides: []const u8 = if (g.inBases(x, m.name)) "new " else "";
             if (is_open) {
                 const wr = try g.writtenOf(m.signature, 0, null, false);
-                try g.docs(&methods, m.doc, "    ");
+                try shared.docs(g.a, &methods, m.doc, "    ");
                 try methods.print(g.a, "    {s}{s} {s}({s}){s}\n", .{ hides, wr.ret, try g.ident(m.name), wr.decls, try g.rawDefault(m) });
                 try raws.print(g.a, "    {s} _{s}({s});\n", .{ rt, m.name, params.decls });
                 try passes.print(g.a, "\n    {s} {s}_Raw._{s}({s}){s}\n", .{ rt, n, m.name, params.decls, try g.puts(m.signature, try g.print("{s}({s})", .{ try g.ident(m.name), wr.unpacked })) });
@@ -2671,16 +2601,16 @@ const Gen = struct {
             }
             // A generic function's types are only known by their ids
             if (m.generics.len > 0) {
-                try g.docs(&methods, m.doc, "    ");
+                try shared.docs(g.a, &methods, m.doc, "    ");
                 try methods.print(g.a, "    {s}{s} {s}({s}){s}\n", .{ hides, rt, try g.ident(m.name), params.decls, try g.rawDefault(m) });
                 try thunks.print(g.a, "\n    {s}\n    static {s} {s}(void* @this{s}{s}) => global::Skry.Native.Target<{s}>(@this).{s}({s});\n", .{ only, rt, mn, comma, params.decls, iface, try g.ident(m.name), params.names });
                 continue;
             }
             const was = g.in_async;
             defer g.in_async = was;
-            g.in_async = g.later(m.signature.ret) != .none;
+            g.in_async = shared.later(g.u, m.signature.ret) != .none;
             const wr = try g.writtenOf(m.signature, 0, null, true);
-            try g.docs(&methods, m.doc, "    ");
+            try shared.docs(g.a, &methods, m.doc, "    ");
             try methods.print(g.a, "    {s}{s} {s}({s}){s}\n", .{ hides, wr.returns, try g.ident(m.name), wr.given, try g.idiomDefaultBody(m) });
             const call = try g.print("global::Skry.Native.Target<{s}>(@this).{s}({s})", .{ iface, try g.ident(m.name), wr.unpacked });
             try thunks.print(g.a, "\n    {s}\n    static {s} {s}(void* @this{s}{s}){s}\n", .{ only, rt, mn, comma, params.decls, try g.idiomPuts(m.signature, wr, call, 4) });
@@ -2688,7 +2618,7 @@ const Gen = struct {
         // Its own calls, then its bases' unless they're hidden
         var implements: std.ArrayList(u8) = .empty;
         if (shared.hashed(g.u, x)) try implements.appendSlice(g.a, "global::Skry.ITrait");
-        const disposes = g.extendsOwned(x);
+        const disposes = shared.extendsOwned(g.u, x);
         if (disposes) try implements.print(g.a, "{s}global::System.IDisposable", .{if (implements.items.len > 0) ", " else ""});
         try out.print(g.a, "public unsafe partial struct {s}{s}{s}{s}{s}\n{{\n    public void* @this;\n    public {s}_Table* table;\n\n    public readonly bool IsNull => table == null;\n", .{ n, args, if (implements.items.len > 0) " : " else "", implements.items, where_, n });
         if (shared.hashed(g.u, x)) try out.print(g.a, "\n    /// For RPC peers to compare.\n    public const string SkryHash = \"{x:0>16}\";\n\n    public static global::Skry.TypeId SkryType => new global::Skry.TypeId {{ name = global::Skry.Str.Of(\"{s}\"u8), hash = 0x{x:0>16} }};\n", .{ g.u.decl(x).hash, g.u.decl(x).name, g.u.decl(x).hash });
@@ -2710,6 +2640,10 @@ const Gen = struct {
             const passed = if (m.static and wr.passed.len > 2) wr.passed[2..] else wr.passed;
             const first: ?[]const u8 = if (m.static) null else "void*";
             const call = try g.via(try g.erased(m.signature.ret), try g.print("this.table->{s}", .{slot}), try g.fnPointerType(m.signature, first), try g.passedTypes(m.signature, first), try g.print("{s}{s}", .{ if (m.static) "" else "this.@this", passed }));
+            if (cl.drops) {
+                try out.print(g.a, "\n    public readonly void {s}()\n    {{\n        if (!this.IsNull) {s};\n    }}\n", .{ name, call.call });
+                continue;
+            }
             if (!idiom) {
                 try out.print(g.a, "\n    public readonly {s} {s}({s}){s}\n", .{ wr.ret, name, wr.decls, try g.gives(m.signature, wr, null, call) });
                 continue;
@@ -2777,17 +2711,6 @@ const Gen = struct {
         return g.print("{s}I{s}{s}", .{ try g.nsPath((try g.place(of)).ns), try g.shortName(of), try g.typeArgs(x) });
     }
 
-    /// A Skry trait extending `Skry.Owned`, or that one.
-    fn extendsOwned(g: *Gen, x: Unit.DeclId) bool {
-        const decl_ = g.d(x);
-        if (std.mem.eql(u8, decl_.name, "Skry.Owned")) return true;
-        for (decl_.kind.trait.bases) |b| switch (g.resolved(b)) {
-            .decl => |bd| if (g.extendsOwned(bd)) return true,
-            else => {},
-        };
-        return false;
-    }
-
     /// Writes a generic call, casting to the table's type and back.
     fn genericCall(g: *Gen, out: *std.ArrayList(u8), m: Unit.Trait.Method, asked: Unit.Signature, name: []const u8, slot: []const u8) Error!void {
         const of = try g.a.alloc([]const u8, m.generics.len);
@@ -2814,7 +2737,7 @@ const Gen = struct {
         const wr = try g.writtenOf(m.signature, of.len, asked, false);
         const call = try g.print("this.table->{s}({s}{s}{s})", .{ slot, if (m.static) "" else "this.@this, ", ids.items, wr.passed });
         // A promise of the types it's asked for stays one
-        if (g.later(asked.ret) != .none and !shared.usesParam(g.u, asked.ret)) {
+        if (shared.later(g.u, asked.ret) != .none and !shared.usesParam(g.u, asked.ret)) {
             try out.print(g.a, "\n    public readonly {s} {s}<{s}>({s}){s} => {s};\n", .{
                 try g.laterType(asked.ret, .gives), name, try std.mem.join(g.a, ", ", of), wr.decls, wheres_.items, try g.laterFrom(asked.ret, call),
             });
@@ -2870,7 +2793,7 @@ const Gen = struct {
         const fields = g.d(at.decl).kind.attribute.fields;
         const values = try shared.attributeArgs(g.a, g.u, at, v) orelse return null;
         const owner = try g.shortName(at.decl);
-        // Kept in a static
+        // It goes in a static
         const was = g.lasts;
         g.lasts = true;
         defer g.lasts = was;
@@ -2899,7 +2822,7 @@ const Gen = struct {
 
     /// A function or static's name, `X` or, in its type, its last name with the tags its type doesn't have.
     fn nameIn(g: *Gen, x: Unit.DeclId) Error![]const u8 {
-        const owner = g.owners[@backingInt(x)] orelse return g.shortName(x);
+        const owner = shared.ownerOf(g.u, x) orelse return g.shortName(x);
         const rel = g.rel[@backingInt(x)] & ~g.rel[@backingInt(owner)];
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(g.a, try g.ident(shared.lastName(g.d(x).name)));
@@ -2909,11 +2832,11 @@ const Gen = struct {
         return out.items;
     }
 
-    /// Writes `X_find` and `X`, called with C#'s own types. A linked one goes through its `DllImport`. C# can't call variadics, so they only get `X_find`.
+    /// Writes `X_find` and `X`, called with C#'s own types. Variadics only get `X_find`, as C# can't call them.
     fn function(g: *Gen, x: Unit.DeclId, sig: Unit.Signature, found: Unit.Found, v: usize) Error!?[]const u8 {
         const n = try g.nameIn(x);
-        const owner = g.owners[@backingInt(x)];
-        const this = owner != null and hasThis(sig);
+        const owner = shared.ownerOf(g.u, x);
+        const this = owner != null and shared.hasThis(sig);
         if (found == .field) return g.fieldOn(x, sig, found.field, v);
         var out: std.ArrayList(u8) = .empty;
         const linked = g.options.linked.has(g.u, found) and !sig.variadic;
@@ -2953,7 +2876,7 @@ const Gen = struct {
     fn fieldOn(g: *Gen, x: Unit.DeclId, sig: Unit.Signature, access: Unit.Access, v: usize) Error!?[]const u8 {
         if (!try shared.hasPlace(g.a, g.u, access.place, v)) return null;
         const n = try g.nameIn(x);
-        const on = g.owners[@backingInt(access.place)].?;
+        const on = shared.ownerOf(g.u, access.place).?;
         const t = if (access.does == .sets) sig.params[1].type else sig.ret;
         const wr = try g.writtenOf(sig, 1, null, true);
         const args = std.mem.trimStart(u8, wr.passed, ", ");
@@ -3044,7 +2967,7 @@ const Gen = struct {
             const field = try g.member(shared.lastName(g.d(f).name), n);
             const bare = std.mem.trimStart(u8, field, "@");
             const pt = try g.fnPointerType(sig, null);
-            try g.docs(&fields, g.d(f).doc, "    ");
+            try shared.docs(g.a, &fields, g.d(f).doc, "    ");
             try fields.print(g.a, "    public {s} {s}_fn;\n", .{ pt, bare });
             try loads.print(g.a, "        t.{s}_fn = ({s}){s}({s}{s}global::Skry.Native.Pin({s}u8));\n", .{
                 bare, pt, loader_path, lead.names, if (lead.names.len > 0) ", " else "", try quoted(g.a, shared.lastName(g.d(f).name)),
@@ -3099,11 +3022,11 @@ const Gen = struct {
                 try g.fnPointerWith(m.signature, try g.print("{s}, {s}*", .{ this_t, rt }), try g.print("{s}*", .{rt}))
             else
                 try g.fnPointerType(m.signature, this_t);
-            try g.docs(&fields, m.doc, "    ");
+            try shared.docs(g.a, &fields, m.doc, "    ");
             try fields.print(g.a, "    public {s} {s};\n", .{ ptr_type, mn });
             try fills.print(g.a, "        t->{s} = &{s};\n", .{ mn, mn });
             const comma: []const u8 = if (params.names.len > 0) ", " else "";
-            try g.docs(&calls, m.doc, "    ");
+            try shared.docs(g.a, &calls, m.doc, "    ");
             if (after) {
                 try calls.print(g.a, "\n    public {s} {s}({s})\n    {{\n        {s} r;\n        this.vtbl->{s}({s}, &r{s}{s});\n        return r;\n    }}\n", .{ rt, cn, params.decls, rt, mn, self, comma, params.names });
             } else try calls.print(g.a, "\n    public {s} {s}({s}) => this.vtbl->{s}({s}{s}{s});\n", .{ rt, cn, params.decls, mn, self, comma, params.names });
@@ -3229,17 +3152,6 @@ const Gen = struct {
     }
 };
 
-/// The `Pack` it needs, if any.
-fn packing(lay: Unit.Layout) ?u64 {
-    var natural: u64 = 1;
-    var below = false;
-    for (lay.fields) |pl| {
-        natural = @max(natural, pl.natural);
-        if (pl.alignment < pl.natural) below = true;
-    }
-    return if (below or lay.alignment < natural) lay.alignment else null;
-}
-
 /// Whether `n` fits a `nint` or `nuint` on every platform.
 fn fits32(n: i128) bool {
     return n >= std.math.minInt(i32) and n <= std.math.maxInt(i32);
@@ -3280,21 +3192,4 @@ fn quoted(a: Allocator, s: []const u8) Error![]const u8 {
 /// `n` spaces, up to 64.
 fn spaces(n: usize) []const u8 {
     return "                                                                "[0..n];
-}
-
-/// Indents each line of `text` by `n` spaces, apart from empty ones.
-fn indent(a: Allocator, text: []const u8, n: usize) Error![]const u8 {
-    if (n == 0) return text;
-    var out: std.ArrayList(u8) = .empty;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    var first = true;
-    while (it.next()) |line| {
-        if (!first) try out.append(a, '\n');
-        first = false;
-        if (line.len > 0) {
-            try out.appendNTimes(a, ' ', n);
-            try out.appendSlice(a, line);
-        }
-    }
-    return out.items;
 }

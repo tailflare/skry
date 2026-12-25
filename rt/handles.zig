@@ -22,6 +22,7 @@ const Gen = @Int(.unsigned, gen_bits);
 const Slot = struct {
     /// Its generation, with the low bit set while it's live. A usize so it's atomic on x86 too.
     state: std.atomic.Value(usize) = .init(0),
+
     owner: ?*Owner = null,
     end: Task = .none,
     next_free: u32 = 0,

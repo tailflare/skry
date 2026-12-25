@@ -573,6 +573,11 @@ pub fn main() !void {
     jobs.counting = .{ .value = 5, .fails = true };
     if (api.count().take(&got)) |_| return error.Failed else |err| if (err != error.gone) return error.Failed;
 
+    // Dropping nothing does nothing
+    Objects.Stream.none.drop();
+    unit.Skry.Owned.none.drop();
+    @as(@TypeOf(counted), .none).drop();
+
     // Generic functions with a trait
     var keeps: Shelf = .{};
     const shelf: Objects.Shelf = .from(&keeps);

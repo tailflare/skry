@@ -9,9 +9,6 @@ const shared = @import("shared.zig");
 const Scope = @import("Scope.zig");
 
 pub const Options = struct {
-    /// Goes before every name, like `w32_`.
-    prefix: []const u8 = "",
-
     /// Link exports instead of loading them on first call.
     linked: shared.Linked = .none,
 };
@@ -70,7 +67,7 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     try w.writeAll("\n");
     for (0..u.decls.len) |i| try g.emit(id(i));
     // After every type, as they're measured
-    for (u.decls, 0..) |d, i| if (g.written(d) and shapedBy(g.u, d) != null) try g.perVariant(id(i), {}, Gen.shapeOn);
+    for (u.decls, 0..) |d, i| if (g.written(d) and shapedBy(g.u, d) != null) try shared.perVariant(&g, id(i), Gen.shapeOn);
     for (u.decls, 0..) |d, i| if (u.files[d.source.file].library == null) switch (d.kind) {
         .function => |f| if (shared.isGiven(f.found)) try g.entry(id(i), f),
         else => {},
@@ -427,14 +424,9 @@ const Gen = struct {
         return error.Unsupported;
     }
 
-    /// Whether it's Skry's own, so it has no prefix.
-    fn isShared(g: *Gen, d: Unit.Decl) bool {
-        return shared.skrys(g.u, d);
-    }
-
     /// Whether it needs an `#ifndef` guard, as other headers may have it too.
     fn guarded(g: *Gen, d: Unit.Decl) bool {
-        return g.isShared(d) or d.instance != null or (d.kind == .attribute and d.kind.attribute.isLocator());
+        return shared.skrys(g.u, d) or d.instance != null or (d.kind == .attribute and d.kind.attribute.isLocator());
     }
 
     fn tagOf(g: *Gen, d: Unit.Decl) []const u8 {
@@ -449,7 +441,7 @@ const Gen = struct {
     // Names
 
     /// Its C name on this variant, with its tags, like `Game_Status_Kai`.
-    fn name(g: *Gen, d: Unit.DeclId) Error![]const u8 {
+    pub fn name(g: *Gen, d: Unit.DeclId) Error![]const u8 {
         const x = g.decl(d);
         const b = try g.bareName(d);
         if (x.only.count() != g.u.variants.len) g.narrow = true;
@@ -470,7 +462,6 @@ const Gen = struct {
         if (g.names[@backingInt(d)]) |n| return n;
         const x = g.decl(d);
         var out: std.ArrayList(u8) = .empty;
-        if (!g.isShared(x.*)) try out.appendSlice(g.a, g.options.prefix);
         if (x.instance) |inst| {
             const saved = g.bare;
             defer g.bare = saved;
@@ -491,17 +482,8 @@ const Gen = struct {
 
     /// `t` as part of a name, like `pcu8` for `*const u8`.
     fn mangle(g: *Gen, out: *std.ArrayList(u8), t: Unit.TypeId) Error!void {
-        return shared.mangle(g.a, g.u, out, t, Named{ .g = g });
+        return shared.mangle(g.a, g.u, out, t, g);
     }
-
-    /// A declaration's name without the prefix.
-    const Named = struct {
-        g: *Gen,
-
-        pub fn name(n: Named, d: Unit.DeclId) Error![]const u8 {
-            return (try n.g.name(d))[if (n.g.isShared(n.g.decl(d).*)) 0 else n.g.options.prefix.len..];
-        }
-    };
 
     fn member(g: *Gen, n: []const u8) Error![]const u8 {
         if (keywords.has(n)) return std.fmt.allocPrint(g.a, "{s}_", .{n});
@@ -515,7 +497,6 @@ const Gen = struct {
         for (g.u.targets) |set| {
             if (g.u.files[set.source.file].library != null) continue;
             var n: std.ArrayList(u8) = .empty;
-            try n.appendSlice(g.a, g.options.prefix);
             try appendIdent(g.a, &n, set.name);
             for (set.tags, 0..) |t, i| try g.w.print("#define {s}_{s} {d}u\n", .{ n.items, t.name, i });
             const texts = try g.a.alloc(?[]const u8, g.u.variants.len);
@@ -563,7 +544,7 @@ const Gen = struct {
         // A named function type is a C function type
         if (g.typeOf(child) == .decl and g.fnOf(child) != null) return g.base(try g.name(g.typeOf(child).decl), try std.fmt.allocPrint(g.a, "*{s}{s}", .{ quals, inner }), "");
         switch (g.typeOf(child)) {
-            .function => |f| return g.function(f, try std.fmt.allocPrint(g.a, "({s}*{s}{s})", .{ convention(f.convention), quals, inner }), false, null, null),
+            .function => |f| return g.function(f, try std.fmt.allocPrint(g.a, "({s}*{s}{s})", .{ shared.cConvention(f.convention), quals, inner }), false, null, null),
             .array => return g.declare(child, try std.fmt.allocPrint(g.a, "(*{s}{s})", .{ quals, inner }), child_quals),
             else => return g.declare(child, try std.fmt.allocPrint(g.a, "*{s}{s}", .{ quals, inner }), child_quals),
         }
@@ -585,7 +566,7 @@ const Gen = struct {
         }
         if (f.variadic) try params.appendSlice(g.a, ", ...");
         if (f.params.len == 0 and !f.variadic and first == null) try params.appendSlice(g.a, "void");
-        const conv = if (with_convention and f.convention != .c) convention(f.convention) else "";
+        const conv = if (with_convention and f.convention != .c) shared.cConvention(f.convention) else "";
         return g.declare(f.ret, try std.fmt.allocPrint(g.a, "{s}{s}({s})", .{ conv, inner, params.items }), "");
     }
 
@@ -600,10 +581,10 @@ const Gen = struct {
             defer g.leave(sc);
             try sc.reserve("skry_f");
             const names = try g.paramNames(sig);
-            const named = try std.fmt.allocPrint(g.a, "{s}{s}", .{ convention(sig.convention), f.found.given });
-            return g.w.print("/* Exports skry_f as it. */\n#define {s}(skry_f) SKRY_ENTRY {s} {{ {s}(skry_f)({s}); }}\n\n", .{ macro, try g.function(plain(sig), named, true, null, names), g.returns(sig.ret), try g.args(names) });
+            const named = try std.fmt.allocPrint(g.a, "{s}{s}", .{ shared.cConvention(sig.convention), f.found.given });
+            return g.w.print("/* Exports skry_f as it. */\n#define {s}(skry_f) SKRY_ENTRY {s} {{ {s}(skry_f)({s}); }}\n\n", .{ macro, try g.function(plain(sig), named, true, null, names), g.returns(sig.ret), try shared.args(g.a, g.scope, names) });
         }
-        const head = try g.declare(sig.ret, try std.fmt.allocPrint(g.a, "{s}{s}(void)", .{ convention(sig.convention), f.found.entry }), "");
+        const head = try g.declare(sig.ret, try std.fmt.allocPrint(g.a, "{s}{s}(void)", .{ shared.cConvention(sig.convention), f.found.entry }), "");
         const object = switch (g.resolved(sig.ret)) {
             .decl => |t| g.u.decl(t).kind == .trait and g.u.decl(t).kind.trait.dispatch == .object,
             else => false,
@@ -613,17 +594,6 @@ const Gen = struct {
         } else {
             try g.w.print("/* Exports it, giving x. */\n#define {s}(x) SKRY_ENTRY {s} {{ return (x); }}\n\n", .{ macro, head });
         }
-    }
-
-    fn convention(c: Unit.Convention) []const u8 {
-        return switch (c) {
-            .c => "",
-            .system => "SKRY_SYSTEM ",
-            .stdcall => "SKRY_STDCALL ",
-            .thiscall => "SKRY_THISCALL ",
-            .fastcall => "SKRY_FASTCALL ",
-            .vectorcall => "SKRY_VECTORCALL ",
-        };
     }
 
     fn fnOf(g: *Gen, t: Unit.TypeId) ?Unit.TypeId {
@@ -705,13 +675,13 @@ const Gen = struct {
             .error_union => |eu| try w.print("typedef struct {s} {{\n    {s};\n    {s};\n}} {s};\n", .{ n, try g.declare(eu.payload, "value", ""), try g.declare(eu.set, "error", ""), n }),
             // A fn value is an object whose table is `drop` then `call`. `drop` is null if it's borrowed
             .function => |f| {
-                try w.print("typedef struct {s}_Table {{\n    void (*drop)(void *self);\n    {s};\n}} {s}_Table;\n", .{ n, try g.function(f, try std.fmt.allocPrint(g.a, "({s}*call)", .{convention(f.convention)}), false, "void *self", null), n });
+                try w.print("typedef struct {s}_Table {{\n    void (*drop)(void *self);\n    {s};\n}} {s}_Table;\n", .{ n, try g.function(f, try std.fmt.allocPrint(g.a, "({s}*call)", .{shared.cConvention(f.convention)}), false, "void *self", null), n });
                 try w.print("typedef struct {s} {{\n    void *self;\n    const {s}_Table *table;\n}} {s};\n", .{ n, n, n });
                 const sc = try g.enter();
                 defer g.leave(sc);
                 try sc.reserve("f");
                 const names = try g.paramNames(f);
-                const passed = try g.args(names);
+                const passed = try shared.args(g.a, g.scope, names);
                 try w.print("static inline {s} {{ {s}f.table->call(f.self{s}{s}); }}\n", .{
                     try g.function(plain(f), try std.fmt.allocPrint(g.a, "{s}_call", .{n}), true, try std.fmt.allocPrint(g.a, "{s} f", .{n}), names), g.returns(f.ret), if (passed.len > 0) ", " else "", passed,
                 });
@@ -722,7 +692,7 @@ const Gen = struct {
         // Only on the platforms its declaration is on
         const key = if (g.narrow) try std.fmt.allocPrint(g.a, "{s}@{s}", .{ n, g.u.variants[g.v].platform.name() }) else n;
         if ((try g.emitted.getOrPut(g.a, key)).found_existing) return;
-        if (g.narrow) try g.w.print("#if {s}\n", .{try g.condition(&.{g.v})});
+        if (g.narrow) try g.w.print("#if {s}\n", .{try shared.platformsDefined(g.a, g.u, &.{g.v})});
         try g.w.print("#ifndef SKRY_OWN_{s}\n#define SKRY_OWN_{s}\n{s}#endif\n", .{ n, n, out.written() });
         if (g.narrow) try g.w.writeAll("#endif\n");
         try g.w.writeAll("\n");
@@ -807,7 +777,7 @@ const Gen = struct {
             g.v = v;
             try g.needs(d);
         };
-        try g.perVariant(d, {}, declOn);
+        try shared.perVariant(g, d, declOn);
     }
 
     fn needs(g: *Gen, d: Unit.DeclId) Error!void {
@@ -869,7 +839,7 @@ const Gen = struct {
     }
 
     /// Writes `d` for variant `v`, with its guard.
-    fn declOn(g: *Gen, d: Unit.DeclId, _: void, v: usize) Error!?[]const u8 {
+    fn declOn(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
         const x = g.decl(d);
         const text: []const u8 = switch (x.kind) {
             .@"struct", .@"union" => try g.laidOutOn(d, v) orelse return null,
@@ -889,7 +859,7 @@ const Gen = struct {
             .function => |f| try g.functionOn(d, .{ f.signature, f.found }, v) orelse return null,
             .static => |s| try g.staticOn(d, .{ s.type, s.found }, v) orelse return null,
             .table => |t| try g.tableOn(d, t, v) orelse return null,
-            .trait => |t| (if (t.dispatch == .object) try g.objectOn(d, {}, v) else try g.interfaceOn(d, {}, v)) orelse return null,
+            .trait => |t| (if (t.dispatch == .object) try g.objectOn(d, v) else try g.interfaceOn(d, v)) orelse return null,
             // Tools' attributes are skipped, unless they find things
             .attribute => |a| if (a.isLocator()) try g.scheme(d, a) else return null,
         };
@@ -923,16 +893,6 @@ const Gen = struct {
         const out = try g.a.alloc([]const u8, sig.params.len);
         for (out, sig.params) |*n, p| n.* = try g.scope.declare(p.name);
         return out;
-    }
-
-    /// Passes `names` on, marking them used.
-    fn args(g: *Gen, names: []const []const u8) Error![]const u8 {
-        var out: std.ArrayList(u8) = .empty;
-        for (names, 0..) |n, i| {
-            if (i > 0) try out.appendSlice(g.a, ", ");
-            try out.appendSlice(g.a, g.scope.use(n));
-        }
-        return out.items;
     }
 
     /// Opens a scope. Close it with `leave`.
@@ -970,19 +930,6 @@ const Gen = struct {
         return if (g.typeOf(ret) == .void) "" else "return ";
     }
 
-    /// Writes `d` for every variant, with `#if`s where they differ.
-    fn perVariant(g: *Gen, d: Unit.DeclId, context: anytype, comptime each: fn (*Gen, Unit.DeclId, @TypeOf(context), usize) Error!?[]const u8) Error!void {
-        const saved = g.v;
-        defer g.v = saved;
-        const texts = try g.a.alloc(?[]const u8, g.u.variants.len);
-        for (texts, 0..) |*t, v| t.* = if (g.decl(d).only.contains(v)) blk: {
-            g.v = v;
-            break :blk try each(g, d, context, v);
-        } else null;
-        try g.grouped(texts);
-        try g.w.writeAll("\n");
-    }
-
     /// How `X_find` finds it, or null if it can't.
     const Lookup = struct { before: []const u8 = "", call: []const u8 };
 
@@ -1010,7 +957,7 @@ const Gen = struct {
     }
 
     /// Writes `X_shape`, what a function of its type takes and gives, for generics over function types.
-    fn shapeOn(g: *Gen, d: Unit.DeclId, _: void, _: usize) Error!?[]const u8 {
+    fn shapeOn(g: *Gen, d: Unit.DeclId, _: usize) Error!?[]const u8 {
         const sig = shapedBy(g.u, g.decl(d).*).?;
         const n = try g.name(d);
         var out: std.ArrayList(u8) = .empty;
@@ -1081,10 +1028,10 @@ const Gen = struct {
         var out: std.Io.Writer.Allocating = .init(g.a);
         const w = &out.writer;
         const fn_type = try std.fmt.allocPrint(g.a, "{s}_fn", .{n});
-        try w.print("typedef {s};\n", .{try g.function(sig, try std.fmt.allocPrint(g.a, "({s}*{s})", .{ convention(sig.convention), fn_type }), false, null, null)});
+        try w.print("typedef {s};\n", .{try g.function(sig, try std.fmt.allocPrint(g.a, "({s}*{s})", .{ shared.cConvention(sig.convention), fn_type }), false, null, null)});
         if (g.options.linked.has(g.u, found)) {
             const name_on = exportOn(found.@"export", v) orelse return null;
-            const l = try g.link(n, name_on.symbol, sig, v);
+            const l = try shared.link(g.a, g.u, n, name_on.symbol, sig, v);
             try w.print("SKRY_EXTERN {s} {s};\n{s}", .{ try g.function(sig, n, true, null, null), l.label, l.pragma });
             try w.print("static inline {s} {s}_find(void) {{ return {s}; }}\n", .{ fn_type, n, n });
             return out.written();
@@ -1110,7 +1057,7 @@ const Gen = struct {
             try sc.reserve("none");
             const names = try g.paramNames(sig);
             try w.print("static inline {s} {{\n    {s} f = {s}_find();\n    if (!f) {s}\n    {s}f({s});\n}}\n", .{
-                try g.function(plain(sig), n, true, null, names), fn_type, n, try g.missing(d, sig.ret), g.returns(sig.ret), try g.args(names),
+                try g.function(plain(sig), n, true, null, names), fn_type, n, try g.missing(d, sig.ret), g.returns(sig.ret), try shared.args(g.a, g.scope, names),
             });
         }
         return out.written();
@@ -1131,12 +1078,12 @@ const Gen = struct {
                 // Windows imports data through a pointer
                 const ours = try std.fmt.allocPrint(g.a, "{s}_imp", .{n});
                 const prefix = if (g.u.variants[v].platform == .windows_x86) "_imp__" else "__imp_";
-                const l = try g.link(ours, try std.fmt.allocPrint(g.a, "{s}{s}", .{ prefix, name_on.symbol }), null, v);
+                const l = try shared.link(g.a, g.u, ours, try std.fmt.allocPrint(g.a, "{s}{s}", .{ prefix, name_on.symbol }), null, v);
                 try w.print("SKRY_EXTERN {s} {s};\n{s}", .{ try g.pointer(t, false, false, ours, ""), l.label, l.pragma });
                 try w.print("static inline {s} {{ return {s}; }}\n", .{ find, ours });
             } else {
                 const ours = try std.fmt.allocPrint(g.a, "{s}_data", .{n});
-                const l = try g.link(ours, name_on.symbol, null, v);
+                const l = try shared.link(g.a, g.u, ours, name_on.symbol, null, v);
                 try w.print("SKRY_EXTERN {s} {s};\n", .{ try g.declare(t, ours, ""), l.label });
                 try w.print("static inline {s} {{ return &{s}; }}\n", .{ find, ours });
             }
@@ -1229,47 +1176,6 @@ const Gen = struct {
         return out.items;
     }
 
-    const Link = struct { label: []const u8, pragma: []const u8 };
-
-    /// Binds the name `own` to `symbol`, for clang and for cl.exe.
-    fn link(g: *Gen, ours: []const u8, symbol: []const u8, sig: ?Unit.Signature, v: usize) Error!Link {
-        const p = g.u.variants[v].platform;
-        // Fastcall and vectorcall symbols have no leading underscore
-        var before: []const u8 = if (p == .windows_x86) "_" else "";
-        var after: []const u8 = "";
-        if (sig) |s| switch (p) {
-            .windows_x86 => switch (s.convention) {
-                .c, .thiscall => {},
-                .stdcall, .system => after = try std.fmt.allocPrint(g.a, "@{d}", .{try g.argBytes(s, v, 4)}),
-                .fastcall => {
-                    before = "@";
-                    after = try std.fmt.allocPrint(g.a, "@{d}", .{try g.argBytes(s, v, 4)});
-                },
-                .vectorcall => {
-                    before = "";
-                    after = try std.fmt.allocPrint(g.a, "@@{d}", .{try g.argBytes(s, v, 4)});
-                },
-            },
-            .windows_x64 => if (s.convention == .vectorcall) {
-                after = try std.fmt.allocPrint(g.a, "@@{d}", .{try g.argBytes(s, v, 8)});
-            },
-            else => {},
-        };
-        const raw = p == .windows_x86 and !std.mem.eql(u8, before, "_");
-        // Clang decorates 64-bit vectorcall names itself
-        const labelled = if (p == .windows_x64) "" else after;
-        const label = if (raw)
-            try std.fmt.allocPrint(g.a, "SKRY_LINK_RAW(\"{s}{s}{s}\")", .{ before, symbol, labelled })
-        else
-            try std.fmt.allocPrint(g.a, "SKRY_LINK(\"{s}{s}\")", .{ symbol, labelled });
-        if (p.os() != .windows) return .{ .label = label, .pragma = "" };
-        return .{ .label = label, .pragma = try std.fmt.allocPrint(g.a, "#ifdef SKRY_LINK_MSVC\n#  pragma comment(linker, \"/alternatename:{s}{s}{s}={s}{s}{s}\")\n#endif\n", .{ before, ours, after, before, symbol, after }) };
-    }
-
-    fn argBytes(g: *Gen, sig: Unit.Signature, v: usize, unit: u64) Error!u64 {
-        return shared.argBytes(g.u, sig, v, unit);
-    }
-
     // Tables
 
     /// Writes a `[Loads]` table: a struct of pointers, `X_load`, and a call for each.
@@ -1280,7 +1186,7 @@ const Gen = struct {
         var count: usize = 0;
         for (t.functions) |f| if (g.decl(f).only.contains(v)) {
             const sig = g.decl(f).kind.function.signature;
-            try w.print("typedef {s};\n", .{try g.function(sig, try std.fmt.allocPrint(g.a, "({s}*{s}_fn)", .{ convention(sig.convention), try g.name(f) }), false, null, null)});
+            try w.print("typedef {s};\n", .{try g.function(sig, try std.fmt.allocPrint(g.a, "({s}*{s}_fn)", .{ shared.cConvention(sig.convention), try g.name(f) }), false, null, null)});
             count += 1;
         };
         try w.print("typedef struct {s} {{\n", .{n});
@@ -1323,7 +1229,7 @@ const Gen = struct {
             try sc.reserve("none");
             const names = try g.paramNames(sig);
             try w.print("static inline {s} {{\n    if (!self->{s}) {s}\n    {s}self->{s}({s});\n}}\n", .{
-                try g.function(plain(sig), fname, true, try std.fmt.allocPrint(g.a, "const {s} *self", .{n}), names), field, try g.missing(f, sig.ret), g.returns(sig.ret), field, try g.args(names),
+                try g.function(plain(sig), fname, true, try std.fmt.allocPrint(g.a, "const {s} *self", .{n}), names), field, try g.missing(f, sig.ret), g.returns(sig.ret), field, try shared.args(g.a, g.scope, names),
             });
         };
         return out.written();
@@ -1332,7 +1238,7 @@ const Gen = struct {
     // COM and Virtual traits
 
     /// Writes a COM or Virtual interface: its table and a call for each function.
-    fn interfaceOn(g: *Gen, d: Unit.DeclId, _: void, v: usize) Error!?[]const u8 {
+    fn interfaceOn(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
         const n = try g.name(d);
         const t = g.decl(d).kind.trait;
         const slots = try shared.slots(g.a, g.u, d, v);
@@ -1345,7 +1251,7 @@ const Gen = struct {
                 try w.print("    void *_slot{d};\n", .{i});
                 continue;
             };
-            const slot = try std.fmt.allocPrint(g.a, "({s}*{s})", .{ convention(m.signature.convention), try g.member(m.name) });
+            const slot = try std.fmt.allocPrint(g.a, "({s}*{s})", .{ shared.cConvention(m.signature.convention), try g.member(m.name) });
             if (g.u.resultAfterSelf(m.signature.ret, v)) {
                 // Returns structs through a pointer after `self`, like Windows' own headers
                 const sc = try g.enter();
@@ -1374,7 +1280,7 @@ const Gen = struct {
             const after = g.u.resultAfterSelf(m.signature.ret, v);
             if (after) try sc.reserve("skry_result");
             const names = try g.paramNames(m.signature);
-            const passed = try g.args(names);
+            const passed = try shared.args(g.a, g.scope, names);
             if (after) {
                 try w.print("static inline {s} {{ {s}; self->vtbl->{s}(self, &skry_result{s}{s}); return skry_result; }}\n", .{
                     try g.function(plain(m.signature), try std.fmt.allocPrint(g.a, "{s}_{s}", .{ n, m.name }), true, self, names), try g.declare(m.signature.ret, "skry_result", ""), field, if (passed.len > 0) ", " else "", passed,
@@ -1394,7 +1300,7 @@ const Gen = struct {
     }
 
     /// Writes a Skry trait: its table, its object and a call for each function.
-    fn objectOn(g: *Gen, d: Unit.DeclId, _: void, v: usize) Error!?[]const u8 {
+    fn objectOn(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
         const n = try g.name(d);
         const t = g.decl(d).kind.trait;
         var out: std.Io.Writer.Allocating = .init(g.a);
@@ -1409,7 +1315,7 @@ const Gen = struct {
                 try w.print("    void *_slot{d};\n", .{m.slot});
                 continue;
             }
-            try w.print("    {s};\n", .{try g.function(m.signature, try std.fmt.allocPrint(g.a, "({s}*{s})", .{ convention(m.signature.convention), try g.member(m.name) }), false, if (m.static) null else "void *self", null)});
+            try w.print("    {s};\n", .{try g.function(m.signature, try std.fmt.allocPrint(g.a, "({s}*{s})", .{ shared.cConvention(m.signature.convention), try g.member(m.name) }), false, if (m.static) null else "void *self", null)});
         }
         if (t.slots == 0) try w.writeAll("    void *_none;\n");
         try w.print("}} {s}_Table;\n", .{n});
@@ -1478,60 +1384,26 @@ const Gen = struct {
         defer g.leave(sc);
         try sc.reserve("x");
         const names = try g.paramNames(m.signature);
-        const passed = try g.args(names);
+        const passed = try shared.args(g.a, g.scope, names);
         const self: []const u8 = if (m.static) "" else if (passed.len > 0) "x.self, " else "x.self";
-        try w.print("static inline {s} {{ {s}x.table->{s}{s}({s}{s}); }}\n", .{
-            try g.function(plain(m.signature), try std.fmt.allocPrint(g.a, "{s}_{s}", .{ n, m.name }), true, try std.fmt.allocPrint(g.a, "{s} x", .{n}), names), g.returns(m.signature.ret), path.items, field, self, passed,
+        try w.print("static inline {s} {{ {s}{s}x.table->{s}{s}({s}{s}); }}\n", .{
+            try g.function(plain(m.signature), try std.fmt.allocPrint(g.a, "{s}_{s}", .{ n, m.name }), true, try std.fmt.allocPrint(g.a, "{s} x", .{n}), names), if (c.drops) "if (x.table) " else "", g.returns(m.signature.ret), path.items, field, self, passed,
         });
     }
 
-    /// The `#if` for some variants, like `defined(SKRY_WINDOWS_X64) || ...`.
-    fn condition(g: *Gen, vs: []const usize) Error![]const u8 {
-        var out: std.ArrayList(u8) = .empty;
-        var seen: Unit.Platforms = .empty;
-        for (vs) |v| {
-            if (seen.contains(g.u.variants[v].platform)) continue;
-            seen.insert(g.u.variants[v].platform);
-            if (out.items.len > 0) try out.appendSlice(g.a, " || ");
-            const p = g.u.variants[v].platform.name();
-            try out.appendSlice(g.a, "defined(SKRY_");
-            for (p) |ch| try out.append(g.a, if (ch == '-') '_' else std.ascii.toUpper(ch));
-            try out.append(g.a, ')');
-        }
-        return out.items;
-    }
-
-    /// Variants that have the same text.
-    const Group = struct { text: []const u8, variants: std.ArrayList(usize) = .empty };
-
     /// Writes each different text once, in an `#if` for its variants.
-    fn grouped(g: *Gen, texts: []const ?[]const u8) Error!void {
-        var groups: std.ArrayList(Group) = .empty;
-        for (texts, 0..) |maybe, v| {
-            const text = maybe orelse continue;
-            const at = for (groups.items) |*gr| {
-                if (std.mem.eql(u8, gr.text, text)) break gr;
-            } else blk: {
-                try groups.append(g.a, .{ .text = text });
-                break :blk &groups.items[groups.items.len - 1];
-            };
-            try at.variants.append(g.a, v);
-        }
-        if (groups.items.len == 1 and groups.items[0].variants.items.len == texts.len) return g.w.writeAll(groups.items[0].text);
-        for (groups.items) |gr| try g.w.print("#if {s}\n{s}#endif\n", .{ try g.condition(gr.variants.items), gr.text });
+    pub fn grouped(g: *Gen, texts: []const ?[]const u8) Error!void {
+        const groups = try shared.groups(g.a, texts);
+        if (groups.len == 1 and groups[0].variants.items.len == texts.len) return g.w.writeAll(groups[0].text);
+        for (groups) |gr| try g.w.print("#if {s}\n{s}#endif\n", .{ try shared.platformsDefined(g.a, g.u, gr.variants.items), gr.text });
     }
 
     /// Writes a struct, union or sized opaque, with its asserts.
     fn laidOutOn(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
         const lay = g.decl(d).layout[v] orelse return null;
-        const text = try g.body(d, lay, v);
+        const text = try g.body(d, lay);
         const asserts = try g.assertsOn(d, v) orelse return text;
         return try std.fmt.allocPrint(g.a, "{s}\n{s}{s}", .{ text, asserts, try g.countedOn(d, lay) });
-    }
-
-    /// Whether it's a counted array, which takes no room.
-    fn counted(g: *Gen, f: Unit.Field) ?Unit.Array {
-        return shared.counted(g.u, f);
     }
 
     /// Writes `S_items(self)` for each counted array.
@@ -1542,7 +1414,7 @@ const Gen = struct {
         var out: std.Io.Writer.Allocating = .init(g.a);
         for (lay.fields) |pl| {
             const f = x.kind.@"struct".fields[pl.field];
-            const arr = g.counted(f) orelse continue;
+            const arr = shared.counted(g.u, f) orelse continue;
             const head = try g.declare(arr.child, try std.fmt.allocPrint(g.a, "*{s}_{s}(const {s} *self)", .{ n, f.name, n }), "");
             const item = try g.declare(arr.child, "*", "");
             try out.writer.print("static inline {s} {{ return ({s})((const char *)self + {d}); }}\n", .{ head, item, pl.offset });
@@ -1550,7 +1422,7 @@ const Gen = struct {
         return out.written();
     }
 
-    fn body(g: *Gen, d: Unit.DeclId, lay: Unit.Layout, v: usize) Error![]const u8 {
+    fn body(g: *Gen, d: Unit.DeclId, lay: Unit.Layout) Error![]const u8 {
         const x = g.decl(d);
         const n = try g.name(d);
         var out: std.Io.Writer.Allocating = .init(g.a);
@@ -1559,51 +1431,44 @@ const Gen = struct {
             .@"opaque" => try w.print("struct {s} {{\n    SKRY_ALIGN({d}) uint8_t bytes[{d}];\n}};\n", .{ n, lay.alignment, lay.size }),
             .@"struct" => |c| {
                 if (lay.size == 0) return "";
-                const pack = packing(lay);
-                if (pack) |p| try w.print("#pragma pack(push, {d})\n", .{p});
+                if (lay.pack) |p| try w.print("#pragma pack(push, {d})\n", .{p});
                 try w.print("struct {s} {{\n", .{n});
-                var cursor: u64 = 0;
-                var raise = needsAlign(lay, pack);
+                var raise = lay.raised;
                 if (c.base) |b| {
                     try w.print("    {s}{s};\n", .{ if (raise) try std.fmt.allocPrint(g.a, "SKRY_ALIGN({d}) ", .{lay.alignment}) else "", try g.declare(b, "base", "") });
                     raise = false;
-                    cursor = g.decl(g.resolved(b).decl).layout[v].?.size;
                 }
                 for (lay.fields) |pl| {
                     const f = c.fields[pl.field];
-                    if (g.counted(f) != null) continue;
-                    if (pl.offset > cursor) try w.print("    uint8_t _pad{x}[{d}];\n", .{ cursor, pl.offset - cursor });
+                    if (shared.counted(g.u, f) != null) continue;
+                    if (pl.gap > 0) try w.print("    uint8_t _pad{x}[{d}];\n", .{ pl.offset - pl.gap, pl.gap });
                     const prefix = if (raise) try std.fmt.allocPrint(g.a, "SKRY_ALIGN({d}) ", .{lay.alignment}) else "";
                     raise = false;
-                    if (pl.alignment < @min(pl.natural, pack orelse pl.natural))
+                    if (pl.bytes)
                         // C would align it higher, so store it as bytes
                         try w.print("    {s}uint8_t {s}[{d}];\n", .{ prefix, try g.member(f.name), pl.size })
                     else if (f.type) |t|
                         try w.print("    {s}{s};\n", .{ prefix, try g.declare(t, try g.member(f.name), "") });
-                    cursor = pl.offset + pl.size;
                 }
-                if (lay.size > cursor) try w.print("    uint8_t _pad{x}[{d}];\n", .{ cursor, lay.size - cursor });
+                if (lay.gap > 0) try w.print("    uint8_t _pad{x}[{d}];\n", .{ lay.size - lay.gap, lay.gap });
                 try w.writeAll("};\n");
-                if (pack != null) try w.writeAll("#pragma pack(pop)\n");
+                if (lay.pack != null) try w.writeAll("#pragma pack(pop)\n");
             },
             .@"union" => |c| {
-                const pack = packing(lay);
-                if (pack) |p| try w.print("#pragma pack(push, {d})\n", .{p});
+                if (lay.pack) |p| try w.print("#pragma pack(push, {d})\n", .{p});
                 const indent = if (c.base != null) "        " else "    ";
                 if (c.base) |b| {
                     try w.print("struct {s} {{\n    {s};\n    union {{\n", .{ n, try g.declare(b, "tag", "") });
                 } else try w.print("union {s} {{\n", .{n});
-                var largest: u64 = 0;
                 for (lay.fields) |pl| {
                     const f = c.fields[pl.field];
                     const t = f.type orelse continue;
                     try w.print("{s}{s};\n", .{ indent, try g.declare(t, try g.member(f.name), "") });
-                    largest = @max(largest, pl.size);
                 }
-                if (lay.size - lay.payload > largest) try w.print("{s}uint8_t _size[{d}];\n", .{ indent, lay.size - lay.payload });
+                if (lay.gap > 0) try w.print("{s}uint8_t _size[{d}];\n", .{ indent, lay.size - lay.payload });
                 if (c.base != null) try w.writeAll("    };\n");
                 try w.writeAll("};\n");
-                if (pack != null) try w.writeAll("#pragma pack(pop)\n");
+                if (lay.pack != null) try w.writeAll("#pragma pack(pop)\n");
                 if (c.base) |b| for (lay.fields) |pl| {
                     const f = c.fields[pl.field];
                     const t = f.type orelse continue;
@@ -1621,24 +1486,6 @@ const Gen = struct {
         return out.written();
     }
 
-    /// The `#pragma pack` it needs, if any.
-    fn packing(lay: Unit.Layout) ?u64 {
-        var natural: u64 = 1;
-        var below = false;
-        for (lay.fields) |pl| {
-            natural = @max(natural, pl.natural);
-            if (pl.alignment < pl.natural) below = true;
-        }
-        return if (below or lay.alignment < natural) lay.alignment else null;
-    }
-
-    /// Whether `Align` raises its alignment.
-    fn needsAlign(lay: Unit.Layout, pack: ?u64) bool {
-        var most: u64 = 1;
-        for (lay.fields) |pl| most = @max(most, @min(pl.natural, pack orelse pl.natural));
-        return lay.alignment > most;
-    }
-
     /// Writes asserts for its size, alignment and offsets.
     fn assertsOn(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
         const x = g.decl(d);
@@ -1652,7 +1499,7 @@ const Gen = struct {
         try w.print("SKRY_ASSERT(SKRY_ALIGNOF({s}) == {d}, \"{s}'s alignment\");\n", .{ n, lay.alignment, n });
         if (x.kind == .@"struct") for (lay.fields) |pl| {
             const f = x.kind.@"struct".fields[pl.field];
-            if (g.counted(f) != null) continue;
+            if (shared.counted(g.u, f) != null) continue;
             const m = try g.member(f.name);
             try w.print("SKRY_ASSERT(offsetof({s}, {s}) == {d}, \"{s}.{s}'s offset\");\n", .{ n, m, pl.offset, n, m });
         };
@@ -1683,18 +1530,8 @@ const Gen = struct {
         const w = &out.writer;
         try w.print("typedef {s} {s};\n", .{ try g.baseName(e.backing), n });
         const int = g.typeOf(e.backing).int;
-        for (e.members) |m| if (m.only.contains(v)) try w.print("#define {s}_{s} (({s}){s})\n", .{ n, m.name, n, try intLiteral(g.a, m.value, int) });
+        for (e.members) |m| if (m.only.contains(v)) try w.print("#define {s}_{s} (({s}){s})\n", .{ n, m.name, n, try shared.cInt(g.a, m.value, int) });
         return out.written();
-    }
-
-    fn intLiteral(a: Allocator, v: i128, int: Unit.Type.Int) Error![]const u8 {
-        if (int.bits < 64) return std.fmt.allocPrint(a, "{d}", .{v});
-        // Too big for `int`, so it needs a suffix
-        if (int.signed) {
-            if (v == std.math.minInt(i64)) return "(-9223372036854775807LL - 1)";
-            return std.fmt.allocPrint(a, "{d}LL", .{v});
-        }
-        return std.fmt.allocPrint(a, "{d}ULL", .{v});
     }
 
     fn constant(g: *Gen, d: Unit.DeclId, k: Unit.Constant) Error![]const u8 {
@@ -1728,7 +1565,7 @@ const Gen = struct {
         const cast = try g.declare(t, "", "");
         return switch (v) {
             .int => |i| switch (g.resolved(t)) {
-                .int => |int| try std.fmt.allocPrint(g.a, "({s}){s}", .{ cast, try intLiteral(g.a, i, int) }),
+                .int => |int| try std.fmt.allocPrint(g.a, "({s}){s}", .{ cast, try shared.cInt(g.a, i, int) }),
                 .decl => |d| if (g.decl(d).kind == .bitfield)
                     try std.fmt.allocPrint(g.a, "({s})0x{x}ull", .{ cast, shared.bitsNumber(g.u, d, i) })
                 else

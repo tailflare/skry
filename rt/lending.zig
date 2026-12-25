@@ -31,6 +31,7 @@ const Entry = struct {
 
     /// One for the list and one for each snapshot.
     refs: std.atomic.Value(u32) = .init(1),
+
     removed: std.atomic.Value(bool) = .init(false),
 
     fn ref(e: *Entry) void {

@@ -1,5 +1,4 @@
-/* skry_rt from C, through its generated header: its one export linked, the rest its traits, a
-   locator among them written here. */
+/* Uses skry_rt from C, through its generated header. Its one export is linked. */
 
 #include <string.h>
 

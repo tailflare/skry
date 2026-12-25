@@ -237,6 +237,7 @@ test "a struct's or opaque's functions take it as this, unless static, and its b
     try testing.expect(c.unit.find("Component.name") != null);
     try testing.expect(c.unit.find("Big.grow") != null);
     try testing.expect(c.unit.find("Component.count") == null);
+    for ([_][2][]const u8{ .{ "Object.count", "Object" }, .{ "Transform.instance", "Transform" }, .{ "Transform.owner", "Transform" }, .{ "Big.grow", "Big" } }) |x| try testing.expectEqual(c.unit.find(x[1]).?, c.decl(x[0]).owner.?);
     // Its own comes first
     try testing.expect(c.decl("Transform.name").source.at != c.decl("Component.name").source.at);
     try testing.expect(c.decl("Transform").kind.@"opaque".base != null);
@@ -573,6 +574,48 @@ test "layout: as C does, per platform" {
     try testing.expectEqual(4, lay(&c, "Tail", .linux_x64).size);
     try offsets(lay(&c, "Text", .windows_x64), &.{ 0, 16 });
     try testing.expectEqual(24, lay(&c, "Text", .windows_x64).size);
+}
+
+test "layout: Pack packs the base too, as C++ does" {
+    var c = try ok(
+        \\struct Base { x: u64 }
+        \\[Pack(1)] struct One: Base { a: u8, b: u32 }
+        \\[Pack(2)] struct Two: Base { a: u8, b: u32 }
+        \\[Pack(4)] struct Four: Base { a: u8, b: u32 }
+        \\[Pack(4)] struct Short: Base { a: u8 }
+        \\[Size(12)] struct Sized: Base { a: u8 }
+    );
+    defer c.deinit();
+    const Want = struct { []const u8, u64, u64, u64 };
+    for ([_]Want{ .{ "One", 13, 1, 9 }, .{ "Two", 14, 2, 10 }, .{ "Four", 16, 4, 12 } }) |want| {
+        const name, const size, const alignment, const b = want;
+        const l = lay(&c, name, .windows_x64);
+        try testing.expectEqual(size, l.size);
+        try testing.expectEqual(alignment, l.alignment);
+        try testing.expectEqual(alignment, l.pack.?);
+        try testing.expect(!l.raised);
+        try offsets(l, &.{ 8, b });
+    }
+    for ([_][]const u8{ "Short", "Sized" }) |name| {
+        const l = lay(&c, name, .windows_x64);
+        try testing.expect(l.size == 12 and l.alignment == 4 and l.pack.? == 4 and !l.raised);
+    }
+}
+
+test "layout: gaps, and what a compiler wouldn't leave" {
+    var c = try ok(
+        \\struct Base { x: u32 }
+        \\[Size(32)] struct S: Base { y: u8, [Offset(8)] a: u32, [Offset(20)] b: u32 }
+        \\[Align(16)] struct Raised { a: u32 }
+        \\[Size(12)] union Any { a: u32, b: u8 }
+    );
+    defer c.deinit();
+    const s = lay(&c, "S", .linux_x64);
+    try testing.expect(s.fields[1].gap == 3 and !s.fields[1].padded);
+    try testing.expect(s.fields[2].gap == 8 and s.fields[2].padded);
+    try testing.expect(s.gap == 8 and s.pack == null and !s.raised);
+    try testing.expect(lay(&c, "Raised", .linux_x64).raised);
+    try testing.expectEqual(8, lay(&c, "Any", .linux_x64).gap);
 }
 
 test "layout: Offset, Size, Align and Pack" {

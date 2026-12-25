@@ -66,7 +66,7 @@ inline void explain(SkryRt::Runtime rt, std::string_view name, std::string_view 
     rt.explain(name, message);
 }
 
-// Why error `name` happened, or empty. Lasts until the next call.
+// Why error `name` happened, or empty. Clears it. Lasts until the next call.
 inline std::string_view explanation(SkryRt::Runtime rt, std::string_view name) {
     return rt.explanation(name);
 }

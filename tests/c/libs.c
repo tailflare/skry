@@ -1,4 +1,4 @@
-/* A library's header with the one it uses: each written once, the used one's types shared. */
+/* A library's header with the one it uses, whose types it shares. */
 #include "shapes.h"
 #include "drawing.h"
 

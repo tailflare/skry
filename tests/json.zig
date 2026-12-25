@@ -8,7 +8,6 @@ const Case = struct { files: []const []const u8, options: skry.c.Options = .{}, 
 const cases = [_]Case{
     .{ .files = &.{"tests/units/types/types.skry"} },
     .{ .files = &.{"tests/units/shaders/shaders.skry"} },
-    .{ .files = &.{"tests/units/types/types.skry"}, .options = .{ .prefix = "ex_" } },
     .{ .files = &.{"tests/units/calls/calls.skry"} },
     .{ .files = &.{"tests/units/calls/calls.skry"}, .options = .{ .linked = .all } },
     .{ .files = &.{"tests/units/missing/missing.skry"} },

@@ -18,6 +18,7 @@ pub const Binding = struct {
     value: union(enum) {
         /// The parameter itself, inside the template.
         param: struct { decl: Unit.DeclId, index: u32, number: bool },
+
         type: Unit.TypeId,
         number: u64,
     },

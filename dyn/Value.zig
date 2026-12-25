@@ -43,6 +43,7 @@ pub const Kind = enum {
 
     /// A data pointer, and a table with `drop` and `call`.
     function,
+
     @"struct",
     @"union",
     bitfield,
