@@ -604,8 +604,52 @@ pub fn groups(a: Allocator, texts: []const ?[]const u8) Allocator.Error![]const 
     return out.items;
 }
 
+/// Writes text in pieces, with `n` spaces before each line that isn't empty.
+pub const Indented = struct {
+    w: *std.Io.Writer,
+    n: usize,
+
+    /// Whether the next piece starts a line.
+    fresh: bool = true,
+
+    pub fn write(o: *Indented, text: []const u8) std.Io.Writer.Error!void {
+        var rest = text;
+        while (rest.len > 0) {
+            if (o.fresh and rest[0] != '\n') try o.w.splatByteAll(' ', o.n);
+            const end = if (std.mem.findScalar(u8, rest, '\n')) |i| i + 1 else rest.len;
+            try o.w.writeAll(rest[0..end]);
+            o.fresh = rest[end - 1] == '\n';
+            rest = rest[end..];
+        }
+    }
+};
+
+test Indented {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var o: Indented = .{ .w = &out.writer, .n = 2 };
+    for ([_][]const u8{ "a", "b\n", "\nc {\n", "", "}\n" }) |text| try o.write(text);
+    try std.testing.expectEqualStrings("  ab\n\n  c {\n  }\n", out.written());
+}
+
+/// Makes `g.a` the generator's scratch, for one declaration's text. What lasts goes in `g.all`.
+pub fn enterScratch(g: anytype) Allocator {
+    const was = g.a;
+    g.a = g.scratch.allocator();
+    return was;
+}
+
+/// Undoes `enterScratch`, and empties the scratch if it was the outermost.
+pub fn leaveScratch(g: anytype, was: Allocator) void {
+    const outermost = was.ptr != g.a.ptr;
+    g.a = was;
+    if (outermost) _ = g.scratch.reset(.retain_capacity);
+}
+
 /// Writes `d` for every variant with C's or C++'s `g`, in `#if`s where they differ.
 pub fn perVariant(g: anytype, d: Unit.DeclId, comptime each: anytype) !void {
+    const was = enterScratch(g);
+    defer leaveScratch(g, was);
     const saved = g.v;
     defer g.v = saved;
     const texts = try g.a.alloc(?[]const u8, g.u.variants.len);

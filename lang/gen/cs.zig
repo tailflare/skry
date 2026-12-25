@@ -20,7 +20,7 @@ pub const Error = Writer.Error || Allocator.Error || error{Unsupported};
 /// Writes `u` as a file. If it can't, `note` says why.
 pub fn write(a: Allocator, given: *const Unit, options: Options, w: *Writer, note: *[]const u8) Error!void {
     const u = try shared.asyncFirst(a, given);
-    var g: Gen = .{ .a = a, .u = u, .options = options, .note = note, .rel = undefined };
+    var g: Gen = .{ .a = a, .all = a, .scratch = .init(a), .u = u, .options = options, .note = note, .rel = undefined };
     g.rel = try shared.relevance(a, u) orelse return g.unsupported("C# writes at most 64 target sets");
     g.names = try shared.names(a, u);
     g.home = if (options.skry) "Skry" else try g.homeOf(null);
@@ -640,6 +640,12 @@ const unsafe_ = "global::System.Runtime.CompilerServices.Unsafe";
 
 const Gen = struct {
     a: Allocator,
+
+    /// Where what outlasts a declaration goes. `a` is `scratch` while one's written.
+    all: Allocator,
+
+    scratch: std.heap.ArenaAllocator,
+
     u: *const Unit,
     options: Options,
     note: *[]const u8,
@@ -689,8 +695,8 @@ const Gen = struct {
     const FnWriter = union(enum) { skry, library: u32 };
 
     const Space = struct {
-        types: std.ArrayList(u8) = .empty,
-        globals: std.ArrayList(u8) = .empty,
+        types: std.ArrayList([]const u8) = .empty,
+        globals: std.ArrayList([]const u8) = .empty,
 
         /// Size checks and fn values for each variant.
         checks: []std.ArrayList(u8) = &.{},
@@ -715,7 +721,7 @@ const Gen = struct {
     }
 
     fn unsupported(g: *Gen, why: []const u8) Error {
-        g.note.* = why;
+        g.note.* = g.all.dupe(u8, why) catch |err| return err;
         return error.Unsupported;
     }
 
@@ -743,7 +749,7 @@ const Gen = struct {
             if (x.kind == .attribute and !x.kind.attribute.isLocator()) continue;
             break (try g.place(id(i))).ns;
         } else "";
-        if (lib) |l| try g.homes.put(g.a, l, home);
+        if (lib) |l| try g.homes.put(g.all, l, home);
         return home;
     }
 
@@ -836,12 +842,13 @@ const Gen = struct {
     }
 
     fn space(g: *Gen, ns: []const u8) Error!*Space {
-        const e = try g.spaces.getOrPut(g.a, ns);
+        const e = try g.spaces.getOrPut(g.all, ns);
         if (!e.found_existing) {
+            e.key_ptr.* = try g.all.dupe(u8, ns);
             e.value_ptr.* = .{};
-            e.value_ptr.checks = try g.a.alloc(std.ArrayList(u8), g.u.variants.len);
+            e.value_ptr.checks = try g.all.alloc(std.ArrayList(u8), g.u.variants.len);
             for (e.value_ptr.checks) |*c| c.* = .empty;
-            e.value_ptr.fns = try g.a.alloc(std.array_hash_map.String([]const u8), g.u.variants.len);
+            e.value_ptr.fns = try g.all.alloc(std.array_hash_map.String([]const u8), g.u.variants.len);
             for (e.value_ptr.fns) |*f| f.* = .empty;
         }
         return e.value_ptr;
@@ -1719,12 +1726,12 @@ const Gen = struct {
         var sig = f;
         sig.params = ps;
         // Claimed first, as its types can name it
-        try sp.fns[g.v].put(g.a, n, "");
+        try sp.fns[g.v].put(g.all, try g.all.dupe(u8, n), "");
         const wr = try g.writtenOf(sig, 0, null, true);
         const raw = try g.paramList(sig);
         const rt = try g.ty(f.ret);
         const call_t = try g.fnPointerType(f, "void*");
-        try sp.fns[g.v].put(g.a, n, try g.print(
+        try sp.fns[g.v].put(g.all, n, try std.fmt.allocPrint(g.all,
             \\/// A function and its data.
             \\public unsafe struct {[n]s} : global::Skry.IFn
             \\{{
@@ -1813,13 +1820,13 @@ const Gen = struct {
         const full = try g.print("{s}{s}{s}", .{ try g.nsPath(ns), n, args });
         const sp = try g.space(ns);
         if (sp.fns[g.v].contains(n)) return full;
-        try sp.fns[g.v].put(g.a, n, "");
+        try sp.fns[g.v].put(g.all, try g.all.dupe(u8, n), "");
         const wr = try g.writtenOf(f, 0, null, false);
         const called = try g.writtenOf(f, 0, null, true);
         const raw = try g.paramList(f);
         const rt = try g.erased(f.ret);
         const comma: []const u8 = if (f.params.len > 0) ", " else "";
-        try sp.fns[g.v].put(g.a, n, try g.print(
+        try sp.fns[g.v].put(g.all, n, try std.fmt.allocPrint(g.all,
             \\/// A function and its data.
             \\public unsafe struct {[n]s}{[args]s}{[where]s}
             \\{{
@@ -1912,6 +1919,8 @@ const Gen = struct {
     // Writing
 
     fn writeDecl(g: *Gen, x: Unit.DeclId) Error!void {
+        const was = shared.enterScratch(g);
+        defer shared.leaveScratch(g, was);
         const decl_ = g.d(x);
         // Its table writes it
         if (decl_.kind == .function and decl_.kind.function.found == .table) return;
@@ -1928,7 +1937,7 @@ const Gen = struct {
                 t.* = try g.print("public unsafe partial struct {s}\n{{\n{s}\n}}\n", .{ try g.shortName(o), try shared.indent(g.a, std.mem.trimEnd(u8, text, "\n"), 4) });
             };
             if (t.* != null and decl_.layout.len > 0) if (decl_.layout[v]) |lay| {
-                try sp.checks[v].print(g.a, "global::Skry.Native.Expect(sizeof({s}) == {d}, \"{s}'s size\");\n", .{ try g.path(x), lay.size, decl_.name });
+                try sp.checks[v].print(g.all, "global::Skry.Native.Expect(sizeof({s}) == {d}, \"{s}'s size\");\n", .{ try g.path(x), lay.size, decl_.name });
             };
         }
         g.v = 0;
@@ -1937,8 +1946,7 @@ const Gen = struct {
             .function, .static, .constant => &sp.globals,
             else => &sp.types,
         };
-        try into.appendSlice(g.a, text);
-        if (text.len > 0) try into.append(g.a, '\n');
+        if (text.len > 0) try into.appendSlice(g.all, &.{ try g.all.dupe(u8, text), "\n" });
     }
 
     /// Writes `Entry`, with a partial method to give what the entry does and its export.
@@ -1962,7 +1970,7 @@ const Gen = struct {
             partial_type, n, ucs, try quoted(g.a, f.found.entry), convs, try g.ty(r), n, made,
         });
         const sp = try g.space((try g.place(x)).ns);
-        try sp.types.appendSlice(g.a, out.items);
+        try sp.types.append(g.all, try g.all.dupe(u8, out.items));
     }
 
     /// Writes a partial function for the code to write, and its export.
@@ -1978,7 +1986,7 @@ const Gen = struct {
             ret, n, params.decls, ucs, try quoted(g.a, f.found.given), convs, ret, n, params.decls, n, params.names,
         });
         const sp = try g.space((try g.place(x)).ns);
-        try sp.types.appendSlice(g.a, out.items);
+        try sp.types.append(g.all, try g.all.dupe(u8, out.items));
     }
 
     /// Writes `x` for variant `v`, with its docs.
@@ -2046,35 +2054,50 @@ const Gen = struct {
     /// Writes each namespace, with its types and its `Globals`.
     fn finish(g: *Gen, w: *Writer) Error!void {
         for (g.spaces.keys(), g.spaces.values()) |ns, *sp| {
-            var all: std.ArrayList(u8) = .empty;
-            try all.appendSlice(g.a, sp.types.items);
+            const was = shared.enterScratch(g);
+            defer shared.leaveScratch(g, was);
             const fns = try g.a.alloc(?[]const u8, g.u.variants.len);
-            var any_fn = false;
             for (fns, sp.fns) |*text, set| {
                 var out: std.ArrayList(u8) = .empty;
                 for (set.values()) |def| try out.print(g.a, "{s}\n", .{def});
-                if (set.count() > 0) any_fn = true;
                 text.* = out.items;
             }
-            if (any_fn) try all.appendSlice(g.a, try g.grouped(fns));
+            try sp.types.append(g.all, try g.grouped(fns));
             const checks = try g.a.alloc(?[]const u8, g.u.variants.len);
             var any_check = false;
             for (checks, sp.checks) |*text, c| {
                 text.* = c.items;
                 if (c.items.len > 0) any_check = true;
             }
-            var class: std.ArrayList(u8) = .empty;
-            try class.appendSlice(g.a, sp.globals.items);
-            if (any_check) try class.print(g.a, "/// Throws if a layout is wrong.\npublic static void {s}()\n{{\n{s}}}\n", .{ try g.checksName(ns), try shared.indent(g.a, try g.grouped(checks), 4) });
-            if (class.items.len > 0) try all.print(g.a, "public static unsafe partial class Globals\n{{\n{s}\n}}\n", .{try shared.indent(g.a, std.mem.trimEnd(u8, class.items, "\n"), 4)});
-            const text = std.mem.trimEnd(u8, all.items, "\n");
-            if (ns.len == 0) {
-                try w.print("{s}\n\n", .{text});
-                continue;
+            if (any_check) try sp.globals.append(g.all, try g.print("/// Throws if a layout is wrong.\npublic static void {s}()\n{{\n{s}}}\n", .{ try g.checksName(ns), try shared.indent(g.a, try g.grouped(checks), 4) }));
+            // What comes last loses its empty lines
+            const loose = trimmed(sp.globals.items);
+            const types = if (loose.len > 0) sp.types.items else trimmed(sp.types.items);
+            const depth: usize = if (ns.len == 0) 0 else 4;
+            if (ns.len > 0) {
+                const full = try g.nsPath(ns);
+                try w.print("namespace {s}\n{{\n", .{full["global::".len .. full.len - 1]});
             }
-            const full = try g.nsPath(ns);
-            try w.print("namespace {s}\n{{\n{s}\n}}\n\n", .{ full["global::".len .. full.len - 1], try shared.indent(g.a, text, 4) });
+            var out: shared.Indented = .{ .w = w, .n = depth };
+            for (types) |text| try out.write(text);
+            if (loose.len > 0) {
+                try out.write("public static unsafe partial class Globals\n{\n");
+                var inner: shared.Indented = .{ .w = w, .n = depth + 4 };
+                for (loose) |text| try inner.write(text);
+                try out.write("\n}");
+            }
+            try w.writeAll(if (ns.len == 0) "\n\n" else "\n}\n\n");
         }
+    }
+
+    /// `pieces` without the newlines at its end.
+    fn trimmed(pieces: [][]const u8) []const []const u8 {
+        var n = pieces.len;
+        while (n > 0) : (n -= 1) {
+            pieces[n - 1] = std.mem.trimEnd(u8, pieces[n - 1], "\n");
+            if (pieces[n - 1].len > 0) break;
+        }
+        return pieces[0..n];
     }
 
     /// The name for a namespace's layout checks, usually `CheckLayouts`.

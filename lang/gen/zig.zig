@@ -28,6 +28,8 @@ pub const Error = Writer.Error || Allocator.Error || error{Unsupported};
 pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *[]const u8) Error!void {
     var g: Gen = .{
         .a = a,
+        .all = a,
+        .scratch = .init(a),
         .u = u,
         .options = options,
         .w = w,
@@ -44,6 +46,7 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     @memset(g.inline_of, null);
     @memset(g.paths, null);
     g.rel = try shared.relevance(a, u) orelse return g.unsupported("Zig writes at most 64 target sets");
+    try g.findNames();
     try g.findHidden();
     try g.findInline();
     try g.reserve();
@@ -614,10 +617,31 @@ const Node = struct {
     set: ?usize = null,
 
     children: std.ArrayList(*Node) = .empty,
+
+    /// Where each child is by its name, as Win32 has tens of thousands in one namespace.
+    at: std.hash_map.String(u32) = .empty,
+
+    /// The child called `name`, made if there's none.
+    fn child(n: *Node, a: Allocator, name: []const u8) Allocator.Error!*Node {
+        const got = try n.at.getOrPut(a, name);
+        if (!got.found_existing) {
+            got.value_ptr.* = @intCast(n.children.items.len);
+            const c = try a.create(Node);
+            c.* = .{ .name = name };
+            try n.children.append(a, c);
+        }
+        return n.children.items[got.value_ptr.*];
+    }
 };
 
 const Gen = struct {
     a: Allocator,
+
+    /// Where what outlasts a declaration goes. `a` is `scratch` while one's written.
+    all: Allocator,
+
+    scratch: std.heap.ArenaAllocator,
+
     u: *const Unit,
     options: Options,
     w: *Writer,
@@ -637,6 +661,9 @@ const Gen = struct {
 
     /// Each declaration's path in the file, like `Example.Mixed`.
     paths: []?[]const u8,
+
+    /// Each declaration by its full name.
+    by_name: std.hash_map.String(Unit.DeclId) = .empty,
 
     /// Which target sets each declaration depends on, one bit each.
     rel: []u64 = &.{},
@@ -683,6 +710,19 @@ const Gen = struct {
         return g.u.decl(d);
     }
 
+    /// As `Unit.find`, without going through them all each time.
+    fn lookUp(g: *Gen, name: []const u8) ?Unit.DeclId {
+        return g.by_name.get(name);
+    }
+
+    fn findNames(g: *Gen) Error!void {
+        for (g.u.decls, 0..) |x, i| {
+            const got = try g.by_name.getOrPut(g.a, x.name);
+            // An attribute can have the same name
+            if (!got.found_existing or g.decl(got.value_ptr.*).kind == .attribute) got.value_ptr.* = @fromBackingInt(@intCast(i));
+        }
+    }
+
     fn typeOf(g: *Gen, t: Unit.TypeId) Unit.Type {
         return g.u.typeOf(t);
     }
@@ -692,7 +732,7 @@ const Gen = struct {
     }
 
     fn unsupported(g: *Gen, why: []const u8) Error {
-        g.note.* = why;
+        g.note.* = g.all.dupe(u8, why) catch |err| return err;
         return error.Unsupported;
     }
 
@@ -733,7 +773,7 @@ const Gen = struct {
 
     /// Opens a scope. Close it with `leave`.
     fn enter(g: *Gen) Error!*Scope {
-        g.scope = try g.scope.child();
+        g.scope = try g.scope.child(g.a);
         return g.scope;
     }
 
@@ -818,7 +858,7 @@ const Gen = struct {
     /// The type it's a member of, if that's written once per tag. Its members use its tags.
     fn taggedAround(g: *Gen, d: Unit.DeclId) ?Unit.DeclId {
         const name = g.decl(d).name;
-        const outer = g.u.find(name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse return null]) orelse return null;
+        const outer = g.lookUp(name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse return null]) orelse return null;
         return if (g.rel[@backingInt(outer)] != 0) outer else null;
     }
 
@@ -835,8 +875,9 @@ const Gen = struct {
             if (i > 0) try out.append(g.a, '.');
             try out.appendSlice(g.a, try g.id(p));
         }
-        g.paths[@backingInt(d)] = out.items;
-        return out.items;
+        const full = try g.all.dupe(u8, out.items);
+        g.paths[@backingInt(d)] = full;
+        return full;
     }
 
     /// The target sets it depends on.
@@ -982,16 +1023,7 @@ const Gen = struct {
             const d: Unit.DeclId = @fromBackingInt(@intCast(i));
             if (!try g.hasNode(d)) continue;
             var at = root;
-            for (try g.parts(d)) |p| {
-                at = for (at.children.items) |c| {
-                    if (std.mem.eql(u8, c.name, p)) break c;
-                } else blk: {
-                    const c = try g.a.create(Node);
-                    c.* = .{ .name = p };
-                    try at.children.append(g.a, c);
-                    break :blk c;
-                };
-            }
+            for (try g.parts(d)) |p| at = try at.child(g.a, p);
             if (at.decl != null) return g.unsupported("two declarations share a name");
             at.decl = d;
         }
@@ -999,16 +1031,7 @@ const Gen = struct {
             if (!g.owns(set.source.file)) continue;
             var at = root;
             var it = std.mem.splitScalar(u8, set.name, '.');
-            while (it.next()) |p| {
-                at = for (at.children.items) |c| {
-                    if (std.mem.eql(u8, c.name, p)) break c;
-                } else blk: {
-                    const c = try g.a.create(Node);
-                    c.* = .{ .name = p };
-                    try at.children.append(g.a, c);
-                    break :blk c;
-                };
-            }
+            while (it.next()) |p| at = try at.child(g.a, p);
             if (at.decl != null or at.set != null or at.children.items.len > 0) return g.unsupported("a target set shares a name");
             at.set = i;
         }
@@ -1017,22 +1040,26 @@ const Gen = struct {
 
     /// Writes what's in a namespace, then its layout checks.
     fn namespace(g: *Gen, n: *const Node, depth: usize) Error!void {
+        const a = g.a;
         var checks: std.ArrayList(u8) = .empty;
         for (n.children.items) |c| {
+            if (c.set == null and c.decl == null) {
+                try g.indented(try g.print("pub const {s} = struct {{\n", .{try g.id(c.name)}), depth);
+                try g.namespace(c, depth + 1);
+                try g.indented("};\n\n", depth);
+                continue;
+            }
+            const was = shared.enterScratch(g);
+            defer shared.leaveScratch(g, was);
             if (c.set) |i| {
                 try g.indented(try g.targetSet(i), depth);
                 continue;
             }
-            if (c.decl) |d| {
-                g.members = if (c.children.items.len > 0) try g.membersOf(c, d) else null;
-                defer g.members = null;
-                try g.indented(try g.declaration(d), depth);
-                try checks.appendSlice(g.a, try g.checksOf(d));
-                continue;
-            }
-            try g.indented(try g.print("pub const {s} = struct {{\n", .{try g.id(c.name)}), depth);
-            try g.namespace(c, depth + 1);
-            try g.indented("};\n\n", depth);
+            const d = c.decl.?;
+            g.members = if (c.children.items.len > 0) try g.membersOf(c, d) else null;
+            defer g.members = null;
+            try g.indented(try g.declaration(d), depth);
+            try checks.appendSlice(a, try g.checksOf(d));
         }
         if (checks.items.len > 0) try g.indented(try g.print("comptime {{\n{s}}}\n", .{try shared.indent(g.a, checks.items, 4)}), depth);
     }
@@ -1095,7 +1122,7 @@ const Gen = struct {
         const texts = try g.a.alloc(?[]const u8, g.u.variants.len);
         const members = g.members;
         defer g.members = members;
-        if (shared.isNamed(g.u, d)) g.members = try g.print("/// Its id, for generic functions.\npub const skry_type: {s} = .{{ .name = .from(\"{s}\"), .hash = 0x{x:0>16} }};\n{s}{s}", .{ try g.path(g.u.find("Skry.TypeId").?), x.name, x.hash, if (members != null) "\n" else "", members orelse "" });
+        if (shared.isNamed(g.u, d)) g.members = try g.print("/// Its id, for generic functions.\npub const skry_type: {s} = .{{ .name = .from(\"{s}\"), .hash = 0x{x:0>16} }};\n{s}{s}", .{ try g.path(g.lookUp("Skry.TypeId").?), x.name, x.hash, if (members != null) "\n" else "", members orelse "" });
         if (g.rel[@backingInt(d)] != 0) {
             if (x.kind == .constant) return g.unsupported("Zig doesn't write a constant differing between tags");
             const sc = try g.enter();
@@ -1153,14 +1180,14 @@ const Gen = struct {
             \\        else => {{}},
             \\    }}
             \\
-        , .{try g.path(g.u.find("Skry.TypeId").?)});
+        , .{try g.path(g.lookUp("Skry.TypeId").?)});
         if (g.options.types.len > 0) try g.w.writeAll("    inline for (@\"skry.types\") |x| if (x[0] == T) return x[1];\n");
         for (g.named.keys()) |l| try g.w.print("    if (@hasDecl(@import(\"{[m]s}\"), \"skry.types\")) inline for (@import(\"{[m]s}\").@\"skry.types\") |x| if (x[0] == T) return x[1];\n", .{ .m = try g.moduleOf(l) });
         try g.w.writeAll("    @compileError(@typeName(T) ++ \" isn't a type Skry names\");\n}\n");
     }
 
     fn typeId(g: *Gen, d: Unit.DeclId) Error![]const u8 {
-        return g.print("{s}{{ .name = .from(\"{s}\"), .hash = 0x{x:0>16} }}", .{ try g.path(g.u.find("Skry.TypeId").?), g.decl(d).name, g.decl(d).hash });
+        return g.print("{s}{{ .name = .from(\"{s}\"), .hash = 0x{x:0>16} }}", .{ try g.path(g.lookUp("Skry.TypeId").?), g.decl(d).name, g.decl(d).hash });
     }
 
     /// Writes a generic as a function that returns a type. Zig's own layout has to match its instances.
@@ -2087,7 +2114,7 @@ const Gen = struct {
     /// `@This().` for what's written in a type, whose names can be the namespace's too.
     fn inType(g: *Gen, d: Unit.DeclId) []const u8 {
         const name = g.decl(d).name;
-        const parent = g.u.find(name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse return ""]) orelse return "";
+        const parent = g.lookUp(name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse return ""]) orelse return "";
         return switch (g.decl(parent).kind) {
             .@"struct", .@"opaque", .@"union" => "@This().",
             else => "",
@@ -2241,7 +2268,7 @@ const Gen = struct {
         // Uses `@"skry.This"`, as the unit could have the same names
         try out.print(g.a, "extern struct {{\n    vtbl: *const @\"skry.This\".VTable,\n\n    const @\"skry.This\" = @This();\n\n    pub const VTable = extern struct {{\n{s}    }};\n", .{vtable.items});
         if (t.iid) |iid| {
-            try out.print(g.a, "\n    pub const IID: {s} = .{{ .data1 = 0x{X:0>8}, .data2 = 0x{X:0>4}, .data3 = 0x{X:0>4}, .data4 = .{{ ", .{ try g.path(g.u.find("Skry.Guid").?), iid.data1, iid.data2, iid.data3 });
+            try out.print(g.a, "\n    pub const IID: {s} = .{{ .data1 = 0x{X:0>8}, .data2 = 0x{X:0>4}, .data3 = 0x{X:0>4}, .data4 = .{{ ", .{ try g.path(g.lookUp("Skry.Guid").?), iid.data1, iid.data2, iid.data3 });
             for (iid.data4, 0..) |b, i| try out.print(g.a, "{s}0x{X:0>2}", .{ if (i > 0) ", " else "", b });
             try out.appendSlice(g.a, " } };\n");
         }
@@ -2286,7 +2313,7 @@ const Gen = struct {
             try out.print(g.a, "        {s}: *const {s},\n", .{ try g.id(m.name), try g.fnType(m.signature, if (m.static) null else "self: ?*anyopaque") });
         }
         try out.appendSlice(g.a, "    };\n\n    pub const none: @This() = .{ .self = null, .table = null };\n");
-        if (shared.hashed(g.u, d)) try out.print(g.a, "\n    /// For RPC peers to compare.\n    pub const skry_hash = \"{x:0>16}\";\n\n    /// Its id, for generic functions.\n    pub const skry_type: {s} = .{{ .name = .from(\"{s}\"), .hash = 0x{x:0>16} }};\n", .{ g.u.decl(d).hash, try g.path(g.u.find("Skry.TypeId").?), g.u.decl(d).name, g.u.decl(d).hash });
+        if (shared.hashed(g.u, d)) try out.print(g.a, "\n    /// For RPC peers to compare.\n    pub const skry_hash = \"{x:0>16}\";\n\n    /// Its id, for generic functions.\n    pub const skry_type: {s} = .{{ .name = .from(\"{s}\"), .hash = 0x{x:0>16} }};\n", .{ g.u.decl(d).hash, try g.path(g.lookUp("Skry.TypeId").?), g.u.decl(d).name, g.u.decl(d).hash });
         // Its own calls, then its bases' unless they're hidden
         for (try shared.objectCalls(g.a, g.u, d, v)) |c| try g.objectCall(&out, c);
         for (t.bases) |b| {
@@ -2603,7 +2630,9 @@ const Gen = struct {
         const lends = f.result != null or for (f.params) |p| {
             if (p.lent) break true;
         } else false;
-        const entry = try (if (local) g.params.fns.? else &g.fns).getOrPut(g.a, if (lends) try g.print("{s} lent", .{call}) else call);
+        const fns = if (local) g.params.fns.? else &g.fns;
+        const lasting = if (local) g.a else g.all;
+        const entry = try fns.getOrPut(lasting, try lasting.dupe(u8, if (lends) try g.print("{s} lent", .{call}) else call));
         const n = if (shared_name) try g.print("@\"skry.Fn {s}\"", .{call}) else try g.print("@\"skry.Fn{s}{d}\"", .{ if (local) "Of" else "", entry.index });
         if (entry.found_existing) return n;
         const ret = try g.typeText(f.ret);
@@ -2612,7 +2641,8 @@ const Gen = struct {
         const ps = try g.paramsOf(f);
         const wr = try g.writtenBeside(sc, f);
         const gave = try g.print("@\"skry.f\"(self, .{{{s}}})", .{wr.unpacked});
-        entry.value_ptr.* = try g.print(
+        // Its types can add others, so it's found again
+        fns.values()[entry.index] = try std.fmt.allocPrint(lasting,
             \\
             \\{[public]s}const {[n]s} = skry.Fn({[written]s}, {[call]s}, struct {{
             \\    pub fn Of(comptime @"skry.f": anytype) type {{

@@ -15,10 +15,10 @@ pub fn root(a: Allocator) Scope {
     return .{ .a = a, .parent = null };
 }
 
-/// A scope inside this one.
-pub fn child(s: *Scope) Allocator.Error!*Scope {
-    const c = try s.a.create(Scope);
-    c.* = .{ .a = s.a, .parent = s };
+/// A scope inside this one, which can use a shorter-lived allocator.
+pub fn child(s: *Scope, a: Allocator) Allocator.Error!*Scope {
+    const c = try a.create(Scope);
+    c.* = .{ .a = a, .parent = s };
     return c;
 }
 
@@ -64,10 +64,10 @@ test "a name taken outside takes a `_`, and use is seen where it's declared" {
     defer arena.deinit();
     r.a = arena.allocator();
     try r.reserve("format");
-    const f = try r.child();
+    const f = try r.child(r.a);
     try std.testing.expectEqualStrings("format_", try f.declare("format"));
     try std.testing.expectEqualStrings("n", try f.declare("n"));
-    const inner = try f.child();
+    const inner = try f.child(r.a);
     _ = inner.use("n");
     try std.testing.expectEqual(1, (try f.unused(r.a)).len);
     try std.testing.expectEqualStrings("format_", (try f.unused(r.a))[0]);

@@ -19,6 +19,8 @@ pub const Error = Writer.Error || Allocator.Error || error{Unsupported};
 pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *[]const u8) Error!void {
     var g: Gen = .{
         .a = a,
+        .all = a,
+        .scratch = .init(a),
         .u = u,
         .options = options,
         .w = w,
@@ -366,6 +368,12 @@ const keywords = std.StaticStringMap(void).initComptime(.{
 
 const Gen = struct {
     a: Allocator,
+
+    /// Where what outlasts a declaration goes. `a` is `scratch` while one's written.
+    all: Allocator,
+
+    scratch: std.heap.ArenaAllocator,
+
     u: *const Unit,
     options: Options,
     w: *Writer,
@@ -420,7 +428,7 @@ const Gen = struct {
     }
 
     fn unsupported(g: *Gen, why: []const u8) Error {
-        g.note.* = why;
+        g.note.* = g.all.dupe(u8, why) catch |err| return err;
         return error.Unsupported;
     }
 
@@ -476,8 +484,9 @@ const Gen = struct {
                 }
             }
         } else try appendIdent(g.a, &out, x.name);
-        g.names[@backingInt(d)] = out.items;
-        return out.items;
+        const n = try g.all.dupe(u8, out.items);
+        g.names[@backingInt(d)] = n;
+        return n;
     }
 
     /// `t` as part of a name, like `pcu8` for `*const u8`.
@@ -663,6 +672,8 @@ const Gen = struct {
     /// Writes the struct for one of Skry's own types.
     fn madeType(g: *Gen, t: Unit.TypeId) Error!void {
         if (g.typeOf(t) == .error_union and g.typeOf(g.typeOf(t).error_union.payload) == .void) return;
+        const was = shared.enterScratch(g);
+        defer shared.leaveScratch(g, was);
         const saved = g.narrow;
         defer g.narrow = saved;
         g.narrow = false;
@@ -691,7 +702,8 @@ const Gen = struct {
         }
         // Only on the platforms its declaration is on
         const key = if (g.narrow) try std.fmt.allocPrint(g.a, "{s}@{s}", .{ n, g.u.variants[g.v].platform.name() }) else n;
-        if ((try g.emitted.getOrPut(g.a, key)).found_existing) return;
+        if (g.emitted.contains(key)) return;
+        try g.emitted.put(g.all, try g.all.dupe(u8, key), {});
         if (g.narrow) try g.w.print("#if {s}\n", .{try shared.platformsDefined(g.a, g.u, &.{g.v})});
         try g.w.print("#ifndef SKRY_OWN_{s}\n#define SKRY_OWN_{s}\n{s}#endif\n", .{ n, n, out.written() });
         if (g.narrow) try g.w.writeAll("#endif\n");
@@ -897,7 +909,7 @@ const Gen = struct {
 
     /// Opens a scope. Close it with `leave`.
     fn enter(g: *Gen) Error!*Scope {
-        g.scope = try g.scope.child();
+        g.scope = try g.scope.child(g.a);
         return g.scope;
     }
 

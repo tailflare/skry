@@ -67,7 +67,7 @@ pub const Problem = struct {
     message: []const u8,
 };
 
-pub const Error = Allocator.Error || std.Io.Writer.Error || std.Io.Dir.WriteFileError || std.Io.Dir.CreateDirPathError || library.Error;
+pub const Error = Allocator.Error || std.Io.Writer.Error || std.Io.Dir.WriteFileError || std.Io.Dir.CreateFileAtomicError || std.Io.File.Atomic.ReplaceError || std.Io.Dir.CreateDirPathError || library.Error;
 
 /// Reads the files, checks them and writes each output. If it fails, `problems` says why.
 pub fn run(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Error!void {
@@ -96,7 +96,7 @@ pub fn run(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) 
             try skbFolder(a, io, r, loaded, all, o.path, problems);
             continue;
         }
-        try dir.writeFile(io, .{ .sub_path = o.path, .data = try made(a, unit, o.as, problems) });
+        try writeTo(a, io, dir, o.path, unit, o.as, problems);
     }
     for (r.reflections) |path| {
         var note: []const u8 = "none of the unit's buffers are in it";
@@ -160,6 +160,17 @@ fn unitAt(a: Allocator, loaded: library.Loaded, done: []?*const Unit, i: usize, 
         return error.Failed;
     };
     return done[i].?;
+}
+
+/// Writes an output as it's made, replacing the file once it's whole.
+fn writeTo(a: Allocator, io: std.Io, dir: std.Io.Dir, path: []const u8, unit: *const Unit, as: As, problems: *std.ArrayList(Problem)) Error!void {
+    var file = try dir.createFileAtomic(io, path, .{ .replace = true });
+    defer file.deinit(io);
+    var buffer: [64 << 10]u8 = undefined;
+    var w = file.file.writer(io, &buffer);
+    write(a, unit, as, &w.interface, problems) catch |err| return if (err == error.WriteFailed) w.err.? else err;
+    w.interface.flush() catch return w.err.?;
+    try file.replace(io);
 }
 
 fn made(a: Allocator, unit: *const Unit, as: As, problems: *std.ArrayList(Problem)) Error![]const u8 {

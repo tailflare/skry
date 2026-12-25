@@ -24,6 +24,8 @@ pub fn write(a: Allocator, given: *const Unit, options: Options, w: *Writer, not
     const u = try shared.asyncFirst(a, given);
     var g: Gen = .{
         .a = a,
+        .all = a,
+        .scratch = .init(a),
         .u = u,
         .options = options,
         .w = w,
@@ -576,6 +578,12 @@ const FnOptions = struct {
 
 const Gen = struct {
     a: Allocator,
+
+    /// Where what outlasts a declaration goes. `a` is `scratch` while one's written.
+    all: Allocator,
+
+    scratch: std.heap.ArenaAllocator,
+
     u: *const Unit,
     options: Options,
     w: *Writer,
@@ -639,7 +647,7 @@ const Gen = struct {
     }
 
     fn unsupported(g: *Gen, why: []const u8) Error {
-        g.note.* = why;
+        g.note.* = g.all.dupe(u8, why) catch |err| return err;
         return error.Unsupported;
     }
 
@@ -1174,8 +1182,8 @@ const Gen = struct {
                 for (try shared.objectCalls(g.a, g.u, d, g.v)) |cl| {
                     const sig = cl.method.signature;
                     for (sig.params) |p| {
-                        if (!g.isWhole(p.type, d)) return g.late.append(g.a, d);
-                    } else if (!g.isWhole(sig.ret, d)) return g.late.append(g.a, d);
+                        if (!g.isWhole(p.type, d)) return g.late.append(g.all, d);
+                    } else if (!g.isWhole(sig.ret, d)) return g.late.append(g.all, d);
                 }
             },
             else => {},
@@ -1811,7 +1819,7 @@ const Gen = struct {
     }
 
     fn enter(g: *Gen) Error!*Scope {
-        g.scope = try g.scope.child();
+        g.scope = try g.scope.child(g.a);
         return g.scope;
     }
 

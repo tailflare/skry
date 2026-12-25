@@ -116,6 +116,11 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
     try targets.collect(&c, inputs, asts, options.defines, try imports.targetSets(&c, &im), im.defined.items);
     if (diagnostics.items.len > 0) return error.CheckFailed;
     try imports.fill(&c, &im);
+    // An arena can't free what a growing list leaves behind
+    var count: usize = 0;
+    for (asts) |ast| count += itemsIn(ast.?.items);
+    try c.pending.ensureUnusedCapacity(arena, count);
+    try c.decls.ensureUnusedCapacity(arena, count);
     for (asts, 0..) |ast, i| try c.collectFile(@intCast(i), ast.?);
     for (c.pending.items, c.decls.items) |p, d| if (Checker.isExtern(p.item)) try c.fail(p.file, d.source.at, "{s} is extern, and no declaration of its name fills it", .{d.name});
     if (diagnostics.items.len > 0) return error.CheckFailed;
@@ -157,6 +162,15 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
     // Other libraries' come first, with their own hashes
     try hash.fill(arena, &unit, c.decls.items, im.from.len);
     return unit;
+}
+
+/// How many items there are, in namespaces too.
+fn itemsIn(items: []const Ast.Item) usize {
+    var n = items.len;
+    for (items) |x| if (x.kind == .namespace) if (x.kind.namespace.items) |inside| {
+        n += itemsIn(inside);
+    };
+    return n;
 }
 
 /// A declaration waiting to be lowered.
@@ -271,6 +285,9 @@ pub const Checker = struct {
 
     types: std.ArrayList(Unit.Type) = .empty,
     interned: std.hash_map.String(Unit.TypeId) = .empty,
+
+    /// The key `intern` looks up, its memory used again each time.
+    key: std.ArrayList(u8) = .empty,
     instances: std.hash_map.String(Unit.DeclId) = .empty,
     targets: []const Unit.Targets = &.{},
 
@@ -1692,10 +1709,13 @@ pub const Checker = struct {
 
     /// The one `TypeId` for `t`.
     pub fn intern(c: *Checker, t: Unit.Type) Error!Unit.TypeId {
-        var key: std.Io.Writer.Allocating = .init(c.a);
+        c.key.clearRetainingCapacity();
+        var key: std.Io.Writer.Allocating = .fromArrayList(c.a, &c.key);
+        defer c.key = key.toArrayList();
         keyOf(&key.writer, t) catch return error.OutOfMemory;
         const got = try c.interned.getOrPut(c.a, key.written());
         if (!got.found_existing) {
+            got.key_ptr.* = try c.a.dupe(u8, key.written());
             got.value_ptr.* = @fromBackingInt(@intCast(c.types.items.len));
             try c.types.append(c.a, t);
         }

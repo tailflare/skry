@@ -22,6 +22,8 @@ pub fn write(a: Allocator, given: *const Unit, options: Options, w: *Writer, not
     const u = try shared.asyncFirst(a, given);
     var g: Gen = .{
         .a = a,
+        .all = a,
+        .scratch = .init(a),
         .u = u,
         .options = options,
         .note = note,
@@ -554,6 +556,12 @@ const keywords = std.StaticStringMap(void).initComptime(.{
 
 const Gen = struct {
     a: Allocator,
+
+    /// Where what outlasts a declaration goes. `a` is `scratch` while one's written.
+    all: Allocator,
+
+    scratch: std.heap.ArenaAllocator,
+
     u: *const Unit,
     options: Options,
     note: *[]const u8,
@@ -571,7 +579,7 @@ const Gen = struct {
     v: usize = 0,
 
     /// Each module's items, in the order first written.
-    modules: std.array_hash_map.String(std.ArrayList(u8)) = .empty,
+    modules: std.array_hash_map.String(std.ArrayList([]const u8)) = .empty,
 
     /// Every constant's name, on every target.
     constants: std.hash_map.String(void) = .empty,
@@ -601,7 +609,7 @@ const Gen = struct {
     }
 
     fn unsupported(g: *Gen, why: []const u8) Error {
-        g.note.* = why;
+        g.note.* = g.all.dupe(u8, why) catch |err| return err;
         return error.Unsupported;
     }
 
@@ -827,14 +835,18 @@ const Gen = struct {
 
     /// Adds `text` to its namespace's module.
     fn put(g: *Gen, ns: []const u8, text: []const u8) Error!void {
-        const e = try g.modules.getOrPut(g.a, ns);
-        if (!e.found_existing) e.value_ptr.* = .empty;
-        try e.value_ptr.appendSlice(g.a, text);
+        const e = try g.modules.getOrPut(g.all, ns);
+        if (!e.found_existing) {
+            e.key_ptr.* = try g.all.dupe(u8, ns);
+            e.value_ptr.* = .empty;
+        }
+        try e.value_ptr.append(g.all, try g.all.dupe(u8, text));
     }
 
     /// Writes module `ns` and everything in it, `depth` deep.
     fn module(g: *Gen, w: *Writer, ns: []const u8, depth: usize) Error!void {
-        if (g.modules.get(ns)) |items| try w.writeAll(try shared.indent(g.a, items.items, depth * 4));
+        var out: shared.Indented = .{ .w = w, .n = depth * 4 };
+        if (g.modules.get(ns)) |pieces| for (pieces.items) |text| try out.write(text);
         // Each module right inside it, once
         var seen: std.hash_map.String(void) = .empty;
         for (g.modules.keys()) |k| {
@@ -852,6 +864,8 @@ const Gen = struct {
     }
 
     fn writeDecl(g: *Gen, x: Unit.DeclId) Error!void {
+        const was = shared.enterScratch(g);
+        defer shared.leaveScratch(g, was);
         const decl_ = g.d(x);
         // Its table writes it
         if (decl_.kind == .function and decl_.kind.function.found == .table) return;
