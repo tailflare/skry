@@ -26,8 +26,8 @@ fn locate(_: ?*anyopaque, _: [*:0]const u8, where: *const Game.At, _: *usize) ca
 }
 
 fn address(t: Trails) u64 {
-    return switch (t) {
-        .Kai, .KaiJp => 0x1000,
+    return switch (t.base()) {
+        .Kai => 0x1000,
         .Kuro => 0x2000,
         .Cs2, .Cs1 => 0x300,
     };

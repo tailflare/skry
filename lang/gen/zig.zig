@@ -1277,13 +1277,15 @@ const Gen = struct {
             try out.appendSlice(g.a, "};\n\n");
             return out.items;
         }
-        try out.appendSlice(g.a, "\n    /// The one it's built on at the bottom, or itself.\n    pub fn base(tag: @This()) @This() {\n        return switch (tag) {\n");
-        for (set.tags, 0..) |t, n| if (t.base != null) {
+        try out.appendSlice(g.a, "\n    /// Those that aren't built on another.\n    pub const Base = enum {\n");
+        for (set.tags) |t| if (t.base == null) try out.print(g.a, "        {s},\n", .{try g.id(t.name)});
+        try out.appendSlice(g.a, "    };\n\n    /// The one it's built on at the bottom, or itself.\n    pub fn base(tag: @This()) Base {\n        return switch (tag) {\n");
+        for (set.tags, 0..) |t, n| {
             var at: usize = n;
             while (set.tags[at].base) |b| at = b;
             try out.print(g.a, "            .{s} => .{s},\n", .{ try g.id(t.name), try g.id(set.tags[at].name) });
-        };
-        try out.appendSlice(g.a, "            else => tag,\n        };\n    }\n};\n\n");
+        }
+        try out.appendSlice(g.a, "        };\n    }\n};\n\n");
         return out.items;
     }
 
