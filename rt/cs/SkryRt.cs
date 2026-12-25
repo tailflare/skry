@@ -57,16 +57,21 @@ public readonly unsafe struct PromiseAwaiter<T> : ICriticalNotifyCompletion wher
 
     public bool IsCompleted => p.settled();
 
-    public void OnCompleted(Action continuation) => p.then(Fn_0void.Owned(new Fn_0void.Body(continuation)), default);
+    public void OnCompleted(Action continuation) => p.then(new Fn_0void.Body(continuation), default);
 
     public void UnsafeOnCompleted(Action continuation) => OnCompleted(continuation);
 
     public T GetResult()
     {
         T value;
-        var f = p.take(&value);
-        p.drop();
-        if (f != 0) throw new SkryException<Failure>(f);
+        try
+        {
+            p.take(&value);
+        }
+        finally
+        {
+            p.drop();
+        }
         return value;
     }
 }

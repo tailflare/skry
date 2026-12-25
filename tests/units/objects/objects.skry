@@ -82,6 +82,8 @@ trait Stages {
     fn mark<T: struct>(at: u32) void;
     fn marks<T: struct>() u32;
     fn run<T: struct>(work: fn() void) ?Made;
+    fn named<T: struct>(name: string, again: ?string, many: []const u32, at: ?u32) u32;
+    fn tried<T: struct>(name: string, work: ?fn() void) Gone!u32;
     async fn reach<T: struct>() Gone!void;
 }
 

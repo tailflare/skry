@@ -152,8 +152,9 @@ sealed unsafe class Four<T> : ICells<T> where T : unmanaged
 
     public void map(Cells_fn2u32p_Tbool<T> read_, Cells_fn2u32pc_TrGone_void<T> write)
     {
-        read = read_.Call(2);
-        if (!write.IsNull && write.Call(2, all_[2]) != 0) read = default;
+        read = Opt<T>.From(read_.Call(2));
+        if (write.IsNull) return;
+        try { write.Call(2, all_[2]); } catch (SkryException<Gone>) { read = default; }
     }
 
     public Slice<T> all() => Slice<T>.Of(all_, 4);
@@ -410,6 +411,51 @@ static class Moves
     }
 }
 
+/// Stages keeping what they're given.
+sealed unsafe class Acts : IStages
+{
+    public string said = "";
+
+    public void mark(Skry.TypeId T, uint at_) { }
+
+    public uint marks(Skry.TypeId T) => 0;
+
+    public Made run(Skry.TypeId T, Skry.Fn_0void work)
+    {
+        work.Call();
+        work.Drop();
+        return default;
+    }
+
+    public uint named(Skry.TypeId T, Skry.Str name, Skry.Str again, Skry.Slice<uint> many, Skry.Opt<uint> at_)
+    {
+        said = $"{T.name} {name} {(again.IsNull ? "null" : again.ToString())}";
+        return (uint)many.len + (at_.has ? at_.value : 100);
+    }
+
+    public Skry.Result<Gone, uint> tried(Skry.TypeId T, Skry.Str name, Skry.Fn_0void work)
+        => name.len == 0 ? Skry.Result<Gone, uint>.Fail(Gone.Missing) : Skry.Result<Gone, uint>.Ok((uint)name.len);
+
+    public Skry.Promise<Gone> reach(Skry.TypeId T) => default;
+}
+
+static unsafe class Typed
+{
+    /// A call that takes a type takes text, lambdas, lists and nulls as others do.
+    public static void Run()
+    {
+        var acts = new Acts();
+        var stages = Stages.From(acts);
+        var ran = 0;
+        stages.run<Cell>(() => ran++);
+        Test.Check(ran == 1, "a typed call's lambda");
+        Test.Check(stages.named<Cell>("one"u8, default, new uint[] { 1, 2 }, null) == 102 && acts.said == "Objects.Cell one null", "a typed call's text");
+        Test.Check(stages.named<Cell>("two", "three", default, 5) == 5 && acts.said == "Objects.Cell two three", "a typed call's string");
+        Test.Check(stages.tried<Cell>("four", default) == 4 && Test.Misses(() => stages.tried<Cell>("", default)), "a typed call's error");
+        stages.Free();
+    }
+}
+
 static unsafe class Promises
 {
     public static void Run()
@@ -418,13 +464,12 @@ static unsafe class Promises
         var counting = new Counting();
         var count = Skry.Promise<uint>.From(counting);
         var ran = 0;
-        var task = Skry.Fn_0void.To(() => ran++);
-        count.then(task, default);
+        count.then(() => ran++, default);
         uint got = 0;
-        Test.Check(count.settled() && count.take(&got) == 0 && got == 5 && ran == 1, "take");
+        count.take(&got);
+        Test.Check(count.settled() && got == 5 && ran == 1, "take");
         count.drop();
         Test.Check(counting.dropped, "dropped");
-        task.Free();
         count.Free();
         var finishing = new Finishing();
         var finished = Skry.Done.From(finishing);
@@ -434,7 +479,9 @@ static unsafe class Promises
         // Failing
         var failing = new Counting { fails = true };
         var failed = Skry.Promise<uint>.From(failing);
-        Test.Check(failed.take(&got) == Skry.Failure.gone, "failure");
+        var why = default(Skry.Failure);
+        try { failed.take(&got); } catch (SkryException<Skry.Failure> e) { why = e.Error; }
+        Test.Check(why == Skry.Failure.gone, "failure");
         failed.Free();
         // Tasks made into promises and back
         var jobs = Jobs.From(new Working());
@@ -494,7 +541,9 @@ static unsafe class Test
         has.Free();
         var starts = new Starts();
         var quieter = Quieter<Cell>.From(starts);
-        Check(quieter.start(new Cell { wide = 5 }) == 0 && quieter.changed(new Cell { wide = 6 }) == 0 && starts.wide == 5 && quieter.left().Get() == 5, "a generic's defaults");
+        quieter.start(new Cell { wide = 5 });
+        quieter.changed(new Cell { wide = 6 });
+        Check(starts.wide == 5 && quieter.left() == 5, "a generic's defaults");
         quieter.stop();
         quieter.Free();
     }
@@ -506,10 +555,11 @@ static unsafe class Test
         var store = Store.From(sells);
         var cells = store.cells<Cell>();
         Check(sells.asked.name.ToString() == "Objects.Cell" && store.cells<Pair>().IsNull, "cells");
-        Check(cells.set(1, new Cell { wide = 1ul << 40, narrow = 5 }) == 0 && cells.set(4, default) == Gone.Missing, "set");
-        Check(cells.raw(1).value.wide == 1ul << 40 && cells.raw(1).value.narrow == 5 && !cells.raw(4).has, "raw");
-        Check(cells.take(3).Get().wide == 4 && cells.take(4).error == Gone.Missing, "take");
-        Check(cells.find(0).Get().value.wide == 1 && !cells.find(4).Get().has && cells.find(5).error == Gone.Missing, "find");
+        cells.set(1, new Cell { wide = 1ul << 40, narrow = 5 });
+        Check(Misses(() => cells.set(4, default)), "set");
+        Check(cells.raw(1)?.wide == 1ul << 40 && cells.raw(1)?.narrow == 5 && cells.raw(4) == null, "raw");
+        Check(cells.take(3).wide == 4 && Misses(() => cells.take(4)), "take");
+        Check(cells.find(0)?.wide == 1 && cells.find(4) == null && Misses(() => cells.find(5)), "find");
         Check(cells.first(default).wide == 1 && cells.first(new Cell { wide = 8 }).wide == 8, "first");
         ulong sum = 0, written = 0;
         var visit = Cells_fn2u32opc_Tbool<Cell>.To((at, x) =>
@@ -532,15 +582,15 @@ static unsafe class Test
         read.Free();
         Check(cells.all().AsSpan()[1].narrow == 5, "all");
         Check(store.same(Suit.hearts, default) == Suit.hearts && store.same(new Cell { wide = 1 }, new Cell { wide = 2 }).wide == 2, "same");
-        Check(store.called(Suit.clubs).ToString() == "Objects.Suit", "called");
+        Check(store.called(Suit.clubs) == "Objects.Suit", "called");
         Check(store.both(new Cell { wide = 6 }, Suit.clubs, default).wide == 6, "both");
         var pairs = store.pairs<Cell, Suit>();
-        Check(store.pairs<Pair, Cell>().IsNull && !pairs.swap(new Cell { wide = 7 }, Suit.hearts).has, "pairs");
+        Check(store.pairs<Pair, Cell>().IsNull && pairs.swap(new Cell { wide = 7 }, Suit.hearts) == null, "pairs");
         ulong at = 0;
         var pair = Both_fn2pc_Ofopc_Vvoid<Cell, Suit>.To((key, value) => at = value.value == Suit.hearts ? key.wide : 0);
         pairs.each(pair);
         pair.Free();
-        Check(at == 7 && pairs.swap(default, default).value == Suit.hearts, "pair");
+        Check(at == 7 && pairs.swap(default, default) == Suit.hearts, "pair");
         Both<Cell, Suit>.From(sells.last).Free();
         Cells<Cell>.From(sells.of).Free();
         store.Free();
@@ -558,14 +608,22 @@ static unsafe class Test
         });
         var at = (void*)0x1230;
         var got = detours.add(at, detour);
-        Check(got.error == 0 && (void*)got.value.original == at && got.value.on && hooked.gave && seen == 7, "add");
-        Check(detours.add(null, detour).error == Gone.Missing, "missing");
+        Check((void*)got.original == at && got.on && hooked.gave && seen == 7, "add");
+        Check(Misses(() => detours.add(null, detour)), "missing");
         var filled = new Detour_fn0void();
-        Check(detours.fill<Fn_1u32bool>(at, &filled) == 0 && (void*)filled.original == at && filled.on, "fill");
-        Check(detours.fill<Fn_1u32bool>(null, &filled) == Gone.Missing, "fill missing");
+        detours.fill<Fn_1u32bool>(at, &filled);
+        Check((void*)filled.original == at && filled.on, "fill");
+        Check(Misses(() => detours.fill<Fn_1u32bool>(null, null)), "fill missing");
         Check(detours.shaped<Fn_1u32bool>() == 1 && detours.shaped<Skry.Fn_0void>() == 0 && detours.shaped<Fn_3u32f64Pairu64>() == 3, "shaped");
         detour.Free();
         detours.Free();
+    }
+
+    /// Whether `call` throws `Gone.Missing`.
+    internal static bool Misses(Action call)
+    {
+        try { call(); } catch (Skry.SkryException<Gone> e) { return e.Error == Gone.Missing; }
+        return false;
     }
 
     static int Main()
@@ -657,6 +715,7 @@ static unsafe class Test
         Check(Unsafe.AsPointer(ref counted->pairs()[0]) == memory + 0x40, "pairs");
         NativeMemory.Free(memory);
 
+        Typed.Run();
         Promises.Run();
         var was = SynchronizationContext.Current;
         Moves.Run().Wait();
@@ -672,7 +731,7 @@ static unsafe class Test
         var one = Solid.From(new Cube());
         Check(shelf.put(one, 4) && keeps.of.name.ToString() == "Objects.Solid", "put");
         Check(shelf.get<Solid>().volume(3) == 12 && shelf.get<Bus>().IsNull, "get");
-        Check(shelf.find<Solid>(4).value.volume(3) == 12 && shelf.find<Bus>(4).error == Gone.Missing, "find");
+        Check(shelf.find<Solid>(4).volume(3) == 12 && Misses(() => shelf.find<Bus>(4)), "find");
         one.Free();
         shelf.Free();
         Check(Objects.Jobs.SkryHash == "a7aed566a15dd5a2", "hash");

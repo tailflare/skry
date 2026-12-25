@@ -260,7 +260,7 @@ const skry_file =
     \\        {
     \\            if (p.IsNull) return Task.FromException<R>(new SkryException<Failure>(Failure.@internal));
     \\            var a = new Awaiting<T, R>(p, convert);
-    \\            p.then(Fn_0void.Owned(a.Run), default);
+    \\            p.then(a.Run, default);
     \\            return a.Task;
     \\        }
     \\
@@ -423,7 +423,7 @@ const skry_file =
     \\
     \\        public bool IsCompleted => p.IsNull || p.settled();
     \\
-    \\        public void OnCompleted(Action go) => p.then(Fn_0void.Owned(new Fn_0void.Body(go)), default);
+    \\        public void OnCompleted(Action go) => p.then(new Fn_0void.Body(go), default);
     \\
     \\        public void UnsafeOnCompleted(Action go) => OnCompleted(go);
     \\
@@ -431,9 +431,14 @@ const skry_file =
     \\        {
     \\            if (p.IsNull) throw new SkryException<Failure>(Failure.@internal);
     \\            T value;
-    \\            var failed = p.take(&value);
-    \\            p.drop();
-    \\            if (failed != 0) throw new SkryException<Failure>(failed);
+    \\            try
+    \\            {
+    \\                p.take(&value);
+    \\            }
+    \\            finally
+    \\            {
+    \\                p.drop();
+    \\            }
     \\            return convert(value);
     \\        }
     \\    }
@@ -504,15 +509,16 @@ const skry_file =
     \\        public void Run()
     \\        {
     \\            T value;
-    \\            var failed = p.take(&value);
-    \\            p.drop();
-    \\            if (failed != 0)
-    \\            {
-    \\                SetException(new SkryException<Failure>(failed));
-    \\                return;
-    \\            }
     \\            try
     \\            {
+    \\                try
+    \\                {
+    \\                    p.take(&value);
+    \\                }
+    \\                finally
+    \\                {
+    \\                    p.drop();
+    \\                }
     \\                SetResult(convert(value));
     \\            }
     \\            catch (Exception e)
@@ -1168,6 +1174,9 @@ const Gen = struct {
         buffers: []const u8 = "",
         to_spans: []const u8 = "",
 
+        /// A generic function's constraints.
+        wheres: []const u8 = "",
+
         /// With idioms: what a call gives, and what an implementation gives back.
         gives: []const u8 = "",
 
@@ -1208,13 +1217,14 @@ const Gen = struct {
                 try to_spans.print(g.a, "{s}{s}", .{ comma, n });
                 continue;
             }
-            if (idiom and asked == null) {
-                const k = g.idiomKind(p.type);
+            const k = g.idiomKind(p.type);
+            if (idiom and !casts and (asked == null or k != .none)) {
                 const takes = try g.idiomType(p.type, .takes);
                 const spans = k == .text or k == .maybe_text or k == .items;
-                try decls.print(g.a, "{s}{s}{s} {s}{s}", .{ comma, if (spans) "scoped " else "", takes, n, try g.idiomDefault(sig, i) });
+                const default_ = if (asked == null) try g.idiomDefault(sig, i) else "";
+                try decls.print(g.a, "{s}{s}{s} {s}{s}", .{ comma, if (spans) "scoped " else "", takes, n, default_ });
                 try given.print(g.a, "{s}{s} {s}", .{ comma, try g.idiomType(p.type, .given), n });
-                try passed.print(g.a, ", {s}", .{try g.toAbi(p.type, n)});
+                try passed.print(g.a, ", {s}", .{if (k == .none) try g.untyped(n, p.type) else try g.toAbi(p.type, n)});
                 try unpacked.print(g.a, "{s}{s}", .{ comma, try g.fromAbi(p.type, n) });
                 if (spans) {
                     const item = if (k == .items) try g.arg(g.resolved(p.type).slice.child) else "byte";
@@ -1226,14 +1236,17 @@ const Gen = struct {
                     try buffers.print(g.a, "global::System.Span<byte> {s}_b = stackalloc byte[256];\n", .{n});
                     try to_spans.print(g.a, "{s}global::Skry.Native.Utf8({s}, {s}_b)", .{ comma, n, n });
                 } else {
-                    try strings.print(g.a, "{s}{s}{s} {s}{s}", .{ comma, if (spans) "scoped " else "", takes, n, try g.idiomDefault(sig, i) });
+                    try strings.print(g.a, "{s}{s}{s} {s}{s}", .{ comma, if (spans) "scoped " else "", takes, n, default_ });
                     try to_spans.print(g.a, "{s}{s}", .{ comma, n });
                 }
                 continue;
             }
             const lowered = try g.ty(p.type);
             const as_type = try g.ty(o.type);
-            try decls.print(g.a, "{s}{s} {s}{s}", .{ comma, as_type, n, if (asked == null) try g.default(sig, i) else "" });
+            const decl_ = try g.print("{s}{s} {s}{s}", .{ comma, as_type, n, if (asked == null) try g.default(sig, i) else "" });
+            try decls.appendSlice(g.a, decl_);
+            try strings.appendSlice(g.a, decl_);
+            try to_spans.print(g.a, "{s}{s}", .{ comma, n });
             try passed.print(g.a, ", {s}", .{if (casts and !shared.usesParam(g.u, p.type)) try g.bitCast(n, as_type, lowered) else try g.untyped(n, p.type)});
             try unpacked.print(g.a, "{s}{s}", .{ comma, try g.typed(n, p.type) });
         }
@@ -1245,7 +1258,7 @@ const Gen = struct {
             try passed.print(g.a, ", {s}&result_", .{if (asked != null) "(global::Skry.AnyValue*)" else ""});
         }
         var out: Written = .{ .decls = decls.items, .ret = ret, .passed = passed.items, .unpacked = unpacked.items };
-        if (!idiom or asked != null) return out;
+        if (!idiom) return out;
         out.fixed = fixed.items;
         out.given = given.items;
         if (texts) {
@@ -1253,7 +1266,7 @@ const Gen = struct {
             out.buffers = buffers.items;
             out.to_spans = to_spans.items;
         }
-        const gv = g.givesOf(sig);
+        const gv = g.givesOf(g.askedAs(sig, its));
         out.gives = try g.retType(gv, .gives);
         out.returns = try g.retType(gv, .returns);
         return out;
@@ -1448,6 +1461,16 @@ const Gen = struct {
         return out;
     }
 
+    /// `asked`, giving its result the way `sig` does.
+    fn askedAs(_: *Gen, sig: Unit.Signature, asked: Unit.Signature) Unit.Signature {
+        var out = asked;
+        if (sig.result) |by| {
+            out.result = by;
+            out.ret = sig.ret;
+        }
+        return out;
+    }
+
     fn retType(g: *Gen, gv: Gives, way: Way) Error![]const u8 {
         if (gv.nothing) return "void";
         if (gv.optional) return g.print("{s}?", .{try g.arg(gv.base)});
@@ -1547,7 +1570,7 @@ const Gen = struct {
         const fails = shared.failing(g.u, sig) != null;
         const lines = try g.print("{s} result_ = default;\n", .{b});
         if (!fails and by == .value) return .{ .lines = try g.print("{s}{s};\n", .{ lines, call }), .value = "result_" };
-        if (!fails) return .{ .lines = lines, .value = try g.print("{s} ? {s} : default", .{ call, some }) };
+        if (!fails) return .{ .lines = lines, .value = try g.print("({s} ? {s} : default)", .{ call, some }) };
         const said = try g.print("{s}var said_ = {s};\n", .{ lines, call });
         if (by == .value) return .{ .lines = said, .value = try g.print("new {s} {{ value = result_, error = said_ }}", .{wr.ret}) };
         return .{ .lines = said, .value = try g.print("new {s} {{ value = said_.value ? {s} : default, error = said_.error }}", .{ wr.ret, some }) };
@@ -1565,7 +1588,7 @@ const Gen = struct {
         if (wr.strings.len == 0) return "";
         const has_value = !std.mem.eql(u8, wr.gives, "void");
         const lines = try g.print("{s}{s}{s}{s}({s});", .{ wr.buffers, if (has_value) "return " else "", target, name, wr.to_spans });
-        return g.print("\n{s}{s} {s} {s}({s})\n{s}{{\n{s}\n{s}}}\n", .{ spaces(pad), head, wr.gives, name, wr.strings, spaces(pad), try shared.indent(g.a, lines, pad + 4), spaces(pad) });
+        return g.print("\n{s}{s} {s} {s}({s}){s}\n{s}{{\n{s}\n{s}}}\n", .{ spaces(pad), head, wr.gives, name, wr.strings, wr.wheres, spaces(pad), try shared.indent(g.a, lines, pad + 4), spaces(pad) });
     }
 
     /// Lines storing raw result `x` of an implementation where `sig` wants it.
@@ -1601,31 +1624,6 @@ const Gen = struct {
             .{ try g.putsLines(sig, try g.print("{s}.Ok({s})", .{ wr.ret, try g.retTo(gv, call) })), try g.putsLines(sig, try g.print("{s}.Fail(e_.Error)", .{wr.ret})) };
         const lines = try g.print("try\n{{\n{s}\n}}\n{s}\n{{\n{s}\n}}", .{ try shared.indent(g.a, ok, 4), caught, try shared.indent(g.a, failed, 4) });
         return g.print("\n{s}{{\n{s}\n{s}}}", .{ spaces(pad), try shared.indent(g.a, lines, pad + 4), spaces(pad) });
-    }
-
-    /// The body of a call, returning what `sig` does.
-    fn gives(g: *Gen, sig: Unit.Signature, wr: Written, asked: ?Unit.Signature, v: Via) Error![]const u8 {
-        const call = v.call;
-        const helper = try shared.indent(g.a, std.mem.trimEnd(u8, v.helper, "\n"), 8);
-        const by = sig.result orelse {
-            const value = if (asked) |x| if (shared.usesParam(g.u, x.ret)) try g.bitCast(call, try g.ty(sig.ret), wr.ret) else call else try g.typed(call, sig.ret);
-            if (v.helper.len == 0) return g.print(" => {s};", .{value});
-            return g.print("\n    {{\n        return {s};\n{s}\n    }}", .{ value, helper });
-        };
-        const its = asked orelse sig;
-        const b = try g.arg(shared.behind(g.u, its.params[its.params.len - 1].type));
-        const there = "result_";
-        const some = try g.print("global::Skry.Opt<{s}>.Some({s})", .{ b, there });
-        const fails = shared.failing(g.u, sig) != null;
-        const then = if (!fails and by == .value)
-            try g.print("{s};\n        return {s};", .{ call, there })
-        else if (!fails)
-            try g.print("return {s} ? {s} : default;", .{ call, some })
-        else if (by == .value)
-            try g.print("var said_ = {s};\n        return new {s} {{ value = {s}, error = said_ }};", .{ call, wr.ret, there })
-        else
-            try g.print("var said_ = {s};\n        return new {s} {{ value = said_.value ? {s} : default, error = said_.error }};", .{ call, wr.ret, some });
-        return g.print("\n    {{\n        {s} {s} = default;\n        {s}{s}{s}\n    }}", .{ b, there, then, if (v.helper.len > 0) "\n" else "", helper });
     }
 
     /// The body of a table function, passing on what `call` returns.
@@ -1817,6 +1815,7 @@ const Gen = struct {
         if (sp.fns[g.v].contains(n)) return full;
         try sp.fns[g.v].put(g.a, n, "");
         const wr = try g.writtenOf(f, 0, null, false);
+        const called = try g.writtenOf(f, 0, null, true);
         const raw = try g.paramList(f);
         const rt = try g.erased(f.ret);
         const comma: []const u8 = if (f.params.len > 0) ", " else "";
@@ -1832,7 +1831,7 @@ const Gen = struct {
             \\
             \\    public readonly bool IsNull => table == null;
             \\
-            \\    public readonly {[ret]s} Call({[decls]s}){[gives]s}
+            \\    public readonly {[gives]s} Call({[takes]s}){[body]s}
             \\
             \\    /// Frees what it holds, if it's owned.
             \\    public readonly void Drop()
@@ -1895,7 +1894,9 @@ const Gen = struct {
             .where = try g.wheres(g.d(of).generics),
             .ret = wr.ret,
             .decls = wr.decls,
-            .gives = try g.gives(f, wr, null, try g.via(try g.erased(f.ret), "table->call", try g.fnPointerType(f, "void*"), try g.passedTypes(f, "void*"), try g.print("@this{s}", .{wr.passed}))),
+            .gives = called.gives,
+            .takes = called.decls,
+            .body = try g.idiomGives(f, called, try g.via(try g.erased(f.ret), "table->call", try g.fnPointerType(f, "void*"), try g.passedTypes(f, "void*"), try g.print("@this{s}", .{called.passed})), "", 4),
             .rt = rt,
             .raw = raw.decls,
             .puts = try shared.indent(g.a, try g.puts(f, try g.print("body_({s})", .{wr.unpacked})), 4),
@@ -2543,7 +2544,6 @@ const Gen = struct {
         defer g.generic = saved;
         const is_open = g.d(x).generics.len > 0;
         if (is_open) g.generic = x;
-        const idiom = !is_open;
         const args = try g.typeArgs(x);
         const where_ = try g.wheres(g.d(x).generics);
         const iface = try g.implPath(x);
@@ -2636,16 +2636,12 @@ const Gen = struct {
                 continue;
             }
             const name = try g.member(m.name, n);
-            const wr = try g.writtenOf(m.signature, 0, null, idiom);
+            const wr = try g.writtenOf(m.signature, 0, null, true);
             const passed = if (m.static and wr.passed.len > 2) wr.passed[2..] else wr.passed;
             const first: ?[]const u8 = if (m.static) null else "void*";
             const call = try g.via(try g.erased(m.signature.ret), try g.print("this.table->{s}", .{slot}), try g.fnPointerType(m.signature, first), try g.passedTypes(m.signature, first), try g.print("{s}{s}", .{ if (m.static) "" else "this.@this", passed }));
             if (cl.drops) {
                 try out.print(g.a, "\n    public readonly void {s}()\n    {{\n        if (!this.IsNull) {s};\n    }}\n", .{ name, call.call });
-                continue;
-            }
-            if (!idiom) {
-                try out.print(g.a, "\n    public readonly {s} {s}({s}){s}\n", .{ wr.ret, name, wr.decls, try g.gives(m.signature, wr, null, call) });
                 continue;
             }
             try out.print(g.a, "\n    public readonly {s} {s}({s}){s}\n", .{ wr.gives, name, wr.decls, try g.idiomGives(m.signature, wr, call, "", 4) });
@@ -2734,18 +2730,26 @@ const Gen = struct {
         defer g.asked = saved;
         g.asked = of;
         // The type ids come first and aren't written
-        const wr = try g.writtenOf(m.signature, of.len, asked, false);
-        const call = try g.print("this.table->{s}({s}{s}{s})", .{ slot, if (m.static) "" else "this.@this, ", ids.items, wr.passed });
-        // A promise of the types it's asked for stays one
-        if (shared.later(g.u, asked.ret) != .none and !shared.usesParam(g.u, asked.ret)) {
-            try out.print(g.a, "\n    public readonly {s} {s}<{s}>({s}){s} => {s};\n", .{
-                try g.laterType(asked.ret, .gives), name, try std.mem.join(g.a, ", ", of), wr.decls, wheres_.items, try g.laterFrom(asked.ret, call),
-            });
-            return;
-        }
-        try out.print(g.a, "\n    public readonly {s} {s}<{s}>({s}){s}{s}\n", .{
-            wr.ret, name, try std.mem.join(g.a, ", ", of), wr.decls, wheres_.items, try g.gives(m.signature, wr, asked, .{ .call = call }),
+        var wr = try g.writtenOf(m.signature, of.len, asked, true);
+        wr.wheres = wheres_.items;
+        const full = try g.print("{s}<{s}>", .{ name, try std.mem.join(g.a, ", ", of) });
+        const first: ?[]const u8 = if (m.static) null else "void*";
+        const v = try g.via(try g.erased(m.signature.ret), try g.print("this.table->{s}", .{slot}), try g.fnPointerType(m.signature, first), try g.passedTypes(m.signature, first), try g.print("{s}{s}{s}", .{ if (m.static) "" else "this.@this, ", ids.items, wr.passed }));
+        const its = g.askedAs(m.signature, asked);
+        var raw = try g.rawCall(its, wr, v.call);
+        // Cast from the table's type, which isn't always the one `typed` takes
+        if (its.result == null) raw.value = if (shared.usesParam(g.u, its.ret)) try g.bitCast(v.call, try g.ty(m.signature.ret), wr.ret) else v.call;
+        try out.print(g.a, "\n    public readonly {s} {s}({s}){s}{s}\n", .{
+            wr.gives, full, wr.decls, wr.wheres,
+            try g.bodyText(.{
+                .fixed = wr.fixed,
+                .lines = raw.lines,
+                .value = try g.retFrom(g.givesOf(its), raw.value),
+                .gives = !std.mem.eql(u8, wr.gives, "void"),
+                .after = v.helper,
+            }, 4),
         });
+        try out.appendSlice(g.a, try g.stringsOverload("public readonly", "this.", full, wr, 4));
     }
 
     /// `x` as another type with the same layout.
