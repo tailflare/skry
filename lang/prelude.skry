@@ -34,6 +34,18 @@ attribute ConstantBuffer {}
 [On(struct)]
 attribute StructuredBuffer {}
 
+/// A vertex, as a vertex shader is given it. Every field needs a `Semantic`.
+[On(struct)]
+attribute VertexInput {}
+
+/// What a vertex's field is to the shader, like `TEXCOORD0`.
+[On(field)]
+attribute Semantic { name: string }
+
+/// Shaders read these 8 or 16-bit numbers as 0 to 1, or -1 to 1 if they're signed.
+[On(field)]
+attribute Normalized {}
+
 /// Gives this to shaders, even if no buffer uses it.
 [On(enum, const)]
 attribute Shader {}

@@ -20,3 +20,9 @@ float4 main(float4 at: SV_Position, nointerpolation uint i: ITEM) : SV_Target
     bool hdr = frame.output == Draw.usual || item.on == Draw.Output.hdr10;
     return hdr && i != uint(Draw.Blend.add) ? c * Draw.half_ + Draw.tiny : min(c, Draw.most);
 }
+
+[shader("vertex")]
+float4 vertex(Draw.Vertex v) : SV_Position
+{
+    return float4(v.at + Draw.up, 1) * v.color + float4(v.uv, v.bones.x, Draw.block.y);
+}

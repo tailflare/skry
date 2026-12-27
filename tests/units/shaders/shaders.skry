@@ -59,3 +59,15 @@ struct Item {
     at: [3]u32,
     last: i32,
 }
+
+[Shader] const block: [2]u32 = { 8, 4 };
+[Shader] const up: Vec3 = { y: 1 };
+
+/// Read as the shader needs it, whatever it takes in memory.
+[VertexInput]
+struct Vertex {
+    [Semantic("POSITION")] at: Vec3,
+    [Semantic("TEXCOORD1")] uv: [2]f32,
+    [Semantic("COLOR"), Normalized] color: [4]u8,
+    [Semantic("BONES")] bones: [4]u8,
+}

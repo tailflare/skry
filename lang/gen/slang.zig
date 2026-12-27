@@ -47,6 +47,10 @@ fn marked(u: *const Unit, d: *const Unit.Decl, buffer: Buffer) bool {
     }) != null;
 }
 
+fn isVertex(u: *const Unit, d: *const Unit.Decl) bool {
+    return u.attribute(d.attributes, "Skry.VertexInput") != null;
+}
+
 fn id(i: usize) Unit.DeclId {
     return @fromBackingInt(@intCast(i));
 }
@@ -132,12 +136,15 @@ const Gen = struct {
         const u = g.u;
         const x = u.decl(d);
         switch (x.kind) {
-            .@"struct" => for (std.enums.values(Buffer)) |buffer| if (marked(u, x, buffer)) {
-                _ = try g.structIn(d, buffer, x.name);
+            .@"struct" => {
+                for (std.enums.values(Buffer)) |buffer| if (marked(u, x, buffer)) {
+                    _ = try g.structIn(d, buffer, x.name);
+                };
+                if (isVertex(u, x)) try g.vertexIn(d);
             },
             .@"enum" => if (u.attribute(x.attributes, "Skry.Shader") != null) try g.enumIn(d, x.name),
             .constant => |k| if (u.attribute(x.attributes, "Skry.Shader") != null) {
-                if (try g.constant(k) == null) return g.fail(x.name, "a shader's constant has to be a 32-bit number, a bool or an enum's member", .{});
+                if (try g.constant(k) == null) return g.fail(x.name, "a shader's constant has to be a 32-bit number, up to four of them, a bool or an enum's member", .{});
                 try g.emit(d);
             },
             else => {},
@@ -225,6 +232,7 @@ const Gen = struct {
         const x = g.u.decl(d);
         const c = x.kind.@"struct";
         if (x.instance != null) return g.fail(where, "shaders can't use a generic", .{});
+        if (isVertex(g.u, x)) return g.fail(where, "{s} is a vertex, so it can't be in a buffer", .{x.name});
         if (c.base != null) return g.fail(x.name, "a shader's struct can't have a base", .{});
         const first = firstOn(x);
         const lay = x.layout[first].?;
@@ -244,14 +252,91 @@ const Gen = struct {
         return alignment;
     }
 
+    /// Checks vertex `d` and writes it.
+    fn vertexIn(g: *Gen, d: Unit.DeclId) Error!void {
+        const x = g.u.decl(d);
+        const c = x.kind.@"struct";
+        if (c.base != null) return g.fail(x.name, "a shader's struct can't have a base", .{});
+        for (c.fields) |*f| {
+            const at = try g.print("{s}.{s}", .{ x.name, f.name });
+            _ = try g.vertexField(f, at);
+            if (g.u.attribute(f.attributes, "Skry.Semantic") == null) return g.fail(at, "a vertex's field needs a `Semantic`", .{});
+        }
+        const lay = x.layout[firstOn(x)].?;
+        for (x.layout, 0..) |other, v| if (x.only.contains(v) and !alike(lay, other.?)) return g.fail(x.name, "its layout differs by platform or target", .{});
+        try g.emit(d);
+    }
+
+    /// What a shader reads `f` of a vertex as.
+    fn vertexField(g: *Gen, f: *const Unit.Field, where: []const u8) Error![]const u8 {
+        const u = g.u;
+        const is_normalized = u.attribute(f.attributes, "Skry.Normalized") != null;
+        var len: u64 = 1;
+        var t = f.type.?;
+        switch (u.resolved(t)) {
+            .array => |arr| if (arr.count == null) {
+                len = arr.len;
+                t = arr.child;
+            },
+            .decl => |d| if (u.decl(d).kind == .@"struct") if (vector(u, u.decl(d))) |v| {
+                if (is_normalized) return g.fail(where, "only 8 and 16-bit numbers can be `Normalized`", .{});
+                return g.print("{s}{d}", .{ v.of, v.len });
+            },
+            else => {},
+        }
+        const of = switch (u.resolved(t)) {
+            .int => |i| of: {
+                if (i.bits != 8 and i.bits != 16) {
+                    if (is_normalized) return g.fail(where, "only 8 and 16-bit numbers can be `Normalized`", .{});
+                    break :of number(u, t);
+                }
+                if (len == 3) return g.fail(where, "no graphics API reads three {d}-bit numbers, so make it four", .{i.bits});
+                break :of if (is_normalized) "float" else if (i.signed) "int" else "uint";
+            },
+            else => if (is_normalized) return g.fail(where, "only 8 and 16-bit numbers can be `Normalized`", .{}) else number(u, t),
+        } orelse return g.fail(where, "a vertex can only have numbers of up to 32 bits, or up to four of them", .{});
+        if (len < 1 or len > 4) return g.fail(where, "a vertex can only have up to four of a number", .{});
+        return if (len == 1) of else g.print("{s}{d}", .{ of, len });
+    }
+
     fn alike(a: Unit.Layout, b: Unit.Layout) bool {
         if (a.size != b.size or a.fields.len != b.fields.len) return false;
         for (a.fields, b.fields) |x, y| if (x.field != y.field or x.offset != y.offset or x.size != y.size) return false;
         return true;
     }
 
+    /// A constant that's a vector's type and how many it has.
+    fn constantVector(g: *Gen, t: Unit.TypeId) ?struct { of: []const u8, child: Unit.TypeId, len: u64 } {
+        const u = g.u;
+        return switch (u.resolved(t)) {
+            .array => |arr| if (arr.count == null and arr.len >= 2 and arr.len <= 4) .{ .of = number(u, arr.child) orelse return null, .child = arr.child, .len = arr.len } else null,
+            .decl => |d| if (u.decl(d).kind == .@"struct") v: {
+                const v = vector(u, u.decl(d)) orelse return null;
+                break :v .{ .of = v.of, .child = u.decl(d).kind.@"struct".fields[0].type.?, .len = v.len };
+            } else null,
+            else => null,
+        };
+    }
+
     /// A constant's value, if shaders can have it.
     fn constant(g: *Gen, k: Unit.Constant) Error!?[]const u8 {
+        if (g.constantVector(k.type)) |v| {
+            var out: std.ArrayList(u8) = .empty;
+            try out.print(g.a, "{s}{d}(", .{ v.of, v.len });
+            for (0..v.len) |i| {
+                const value: ?Unit.Value = switch (k.value) {
+                    .items => |items| if (i < items.len) items[i] else null,
+                    .fields => |fields| for (fields) |f| {
+                        if (std.mem.eql(u8, f.name, "xyzw"[i..][0..1])) break f.value;
+                    } else null,
+                    else => return null,
+                };
+                const text = if (value) |x| try g.constant(.{ .type = v.child, .value = x }) orelse return null else "0";
+                try out.print(g.a, "{s}{s}", .{ if (i > 0) ", " else "", text });
+            }
+            try out.append(g.a, ')');
+            return out.items;
+        }
         switch (g.u.resolved(k.type)) {
             .int => |i| if (i.bits == 32 and k.value == .int) return try g.print("{d}{s}", .{ k.value.int, if (i.signed) "" else "u" }),
             .float => |bits| if (bits == 32) switch (k.value) {
@@ -283,7 +368,7 @@ const Gen = struct {
         var value: []const u8 = "";
         if (x.kind == .constant) {
             value = (try g.constant(x.kind.constant)).?;
-            of = switch (u.resolved(x.kind.constant.type)) {
+            of = if (g.constantVector(x.kind.constant.type)) |v| try g.print("{s}{d}", .{ v.of, v.len }) else switch (u.resolved(x.kind.constant.type)) {
                 .bool => "bool",
                 .decl => |e| named: {
                     try g.emit(e);
@@ -309,8 +394,16 @@ const Gen = struct {
                 }
                 try w.writeAll("};\n");
             },
-            .@"struct" => |c| if (vector(u, x)) |v| {
+            .@"struct" => |c| if (if (isVertex(u, x)) null else vector(u, x)) |v| {
                 try w.print("typealias {s} = {s}{d};\n", .{ last, v.of, v.len });
+            } else if (isVertex(u, x)) {
+                try w.print("struct {s}\n{{\n", .{last});
+                for (c.fields) |*f| {
+                    try g.docs(f.doc, "    ");
+                    const semantic = u.attribute(f.attributes, "Skry.Semantic").?.args[0].value.string;
+                    try w.print("    {s} {s} : {s};\n", .{ try g.vertexField(f, f.name), try ident(g.a, f.name), semantic });
+                }
+                try w.writeAll("};\n");
             } else {
                 const lay = x.layout[firstOn(x)].?;
                 try w.print("struct {s}\n{{\n", .{last});
@@ -533,6 +626,13 @@ test "what shaders can't share says which field, and why" {
         .{ "[StructuredBuffer] struct S { a: [5][3]f32, b: f32 }", "S.a: its items are 12 bytes, but have to be 16" },
         .{ "struct In { a: f32 }\n[ConstantBuffer] struct S { a: In }", "In: it's 4 bytes, but a constant buffer needs a multiple of 16" },
         .{ "[ConstantBuffer] struct S { a: f32 }", "S: it's 4 bytes" },
+        .{ "[Shader] const s: [5]u32 = { 1, 2, 3, 4, 5 };", "s: a shader's constant" },
+        .{ "[VertexInput] struct S { a: f32 }", "S.a: a vertex's field needs a `Semantic`" },
+        .{ "[VertexInput] struct S { [Semantic(\"A\")] a: [3]u8 }", "S.a: no graphics API reads three 8-bit numbers" },
+        .{ "[VertexInput] struct S { [Semantic(\"A\"), Normalized] a: [2]f32 }", "S.a: only 8 and 16-bit numbers" },
+        .{ "[VertexInput] struct S { [Semantic(\"A\")] a: [5]f32 }", "S.a: a vertex can only have up to four" },
+        .{ "[VertexInput] struct S { [Semantic(\"A\")] a: u64 }", "S.a: a vertex can only have numbers" },
+        .{ "[VertexInput, StructuredBuffer] struct S { [Semantic(\"A\")] a: u32 }", "S: S is a vertex" },
         .{ "[ConstantBuffer] struct S { [Offset(0, x86: 16)] a: [4]f32, [Offset(16, x86: 0)] b: [4]f32 }", "S: its layout differs" },
     }) |case| {
         const got = try slangOf(a, case[0]);
@@ -545,6 +645,11 @@ test "what shaders can't share says which field, and why" {
     const some = try slangOf(a, "enum A: u32 { x }\n[Shader] enum B: u32 { x }\nenum C: u32 { x }\nconst n: u32 = 1;\n[Shader] const m: C = x;\nstruct S { a: u32 }");
     for ([_][]const u8{ "enum B", "enum C", "C m = C.x" }) |there| try testing.expect(std.mem.indexOf(u8, some, there) != null);
     for ([_][]const u8{ "enum A", " n ", "struct S" }) |gone| try testing.expect(std.mem.indexOf(u8, some, gone) == null);
+    const vertex = try slangOf(a, "struct V { x: f32, y: f32 }\n[VertexInput] struct S { [Semantic(\"POSITION\")] at: V, [Semantic(\"COLOR\"), Normalized] c: [4]u8, [Semantic(\"BONES\")] of: [4]u8, [Semantic(\"N\"), Normalized] n: [2]i16, [Semantic(\"I\")] i: i32 }\n[Shader] const size: [2]u32 = { 8, 4 };\n[Shader] const up: V = { y: 1 };");
+    for ([_][]const u8{ "float2 at : POSITION;", "float4 c : COLOR;", "uint4 of : BONES;", "float2 n : N;", "int i : I;", "const uint2 size = uint2(8u, 4u);", "const float2 up = float2(0, 1e0);" }) |there| {
+        errdefer std.debug.print("{s}\n{s}\n", .{ there, vertex });
+        try testing.expect(std.mem.indexOf(u8, vertex, there) != null);
+    }
     // Fine in one kind of buffer, then in both
     _ = try testing.expect(std.mem.indexOf(u8, try slangOf(a, "[StructuredBuffer] struct S { a: [8]f32 }"), "float a[8];") != null);
     _ = try testing.expect(std.mem.indexOf(u8, try slangOf(a, "[StructuredBuffer, ConstantBuffer] struct S { a: [3][2][4]f32 }"), "row_major float2x4 a[3];") != null);

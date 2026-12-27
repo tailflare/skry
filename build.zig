@@ -86,13 +86,13 @@ pub fn build(b: *std.Build) void {
     // Slang: every field is where the unit has it, if there's a slangc
     if (b.findProgram(.{ .names = &.{"slangc"} })) |slangc| {
         const shared = generate(b, cli, .{ .as = .slang, .name = "shaders.gen.slang", .library = b.path("tests/units/shaders") });
-        for ([_][2][]const u8{ .{ "dxbc", "ps_5_0" }, .{ "dxil", "ps_6_0" }, .{ "spirv", "ps_6_0" } }) |made| {
+        for ([_][2][]const u8{ .{ "dxbc", "sm_5_0" }, .{ "dxil", "sm_6_0" }, .{ "spirv", "sm_6_0" } }) |made| for ([_][2][]const u8{ .{ "main", "pixel" }, .{ "vertex", "vertex" } }) |entry| {
             const compile = b.addSystemCommand(&.{slangc});
             compile.addFileArg(b.path("tests/slang/shaders.slang"));
             compile.addArg("-I");
             compile.addDirectoryArg(shared.dirname());
-            compile.addArgs(&.{ "-entry", "main", "-target", made[0], "-profile", made[1], "-warnings-as-errors", "all", "-o" });
-            _ = compile.addOutputFileArg(b.fmt("shaders.{s}", .{made[0]}));
+            compile.addArgs(&.{ "-entry", entry[0], "-stage", entry[1], "-target", made[0], "-profile", made[1], "-warnings-as-errors", "all", "-o" });
+            _ = compile.addOutputFileArg(b.fmt("{s}.{s}", .{ entry[0], made[0] }));
             compile.addArg("-reflection-json");
             const reflection = compile.addOutputFileArg("shaders.json");
             const checked = b.addRunArtifact(cli);
@@ -102,7 +102,7 @@ pub fn build(b: *std.Build) void {
             checked.addFileArg(reflection);
             checked.addDirectoryArg(b.path("tests/units/shaders"));
             tests.dependOn(&checked.step);
-        }
+        };
     }
 
     // It needs libc off Windows, for skry.find's dlopen
