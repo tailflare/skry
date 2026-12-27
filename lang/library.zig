@@ -84,6 +84,7 @@ const Dependency = struct {
 
 const Loader = struct {
     a: Allocator,
+    temp: Allocator,
     io: std.Io,
     dir: std.Io.Dir,
     given: []const Given,
@@ -127,7 +128,7 @@ const Loader = struct {
                 const folder = std.fs.path.dirname(path) orelse ".";
                 if (!std.mem.eql(u8, std.fs.path.stem(path), name)) return l.fail("{s} should be {s}.skb", .{ path, name });
                 const u = try l.a.create(Unit);
-                u.* = skb.readFolder(l.a, l.io, l.dir, folder, name, l.problem) catch |err| switch (err) {
+                u.* = skb.readFolder(l.a, l.temp, l.io, l.dir, folder, name, l.problem) catch |err| switch (err) {
                     error.Failed => return l.fail("{s}: {s}", .{ path, l.problem.* }),
                     else => |e| return e,
                 };
@@ -207,9 +208,9 @@ const Loader = struct {
     }
 };
 
-/// Finds `root` and what it uses. If it fails, `problem` says why.
-pub fn load(a: Allocator, io: std.Io, dir: std.Io.Dir, root: Root, given: []const Given, problem: *[]const u8) Error!Loaded {
-    var l: Loader = .{ .a = a, .io = io, .dir = dir, .given = given, .problem = problem };
+/// Finds `root` and what it uses, in `a`, an arena. What's only for reading is `temp`'s and freed. If it fails, `problem` says why.
+pub fn load(a: Allocator, temp: Allocator, io: std.Io, dir: std.Io.Dir, root: Root, given: []const Given, problem: *[]const u8) Error!Loaded {
+    var l: Loader = .{ .a = a, .temp = temp, .io = io, .dir = dir, .given = given, .problem = problem };
     switch (root) {
         .folder => |folder| _ = try l.load((try l.manifest(folder)).name, .{ .folder = folder }, null),
         .given => |name| {
@@ -229,7 +230,7 @@ pub fn fileName(a: Allocator, name: []const u8) Allocator.Error![]const u8 {
 
 /// Reads `folder`'s `skry.json`.
 pub fn manifest(a: Allocator, io: std.Io, dir: std.Io.Dir, folder: []const u8, problem: *[]const u8) Error!Manifest {
-    var l: Loader = .{ .a = a, .io = io, .dir = dir, .given = &.{}, .problem = problem };
+    var l: Loader = .{ .a = a, .temp = a, .io = io, .dir = dir, .given = &.{}, .problem = problem };
     return l.manifest(folder);
 }
 
@@ -254,19 +255,19 @@ test "a library follows those it uses, given or found by path, and what's wrong 
         try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
     }
     var problem: []const u8 = "";
-    const top = try load(a, io, tmp.dir, .{ .folder = "top" }, &.{}, &problem);
+    const top = try load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "top" }, &.{}, &problem);
     try std.testing.expectEqual(2, top.libraries.len);
     try std.testing.expectEqualStrings("Top", top.root().name);
     try std.testing.expectEqualStrings("Base", top.libraries[0].name);
     try std.testing.expectEqual(2, top.libraries[0].inputs.len);
     try std.testing.expectEqualSlices(u32, &.{0}, top.root().uses);
 
-    try std.testing.expectError(error.Failed, load(a, io, tmp.dir, .{ .folder = "far" }, &.{}, &problem));
+    try std.testing.expectError(error.Failed, load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "far" }, &.{}, &problem));
     try std.testing.expectEqualStrings("Far uses Base, but there's no path to it", problem);
-    const far = try load(a, io, tmp.dir, .{ .folder = "far" }, &.{.{ .name = "Base", .from = .{ .folder = "base" } }}, &problem);
+    const far = try load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "far" }, &.{.{ .name = "Base", .from = .{ .folder = "base" } }}, &problem);
     try std.testing.expectEqual(2, far.libraries.len);
 
-    try std.testing.expectError(error.Failed, load(a, io, tmp.dir, .{ .folder = "loop" }, &.{}, &problem));
+    try std.testing.expectError(error.Failed, load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "loop" }, &.{}, &problem));
     try std.testing.expectEqualStrings("Loop uses itself, through what it uses", problem);
 
     // Given as a unit, or as a folder
@@ -278,18 +279,18 @@ test "a library follows those it uses, given or found by path, and what's wrong 
         .{ .name = "Far", .from = .{ .folder = "far" } },
         .{ .name = "Empty", .from = .{ .folder = "" }, .uses = &.{ "Base", "Far" } },
     };
-    const plain = try load(a, io, tmp.dir, .{ .given = "Far" }, held, &problem);
+    const plain = try load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Far" }, held, &problem);
     try std.testing.expectEqualStrings("Far", plain.root().name);
     try std.testing.expectEqual(base, plain.libraries[0].unit.?);
     // What a folder uses can be given instead of its skry.json, and one can have no files
-    const empty = try load(a, io, tmp.dir, .{ .given = "Empty" }, held, &problem);
+    const empty = try load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Empty" }, held, &problem);
     try std.testing.expectEqual(3, empty.libraries.len);
     try std.testing.expectEqual(0, empty.root().inputs.len);
     try std.testing.expectEqualSlices(u32, &.{ 0, 1 }, empty.root().uses);
     try std.testing.expectEqualStrings("Far", (try manifest(a, io, tmp.dir, "far", &problem)).name);
     // One checked already is its own root, to generate from
-    const given = try load(a, io, tmp.dir, .{ .given = "Base" }, held, &problem);
+    const given = try load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Base" }, held, &problem);
     try std.testing.expectEqual(base, given.root().unit.?);
-    try std.testing.expectError(error.Failed, load(a, io, tmp.dir, .{ .given = "Top" }, held, &problem));
+    try std.testing.expectError(error.Failed, load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Top" }, held, &problem));
     try std.testing.expectEqualStrings("Top wasn't given", problem);
 }

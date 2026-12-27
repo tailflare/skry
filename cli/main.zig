@@ -70,7 +70,7 @@ fn compat(arena: std.mem.Allocator, io: std.Io, old_path: []const u8, args: anyt
 fn readSkb(arena: std.mem.Allocator, io: std.Io, path: []const u8) !skry.Unit {
     const name = std.mem.cutSuffix(u8, std.fs.path.basename(path), ".skb") orelse usage();
     var problem: []const u8 = "";
-    return skry.skb.readFolder(arena, io, std.Io.Dir.cwd(), std.fs.path.dirname(path) orelse ".", name, &problem) catch |err| {
+    return skry.skb.readFolder(arena, arena, io, std.Io.Dir.cwd(), std.fs.path.dirname(path) orelse ".", name, &problem) catch |err| {
         std.debug.print("{s}: {s}\n", .{ path, if (problem.len > 0) problem else @errorName(err) });
         std.process.exit(1);
     };

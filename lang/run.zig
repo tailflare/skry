@@ -222,7 +222,7 @@ fn skbPath(a: Allocator, folder: []const u8, name: []const u8) Allocator.Error![
 fn load(a: Allocator, io: std.Io, r: Run, problems: *std.ArrayList(Problem)) Error!library.Loaded {
     const root = r.root orelse return .{ .libraries = &.{} };
     var problem: []const u8 = "";
-    return library.load(a, io, r.dir orelse std.Io.Dir.cwd(), root, r.libraries, &problem) catch |err| switch (err) {
+    return library.load(a, a, io, r.dir orelse std.Io.Dir.cwd(), root, r.libraries, &problem) catch |err| switch (err) {
         error.Failed => {
             try problems.append(a, .{ .message = problem });
             return error.Failed;
@@ -377,8 +377,8 @@ test "a library built with an older one is written as it'd be with the newer bes
         }, &problems);
         var why: []const u8 = "";
         errdefer std.debug.print("{s}\n", .{why});
-        const t = try skb.readFolder(a, io, tmp.dir, "out", "T", &why);
-        const its = try skb.readFolder(a, io, tmp.dir, "out/deps", "P", &why);
+        const t = try skb.readFolder(a, std.testing.allocator, io, tmp.dir, "out", "T", &why);
+        const its = try skb.readFolder(a, std.testing.allocator, io, tmp.dir, "out/deps", "P", &why);
         try std.testing.expectEqual(t.decl(t.find("P.Holds").?).hash, its.decl(its.find("P.Holds").?).hash);
         // And so is its generated code
         const hashes = try text(a, io, .{ .root = .{ .given = "P" }, .libraries = &.{ p, .{ .name = "B", .from = .{ .folder = "new" }, .uses = &.{} } }, .dir = tmp.dir }, .hashes, &problems);

@@ -12,7 +12,7 @@ test "a library's .skb folder reads back as the unit it was written from" {
     const cwd = std.Io.Dir.cwd();
     var problem: []const u8 = "";
     errdefer std.debug.print("{s}\n", .{problem});
-    const read = try skry.skb.readFolder(a, io, cwd, std.fs.path.dirname(paths.skb).?, "Drawing", &problem);
+    const read = try skry.skb.readFolder(a, std.testing.allocator, io, cwd, std.fs.path.dirname(paths.skb).?, "Drawing", &problem);
     const whole = try skry.json.read(a, try cwd.readFileAlloc(io, paths.json, a, .unlimited), null);
     try std.testing.expectEqual(whole.decls.len, read.decls.len);
     for (whole.decls, read.decls) |x, y| {

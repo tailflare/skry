@@ -68,27 +68,87 @@ pub const Library = struct { name: []const u8, text: []const u8 };
 
 pub const Error = json.ReadError || check.Error || error{Failed};
 
-/// Reads `text`, a library's `.skb`, with what it uses from `libraries`.
-pub fn read(a: Allocator, text: []const u8, libraries: []const Library, problem: *[]const u8) Error!Unit {
-    var r: Reader = .{ .a = a, .libraries = libraries, .problem = problem };
-    return r.unitOf(text);
+/// Reads `text`, a library's `.skb`, with what it uses from `libraries`, into `a`, an arena. What's only for reading is `temp`'s and freed.
+pub fn read(a: Allocator, temp: Allocator, text: []const u8, libraries: []const Library, problem: *[]const u8) Error!Unit {
+    var arena: std.heap.ArenaAllocator = .init(temp);
+    defer arena.deinit();
+    var r: Reader = .{ .a = arena.allocator(), .libraries = libraries, .problem = problem };
+    const u = r.unitOf(text) catch |err| return failed(a, err, problem);
+    var copy: Copy = .{ .a = a, .temp = arena.allocator() };
+    return copy.value(Unit, u);
 }
 
-/// Reads every one of `libraries` into `a`. If it fails, `problem` says why.
-pub fn readAll(a: Allocator, libraries: []const Library, problem: *[]const u8) Error![]const *const Unit {
-    var r: Reader = .{ .a = a, .libraries = libraries, .problem = problem };
-    const out = try a.alloc(*const Unit, libraries.len);
-    for (libraries, out) |l, *u| u.* = try r.library(l.name);
-    return out;
+/// Reads every one of `libraries`, as `read` does. If it fails, `problem` says why.
+pub fn readAll(a: Allocator, temp: Allocator, libraries: []const Library, problem: *[]const u8) Error![]const *const Unit {
+    var arena: std.heap.ArenaAllocator = .init(temp);
+    defer arena.deinit();
+    var r: Reader = .{ .a = arena.allocator(), .libraries = libraries, .problem = problem };
+    const all = try arena.allocator().alloc(*const Unit, libraries.len);
+    for (libraries, all) |l, *u| u.* = r.library(l.name) catch |err| return failed(a, err, problem);
+    var copy: Copy = .{ .a = a, .temp = arena.allocator() };
+    return copy.value([]const *const Unit, all);
 }
+
+/// `err`, with `problem` copied from the reader's memory.
+fn failed(a: Allocator, err: Error, problem: *[]const u8) Error {
+    if (err != error.OutOfMemory) problem.* = try a.dupe(u8, problem.*);
+    return err;
+}
+
+/// Copies a unit into `a`, equal texts once.
+const Copy = struct {
+    a: Allocator,
+    temp: Allocator,
+    texts: std.StringHashMapUnmanaged([]const u8) = .empty,
+
+    fn value(c: *Copy, comptime T: type, v: T) Allocator.Error!T {
+        switch (@typeInfo(T)) {
+            .@"struct" => |info| {
+                var out: T = undefined;
+                inline for (info.field_names) |name| @field(out, name) = try c.value(@TypeOf(@field(v, name)), @field(v, name));
+                return out;
+            },
+            .@"union" => switch (v) {
+                inline else => |payload, tag| return @unionInit(T, @tagName(tag), try c.value(@TypeOf(payload), payload)),
+            },
+            .optional => |info| return if (v) |x| try c.value(info.child, x) else null,
+            .array => |info| {
+                var out: T = undefined;
+                for (v, &out) |x, *o| o.* = try c.value(info.child, x);
+                return out;
+            },
+            .pointer => |info| {
+                if (info.size == .one) {
+                    const out = try c.a.create(info.child);
+                    out.* = try c.value(info.child, v.*);
+                    return out;
+                }
+                if (info.child == u8) return c.text(v);
+                const out = try c.a.alloc(info.child, v.len);
+                for (v, out) |x, *o| o.* = try c.value(info.child, x);
+                return out;
+            },
+            else => return v,
+        }
+    }
+
+    fn text(c: *Copy, v: []const u8) Allocator.Error![]const u8 {
+        const got = try c.texts.getOrPut(c.temp, v);
+        if (!got.found_existing) got.value_ptr.* = try c.a.dupe(u8, v);
+        return got.value_ptr.*;
+    }
+};
 
 pub const FolderError = Error || std.Io.Dir.OpenError || std.Io.Dir.ReadFileAllocError || std.Io.Dir.Iterator.Error;
 
-/// Reads `<folder>/<name>.skb` with every `.skb` beside it and in its `deps`, as `skry skb` writes them.
-pub fn readFolder(a: Allocator, io: std.Io, dir: std.Io.Dir, folder: []const u8, name: []const u8, problem: *[]const u8) FolderError!Unit {
+/// Reads `<folder>/<name>.skb` with every `.skb` beside it and in its `deps`, as `skry skb` writes them and `read` does.
+pub fn readFolder(a: Allocator, temp: Allocator, io: std.Io, dir: std.Io.Dir, folder: []const u8, name: []const u8, problem: *[]const u8) FolderError!Unit {
+    var arena: std.heap.ArenaAllocator = .init(temp);
+    defer arena.deinit();
+    const t = arena.allocator();
     var libraries: std.ArrayList(Library) = .empty;
     var text: ?[]const u8 = null;
-    for ([_][]const u8{ folder, try std.fs.path.join(a, &.{ folder, "deps" }) }, 0..) |path, i| {
+    for ([_][]const u8{ folder, try std.fs.path.join(t, &.{ folder, "deps" }) }, 0..) |path, i| {
         var d = dir.openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
             error.FileNotFound => if (i > 0) continue else return err,
             else => |e| return e,
@@ -98,11 +158,11 @@ pub fn readFolder(a: Allocator, io: std.Io, dir: std.Io.Dir, folder: []const u8,
         while (try it.next(io)) |e| {
             const library = std.mem.cutSuffix(u8, e.name, ".skb") orelse continue;
             if (e.kind != .file) continue;
-            const data = try d.readFileAlloc(io, e.name, a, .unlimited);
-            if (i == 0 and std.mem.eql(u8, library, name)) text = data else try libraries.append(a, .{ .name = try a.dupe(u8, library), .text = data });
+            const data = try d.readFileAlloc(io, e.name, t, .unlimited);
+            if (i == 0 and std.mem.eql(u8, library, name)) text = data else try libraries.append(t, .{ .name = try t.dupe(u8, library), .text = data });
         }
     }
-    return read(a, text orelse return error.FileNotFound, libraries.items, problem);
+    return read(a, temp, text orelse return error.FileNotFound, libraries.items, problem);
 }
 
 const Reader = struct {
@@ -325,7 +385,7 @@ test "a library's .skb read back with those it uses, laid out as it was checked"
     const whole = try checked(a, "B", library_b, library_a);
     var problem: []const u8 = "";
     errdefer std.debug.print("{s}\n", .{problem});
-    const u = try read(a, try skbOf(a, whole), &.{.{ .name = "A", .text = try skbOf(a, lib) }}, &problem);
+    const u = try read(a, testing.allocator, try skbOf(a, whole), &.{.{ .name = "A", .text = try skbOf(a, lib) }}, &problem);
     try testing.expectEqual(whole.decls.len, u.decls.len);
     for (whole.decls, u.decls) |x, y| {
         try testing.expectEqualStrings(x.name, y.name);
@@ -344,7 +404,7 @@ test "a library read from its .skb gives its own hashes to those using it" {
     var problem: []const u8 = "";
     errdefer std.debug.print("{s}\n", .{problem});
     const back = try a.create(Unit);
-    back.* = try read(a, try skbOf(a, lib), &.{}, &problem);
+    back.* = try read(a, testing.allocator, try skbOf(a, lib), &.{}, &problem);
     var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
     const user = try check.check(a, &.{.{ .path = "own.skry", .source = library_b }}, .{ .name = "B", .libraries = &.{.{ .name = "A", .unit = back }} }, &diagnostics);
     try testing.expectEqual(lib.decl(lib.find("A.Pos").?).hash, user.decl(user.find("A.Pos").?).hash);
@@ -359,9 +419,9 @@ test "a .skb says what it is and its version" {
     var problem: []const u8 = "";
     const later = try a.dupe(u8, text);
     later[3] = 1;
-    try testing.expectError(error.Failed, read(a, later, &.{}, &problem));
+    try testing.expectError(error.Failed, read(a, testing.allocator, later, &.{}, &problem));
     try testing.expectEqualStrings("a .skb of version 1, not 0", problem);
-    try testing.expectError(error.Failed, read(a, "{}", &.{}, &problem));
+    try testing.expectError(error.Failed, read(a, testing.allocator, "{}", &.{}, &problem));
     try testing.expectEqualStrings("not a .skb", problem);
 }
 
@@ -373,8 +433,29 @@ test "a library's .skb isn't read with another version of one it uses" {
     const whole = try checked(a, "B", library_b, library_a);
     const other = try checked(a, "A", changed, null);
     var problem: []const u8 = "";
-    try testing.expectError(error.Failed, read(a, try skbOf(a, whole), &.{.{ .name = "A", .text = try skbOf(a, other) }}, &problem));
+    try testing.expectError(error.Failed, read(a, testing.allocator, try skbOf(a, whole), &.{.{ .name = "A", .text = try skbOf(a, other) }}, &problem));
     try testing.expectEqualStrings("A.Pos isn't as it was built with, in A", problem);
-    try testing.expectError(error.Failed, read(a, try skbOf(a, whole), &.{}, &problem));
+    try testing.expectError(error.Failed, read(a, testing.allocator, try skbOf(a, whole), &.{}, &problem));
     try testing.expectEqualStrings("no .skb for A", problem);
+}
+
+test "only the unit is left once a .skb is read, with each text in it once" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const lib: Library = .{ .name = "A", .text = try skbOf(a, try checked(a, "A", library_a, null)) };
+    const user: Library = .{ .name = "B", .text = try skbOf(a, try checked(a, "B", library_b, library_a)) };
+    var read_into: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer read_into.deinit();
+    var problem: []const u8 = "";
+    const all = try readAll(read_into.allocator(), testing.allocator, &.{ user, lib }, &problem);
+    const text = all[1].decl(all[1].find("A.Pos").?).name;
+    try testing.expectEqualStrings("A.Pos", text);
+    try testing.expectEqual(text.ptr, all[0].decl(all[0].find("A.Pos").?).name.ptr);
+    // A copy of only the units is about as big
+    var again: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer again.deinit();
+    var copy: Copy = .{ .a = again.allocator(), .temp = a };
+    _ = try copy.value([]const *const Unit, all);
+    try testing.expect(read_into.queryCapacity() < again.queryCapacity() * 3 / 2);
 }

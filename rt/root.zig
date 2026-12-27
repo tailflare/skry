@@ -203,12 +203,12 @@ pub const Runtime = struct {
         const inputs = try a.alloc(lang.CheckInput, sources.len);
         for (sources, inputs) |s, *in| in.* = .{ .path = try a.dupe(u8, s.path.slice()), .source = try a.dupe(u8, s.text.slice()), .private = s.is_private, .outside = s.is_outside };
         const skbs = try a.alloc(lang.skb.Library, libraries.len);
-        for (libraries, skbs) |l, *to| to.* = .{ .name = try a.dupe(u8, l.name.slice()), .text = try a.dupe(u8, l.skb.slice()) };
+        for (libraries, skbs) |l, *to| to.* = .{ .name = try a.dupe(u8, l.name.slice()), .text = l.skb.slice() };
         const used = try a.alloc(lang.CheckLibrary, libraries.len);
         for (skbs, used) |l, *to| {
             var problem: []const u8 = "";
             const read = try a.create(lang.Unit);
-            read.* = lang.skb.read(a, l.text, skbs, &problem) catch |err| {
+            read.* = lang.skb.read(a, rt.gpa, l.text, skbs, &problem) catch |err| {
                 try rt.problems.print(rt.gpa, "{s}: {s}\n", .{ l.name, if (err == error.Failed) problem else @errorName(err) });
                 return err;
             };
