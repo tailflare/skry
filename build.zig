@@ -272,8 +272,9 @@ pub fn build(b: *std.Build) void {
             run.expectExitCode(0);
             tests.dependOn(&run.step);
         }
-        // dyn against Zig's own calls
         const lang_on = b.createModule(.{ .root_source_file = b.path("lang/root.zig"), .target = t, .optimize = optimize });
+        if (t.result.cpu.arch != r.cpu.arch) tests.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "lang", .root_module = lang_on })).step);
+        // dyn against Zig's own calls
         const dyn_on = b.createModule(.{ .root_source_file = b.path("dyn/root.zig"), .target = t, .optimize = optimize, .imports = &.{.{ .name = "skry_lang", .module = lang_on }} });
         dyn_on.addAssemblyFile(b.path("dyn/dyn.S"));
         const calls = b.createModule(.{ .root_source_file = b.path("tests/dyn/calls.zig"), .target = t, .optimize = optimize, .imports = &.{

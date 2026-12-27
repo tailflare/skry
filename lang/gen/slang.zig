@@ -306,13 +306,13 @@ const Gen = struct {
     }
 
     /// A constant that's a vector's type and how many it has.
-    fn constantVector(g: *Gen, t: Unit.TypeId) ?struct { of: []const u8, child: Unit.TypeId, len: u64 } {
+    fn constantVector(g: *Gen, t: Unit.TypeId) ?struct { of: []const u8, child: Unit.TypeId, len: u3 } {
         const u = g.u;
         return switch (u.resolved(t)) {
-            .array => |arr| if (arr.count == null and arr.len >= 2 and arr.len <= 4) .{ .of = number(u, arr.child) orelse return null, .child = arr.child, .len = arr.len } else null,
+            .array => |arr| if (arr.count == null and arr.len >= 2 and arr.len <= 4) .{ .of = number(u, arr.child) orelse return null, .child = arr.child, .len = @intCast(arr.len) } else null,
             .decl => |d| if (u.decl(d).kind == .@"struct") v: {
                 const v = vector(u, u.decl(d)) orelse return null;
-                break :v .{ .of = v.of, .child = u.decl(d).kind.@"struct".fields[0].type.?, .len = v.len };
+                break :v .{ .of = v.of, .child = u.decl(d).kind.@"struct".fields[0].type.?, .len = @intCast(v.len) };
             } else null,
             else => null,
         };
