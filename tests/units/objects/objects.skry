@@ -126,6 +126,15 @@ trait Quiets { fn give() Quieter<Cell>; }
 
 /// A generic struct over a function type.
 struct Detour<F: fn> { original: *F, on: bool }
+type Nothing = fn() void;
+
+/// Uses what it's given until what it gives back is dropped.
+trait Borrows {
+    fn use(it: Grower, name: string, other: ?Grower) ?Owned;
+    fn tryUse(it: Grower) Gone!Owned;
+}
+trait Borrow<T> { fn use(it: Quieter<T>) ?Owned; fn heard(by: fn(value: T) void) void; }
+trait Borrowing { fn give() Borrow<Cell>; }
 type Sum = fn(a: u32, b: f64, pair: Pair) u64;
 
 /// Two type parameters.

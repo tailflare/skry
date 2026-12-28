@@ -77,6 +77,9 @@ const skry_file =
     \\        /// From `s`, which can't move. `u8` literals are fine.
     \\        public static Str Of(ReadOnlySpan<byte> s) => new Str { ptr = Native.Pin(s), len = (nuint)s.Length };
     \\
+    \\        /// Copied once for each text and never freed. Use `Of` for text that keeps changing.
+    \\        public static implicit operator Str(string? s) => s == null ? default : Native.Constant(s);
+    \\
     \\        public readonly bool IsNull => ptr == null;
     \\
     \\        public readonly ReadOnlySpan<byte> AsSpan() => new ReadOnlySpan<byte>(ptr, checked((int)len));
@@ -176,11 +179,53 @@ const skry_file =
     \\        static abstract TypeId SkryType { get; }
     \\    }
     \\
-    \\    /// A fn value's type, which a generic over function types takes.
-    \\    public unsafe interface IFn
+    \\    /// How a function's delegate crosses to native code and back.
+    \\    [AttributeUsage(AttributeTargets.Delegate)]
+    \\    public abstract unsafe class FnAttribute : Attribute
     \\    {
-    \\        /// What its function takes and gives.
-    \\        static abstract FnShape* Shape { get; }
+    \\        /// What the function takes and gives.
+    \\        public abstract FnShape* Shape { get; }
+    \\
+    \\        /// Calls the delegate `Native.Hold` gave its first argument for.
+    \\        public abstract void* Thunk { get; }
+    \\
+    \\        /// A delegate that calls the function at `at`.
+    \\        public abstract Delegate At(void* at);
+    \\    }
+    \\
+    \\    /// The function `F` is the delegate of, looked up once.
+    \\    public static unsafe class FnOf<F> where F : Delegate
+    \\    {
+    \\        static readonly FnAttribute fn = (FnAttribute?)Attribute.GetCustomAttribute(typeof(F), typeof(FnAttribute)) ?? throw new InvalidOperationException($"{typeof(F)} isn't a function's type from Skry");
+    \\        static readonly Fn_0void.Table* table = Make();
+    \\
+    \\        static Fn_0void.Table* Make()
+    \\        {
+    \\            var t = Native.Table<Fn_0void.Table>();
+    \\            t->drop = &Native.Release;
+    \\            t->call = (delegate* unmanaged[Cdecl]<void*, void>)fn.Thunk;
+    \\            return t;
+    \\        }
+    \\
+    \\        public static FnShape* Shape => fn.Shape;
+    \\
+    \\        /// Hands `f` over. Whoever gets it drops it.
+    \\        public static Fn_0void Owned(F? f) => f == null ? default : new Fn_0void { @this = Native.Hold(f), table = table };
+    \\
+    \\        /// A delegate that calls `at`, `last`'s if it's the same. Null if `at` is.
+    \\        public static F? At(void* at, ref Called? last)
+    \\        {
+    \\            if (at == null) return null;
+    \\            var made = last;
+    \\            if (made == null || made.at != at) last = made = new Called(at, (F)fn.At(at));
+    \\            return made.call;
+    \\        }
+    \\
+    \\        public sealed class Called(void* at, F call)
+    \\        {
+    \\            internal readonly void* at = at;
+    \\            internal readonly F call = call;
+    \\        }
     \\    }
     \\
     \\    /// A type's id, for generic functions.
@@ -243,6 +288,24 @@ const skry_file =
     \\            if (s == null) return default;
     \\            if (System.Text.Encoding.UTF8.TryGetBytes(s, buffer, out var n)) return buffer[..n];
     \\            return System.Text.Encoding.UTF8.GetBytes(s);
+    \\        }
+    \\
+    \\        static readonly ConcurrentDictionary<string, nint> constants = new();
+    \\
+    \\        /// `s` as text that's never freed, the same for the same `s`.
+    \\        public static Str Constant(string s)
+    \\        {
+    \\            var n = (nuint)System.Text.Encoding.UTF8.GetByteCount(s);
+    \\            if (constants.TryGetValue(s, out var at)) return new Str { ptr = (byte*)at, len = n };
+    \\            lock (constants)
+    \\            {
+    \\                if (!constants.TryGetValue(s, out at))
+    \\                {
+    \\                    at = s.Length == 0 ? (nint)Empty : (nint)Copy<byte>(System.Text.Encoding.UTF8.GetBytes(s));
+    \\                    constants[s] = at;
+    \\                }
+    \\            }
+    \\            return new Str { ptr = (byte*)at, len = n };
     \\        }
     \\
     \\        public static string Text(Str s) => s.ToString();
@@ -359,6 +422,27 @@ const skry_file =
     \\            // Already freed, as its code is unloading
     \\            if (held != null && !held.TryRemove((nint)data, out byte _)) return;
     \\            GCHandle.FromIntPtr((nint)data).Free();
+    \\        }
+    \\
+    \\        /// `Free`, for a fn value's table.
+    \\        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    \\        internal static void Release(void* data) => Free(data);
+    \\
+    \\        /// `x`, which also frees `held` once it's dropped. Frees them now if it's null.
+    \\        public static Owned Until(Owned x, params ReadOnlySpan<nint> held)
+    \\        {
+    \\            if (!x.IsNull) return global::Skry.Owned.From(new Holding(x, held.ToArray()));
+    \\            foreach (var h in held) if (h != 0) Free((void*)h);
+    \\            return default;
+    \\        }
+    \\
+    \\        sealed class Holding(Owned x, nint[] held) : IOwned
+    \\        {
+    \\            public void Dispose()
+    \\            {
+    \\                x.Dispose();
+    \\                foreach (var h in held) if (h != 0) Free((void*)h);
+    \\            }
     \\        }
     \\
     \\        /// An empty table that's never freed.
@@ -984,6 +1068,86 @@ const Gen = struct {
         return t == .of and t.of.can_be == .@"fn";
     }
 
+    /// The class for a struct that's only generic over function types, as a generic call names it.
+    fn fnClass(g: *Gen, t: Unit.TypeId) Error!?[]const u8 {
+        const x = switch (g.typeOf(t)) {
+            .decl => |x| x,
+            else => return null,
+        };
+        const inst = g.d(x).instance orelse return null;
+        if (g.d(inst.of).kind != .@"struct") return null;
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(g.a, "{s}{s}", .{ try g.nsPath((try g.place(g.fnErased(x))).ns), try g.shortName(inst.of) });
+        for (inst.args, 0..) |a, i| {
+            if (a != .type or !isFnOf(g.typeOf(a.type))) return null;
+            try out.print(g.a, "{s}{s}", .{ if (i > 0) ", " else "<", try g.ty(a.type) });
+        }
+        try out.append(g.a, '>');
+        return out.items;
+    }
+
+    /// Writes that class, which holds instance `x`, the one of `fn() void`, where it never moves.
+    fn fnClassOf(g: *Gen, x: Unit.DeclId, lay: Unit.Layout) Error!?[]const u8 {
+        const inst = g.d(x).instance orelse return null;
+        const of = g.d(inst.of);
+        for (of.generics, inst.args) |p, a| {
+            if (!p.function) return null;
+            const f = switch (g.resolved(a.type)) {
+                .function => |f| f,
+                else => return null,
+            };
+            if (f.params.len != 0 or f.convention != .c or g.typeOf(f.ret) != .void) return null;
+        }
+        const n = try g.shortName(inst.of);
+        const s = try g.shortName(x);
+        var args: std.ArrayList(u8) = .empty;
+        var wheres_: std.ArrayList(u8) = .empty;
+        for (of.generics, 0..) |p, i| {
+            try args.print(g.a, "{s}{s}", .{ if (i > 0) ", " else "", try g.ident(p.name) });
+            try wheres_.print(g.a, " where {s} : global::System.Delegate", .{try g.ident(p.name)});
+        }
+        var out: std.ArrayList(u8) = .empty;
+        try shared.docs(g.a, &out, of.doc, "");
+        try out.print(g.a,
+            \\public sealed unsafe class {[n]s}<{[args]s}>{[wheres]s}
+            \\{{
+            \\    // On the pinned heap, so it never moves
+            \\    readonly {[s]s}[] at_ = global::System.GC.AllocateArray<{[s]s}>(1, pinned: true);
+            \\
+            \\    public {[n]s}() => at_[0] = new {[s]s}();
+            \\
+            \\    public {[n]s}({[s]s} x) => at_[0] = x;
+            \\
+            \\    /// For `fixed`.
+            \\    public ref {[s]s} GetPinnableReference() => ref at_[0];
+            \\
+        , .{ .n = n, .s = s, .args = args.items, .wheres = wheres_.items });
+        const c = g.d(x).kind.@"struct";
+        for (lay.fields) |pl| {
+            const f = c.fields[pl.field];
+            const t = f.type orelse continue;
+            const field = try g.member(f.name, n);
+            const there = try g.member(f.name, s);
+            try out.append(g.a, '\n');
+            try shared.docs(g.a, &out, f.doc, "    ");
+            // `*F` is the function, called as any other
+            const its = of.kind.@"struct".fields[pl.field].type.?;
+            const bare = g.withoutNull(its);
+            if (g.typeOf(bare) == .pointer and g.typeOf(g.typeOf(bare).pointer.child) == .param) {
+                const by = try g.ty(g.typeOf(bare).pointer.child);
+                const maybe: []const u8, const sure: []const u8 = if (bare != its) .{ "?", "" } else .{ "", "!" };
+                try out.print(g.a, "    public {s}{s} {s} => global::Skry.FnOf<{s}>.At(at_[0].{s}, ref {s}_last){s};\n\n    global::Skry.FnOf<{s}>.Called? {s}_last;\n", .{
+                    by, maybe, field, by, there, f.name, sure, by, f.name,
+                });
+                continue;
+            }
+            const as_type = if (g.typeOf(t) == .array) try g.print("{s}.{s}_Array", .{ try g.path(x), std.mem.trimStart(u8, there, "@") }) else try g.ty(t);
+            try out.print(g.a, "    public ref {s} {s} => ref at_[0].{s};\n", .{ as_type, field, there });
+        }
+        try out.appendSlice(g.a, "}\n");
+        return out.items;
+    }
+
     /// The `Skry.Native.Shape` call that makes a `FnShape` for `f`, on this variant.
     fn shapeOf(g: *Gen, f: Unit.Signature) Error![]const u8 {
         const p = g.platform();
@@ -1210,6 +1374,26 @@ const Gen = struct {
             if (i < first) continue;
             const comma: []const u8 = if (i > first) ", " else "";
             const casts = asked != null and shared.usesParam(g.u, o.type);
+            if (casts) {
+                const bare = g.withoutNull(o.type);
+                const maybe: []const u8 = if (bare != o.type) "?" else "";
+                const at = g.typeOf(bare);
+                const takes = if (isFnOf(at)) try g.ty(bare) else if (at == .pointer) try g.fnClass(at.pointer.child) orelse "" else "";
+                if (takes.len > 0) {
+                    const said = try g.print("{s}{s}{s} {s}", .{ comma, takes, maybe, n });
+                    try decls.appendSlice(g.a, said);
+                    try given.appendSlice(g.a, said);
+                    try strings.appendSlice(g.a, said);
+                    try to_spans.print(g.a, "{s}{s}", .{ comma, n });
+                    if (isFnOf(at)) {
+                        try passed.print(g.a, ", global::Skry.FnOf<{s}>.Owned({s})", .{ takes, n });
+                    } else {
+                        try fixed.print(g.a, "fixed ({s} {s}_p = {s})\n", .{ try g.ty(p.type), std.mem.trimStart(u8, n, "@"), n });
+                        try passed.print(g.a, ", {s}_p", .{std.mem.trimStart(u8, n, "@")});
+                    }
+                    continue;
+                }
+            }
             if (p.lent) {
                 const lowered = try g.ty(shared.behind(g.u, p.type));
                 const b = try g.arg(shared.behind(g.u, o.type));
@@ -1225,13 +1409,17 @@ const Gen = struct {
                 continue;
             }
             const k = g.idiomKind(p.type);
-            if (idiom and !casts and (asked == null or k != .none)) {
+            if (idiom and (!casts or (k == .function and p.type == o.type)) and (asked == null or k != .none)) {
                 const takes = try g.idiomType(p.type, .takes);
                 const spans = k == .text or k == .maybe_text or k == .items;
                 const default_ = if (asked == null) try g.idiomDefault(sig, i) else "";
                 try decls.print(g.a, "{s}{s}{s} {s}{s}", .{ comma, if (spans) "scoped " else "", takes, n, default_ });
                 try given.print(g.a, "{s}{s} {s}", .{ comma, try g.idiomType(p.type, .given), n });
-                try passed.print(g.a, ", {s}", .{if (k == .none) try g.untyped(n, p.type) else try g.toAbi(p.type, n)});
+                try passed.print(g.a, ", {s}", .{switch (k) {
+                    .none => try g.untyped(n, p.type),
+                    .function => try g.untyped(try g.toAbi(p.type, n), p.type),
+                    else => try g.toAbi(p.type, n),
+                }});
                 try unpacked.print(g.a, "{s}{s}", .{ comma, try g.fromAbi(p.type, n) });
                 if (spans) {
                     const item = if (k == .items) try g.arg(g.resolved(p.type).slice.child) else "byte";
@@ -1307,7 +1495,7 @@ const Gen = struct {
     const Way = enum { takes, gives, given, returns };
 
     fn idiomKind(g: *Gen, t: Unit.TypeId) Idiom {
-        if (shared.usesParam(g.u, t)) return .none;
+        if (shared.usesParam(g.u, t)) return if (g.generic != null and g.typeOf(g.withoutNull(t)) == .function) .function else .none;
         return switch (g.resolved(t)) {
             .string => .text,
             .slice => .items,
@@ -1480,6 +1668,7 @@ const Gen = struct {
 
     fn retType(g: *Gen, gv: Gives, way: Way) Error![]const u8 {
         if (gv.nothing) return "void";
+        if (way == .gives) if (try g.fnClass(gv.base)) |x| return g.print("{s}{s}", .{ x, if (gv.optional) "?" else "" });
         if (gv.optional) return g.print("{s}?", .{try g.arg(gv.base)});
         return g.idiomType(gv.base, way);
     }
@@ -1491,6 +1680,10 @@ const Gen = struct {
             if (gv.nothing) return g.print("global::Skry.Native.Check({s})", .{v});
             v = try g.print("{s}.Get()", .{v});
         }
+        if (!gv.nothing) if (try g.fnClass(gv.base)) |c| return if (gv.optional)
+            g.print("({s}.Get() is {{ }} it_ ? new {s}(it_) : null)", .{ v, c })
+        else
+            g.print("new {s}({s})", .{ c, v });
         if (gv.optional) return g.print("{s}.Get()", .{v});
         if (gv.nothing) return v;
         return switch (g.idiomKind(gv.base)) {
@@ -1596,6 +1789,51 @@ const Gen = struct {
         const has_value = !std.mem.eql(u8, wr.gives, "void");
         const lines = try g.print("{s}{s}{s}{s}({s});", .{ wr.buffers, if (has_value) "return " else "", target, name, wr.to_spans });
         return g.print("\n{s}{s} {s} {s}({s}){s}\n{s}{{\n{s}\n{s}}}\n", .{ spaces(pad), head, wr.gives, name, wr.strings, wr.wheres, spaces(pad), try shared.indent(g.a, lines, pad + 4), spaces(pad) });
+    }
+
+    /// Takes C# objects for the traits a call that gives an `Owned` borrows, and holds them until it's dropped.
+    fn lendsOverload(g: *Gen, sig: Unit.Signature, name: []const u8, wr: Written) Error![]const u8 {
+        const gv = g.givesOf(sig);
+        if (sig.result != null or gv.nothing) return "";
+        const owned = switch (g.resolved(g.withoutNull(gv.base))) {
+            .decl => |x| std.mem.eql(u8, g.d(x).name, "Skry.Owned"),
+            else => false,
+        };
+        if (!owned) return "";
+        var decls = if (wr.strings.len > 0) wr.strings else wr.decls;
+        var names = std.mem.splitSequence(u8, (try g.paramList(sig)).names, ", ");
+        var makes: std.ArrayList(u8) = .empty;
+        var frees: std.ArrayList(u8) = .empty;
+        var passed: std.ArrayList(u8) = .empty;
+        var held: std.ArrayList(u8) = .empty;
+        for (sig.params, 0..) |p, i| {
+            const n = names.next().?;
+            if (i > 0) try passed.appendSlice(g.a, ", ");
+            const x = switch (g.resolved(g.withoutNull(p.type))) {
+                .decl => |x| x,
+                else => null,
+            };
+            const lent = if (x) |d_| g.d(d_).kind == .trait and g.d(d_).kind.trait.dispatch == .object and g.implementable(d_) and !shared.extendsOwned(g.u, d_) else false;
+            if (!lent) {
+                try passed.appendSlice(g.a, n);
+                continue;
+            }
+            const t = try g.ty(p.type);
+            const optional = g.withoutNull(p.type) != p.type;
+            const h = try g.print("{s}_", .{std.mem.trimStart(u8, n, "@")});
+            decls = try std.mem.replaceOwned(u8, g.a, decls, try g.print("{s} {s}", .{ t, n }), try g.print("{s}{s} {s}", .{ try g.implPath(x.?), if (optional) "?" else "", n }));
+            if (optional) try makes.print(g.a, "var {s} = {s} == null ? default : {s}.From({s});\n", .{ h, n, t, n }) else try makes.print(g.a, "var {s} = {s}.From({s});\n", .{ h, t, n });
+            if (optional) try frees.print(g.a, "    if (!{s}.IsNull) {s}.Free();\n", .{ h, h }) else try frees.print(g.a, "    {s}.Free();\n", .{h});
+            try passed.appendSlice(g.a, h);
+            try held.print(g.a, ", (nint){s}.@this", .{h});
+        }
+        if (held.items.len == 0) return "";
+        const gives = try g.print("return global::Skry.Native.Until(this.{s}({s}){s});", .{ name, passed.items, held.items });
+        const lines = if (gv.set == null)
+            try g.print("{s}{s}", .{ makes.items, gives })
+        else
+            try g.print("{s}try\n{{\n    {s}\n}}\ncatch\n{{\n{s}    throw;\n}}", .{ makes.items, gives, frees.items });
+        return g.print("\n    /// The same, holding the object until what's given back is dropped.\n    public readonly {s} {s}({s})\n    {{\n{s}\n    }}\n", .{ wr.gives, name, decls, try shared.indent(g.a, lines, 8) });
     }
 
     /// Lines storing raw result `x` of an implementation where `sig` wants it.
@@ -1733,12 +1971,10 @@ const Gen = struct {
         const call_t = try g.fnPointerType(f, "void*");
         try sp.fns[g.v].put(g.all, n, try std.fmt.allocPrint(g.all,
             \\/// A function and its data.
-            \\public unsafe struct {[n]s} : global::Skry.IFn
+            \\public unsafe struct {[n]s}
             \\{{
             \\    public void* @this;
             \\    public Table* table;
-            \\
-            \\    public static global::Skry.FnShape* Shape {{ get; }} = {[shape]s};
             \\
             \\    public struct Table
             \\    {{
@@ -1787,7 +2023,6 @@ const Gen = struct {
             \\
         , .{
             .n = n,
-            .shape = try g.shapeOf(f),
             .call_t = call_t,
             .returns = wr.returns,
             .given = wr.given,
@@ -1803,6 +2038,48 @@ const Gen = struct {
             .ucs = ucs,
         }));
         return full;
+    }
+
+    /// Function type `n` as a delegate, taking and giving what it does as it is in memory.
+    fn delegateOf(g: *Gen, n: []const u8, f: Unit.Signature) Error![]const u8 {
+        const raw = try g.paramList(f);
+        const ret = try g.erased(f.ret);
+        const v = try g.via(ret, "f", try g.fnPointerType(f, null), try g.passedTypes(f, null), raw.names);
+        return g.print(
+            \\[{[n]s}_Native]
+            \\public unsafe delegate {[ret]s} {[n]s}({[decls]s});
+            \\
+            \\public sealed unsafe class {[n]s}_Native : global::Skry.FnAttribute
+            \\{{
+            \\    static readonly global::Skry.FnShape* shape = {[shape]s};
+            \\
+            \\    public override global::Skry.FnShape* Shape => shape;
+            \\
+            \\    public override void* Thunk => ({[call]s})&Call;
+            \\
+            \\    public override global::System.Delegate At(void* at)
+            \\    {{
+            \\        var f = ({[pointer]s})at;
+            \\        return new {[n]s}(({[names]s}) => {[through]s});{[helper]s}
+            \\    }}
+            \\
+            \\    {[only]s}
+            \\    static {[ret]s} Call(void* @this{[comma]s}{[decls]s}) => global::Skry.Native.Target<{[n]s}>(@this)({[names]s});
+            \\}}
+            \\
+        , .{
+            .n = std.mem.trimStart(u8, n, "@"),
+            .ret = ret,
+            .decls = raw.decls,
+            .names = raw.names,
+            .shape = try g.shapeOf(f),
+            .call = try g.fnPointerType(f, "void*"),
+            .pointer = try g.fnPointerType(f, null),
+            .through = v.call,
+            .helper = std.mem.trimEnd(u8, try shared.indent(g.a, v.helper, 8), "\n "),
+            .only = try g.callersOnly(f.convention),
+            .comma = if (raw.decls.len > 0) ", " else "",
+        });
     }
 
     /// A fn value using its trait's `T`. They share one struct, as C# can't make native calls in a generic.
@@ -2000,9 +2277,11 @@ const Gen = struct {
             .thin => |t| try g.thin(x, t),
             // Uses the real type, as C# aliases only work in one file
             .alias => |t| {
-                // A function type's value is still written, for hooks
-                if (g.typeOf(t) == .function and !g.typeOf(t).function.variadic) _ = try g.ty(t);
-                return null;
+                if (g.typeOf(t) != .function or g.typeOf(t).function.variadic) return null;
+                var out: std.ArrayList(u8) = .empty;
+                try shared.docs(g.a, &out, decl_.doc, "");
+                try out.appendSlice(g.a, try g.delegateOf(try g.shortName(x), g.typeOf(t).function));
+                return out.items;
             },
             .constant => |k| try g.constant(x, k),
             .trait => |t| if (t.dispatch == .object) try g.object(x, v) else try g.interface(x, v),
@@ -2297,6 +2576,7 @@ const Gen = struct {
         }
         _ = v;
         try out.print(g.a, "{s}public unsafe partial struct {s}\n{{\n{s}{s}}}\n", .{ try g.layoutAttr(lay), n, try shared.indent(g.a, nested.items, 4), members.items });
+        if (decl_.kind == .@"struct") if (try g.fnClassOf(x, lay)) |class| try out.print(g.a, "\n{s}", .{class});
         return out.items;
     }
 
@@ -2669,6 +2949,7 @@ const Gen = struct {
             }
             try out.print(g.a, "\n    public readonly {s} {s}({s}){s}\n", .{ wr.gives, name, wr.decls, try g.idiomGives(m.signature, wr, call, "", 4) });
             try out.appendSlice(g.a, try g.stringsOverload("public readonly", "this.", name, wr, 4));
+            try out.appendSlice(g.a, try g.lendsOverload(m.signature, name, wr));
         }
         if (disposes) try out.appendSlice(g.a, "\n    public readonly void Dispose() => drop();\n");
         if (can) try out.print(g.a, "\n    /// Makes one from `x`. Call `Free` when nothing uses it any more{s}.\n    public static {s}{s} From({s} x) => new {s}{s} {{ @this = global::Skry.Native.Hold(x), table = {s}_Thunks.Table }};\n\n    public readonly void Free() => global::Skry.Native.Free(@this);\n", .{
@@ -2740,13 +3021,13 @@ const Gen = struct {
             const comma: []const u8 = if (i > 0) ", " else "";
             switch (t.can_be) {
                 .trait => try ids.print(g.a, "{s}{s}.SkryType", .{ comma, n.* }),
-                .@"fn" => try ids.print(g.a, "{s}{s}.Shape", .{ comma, n.* }),
+                .@"fn" => try ids.print(g.a, "{s}global::Skry.FnOf<{s}>.Shape", .{ comma, n.* }),
                 .any, .@"struct" => try ids.print(g.a, "{s}global::Skry.TypeOf<{s}>.Id", .{ comma, n.* }),
             }
-            try wheres_.print(g.a, " where {s} : unmanaged{s}", .{ n.*, @as([]const u8, switch (t.can_be) {
-                .trait => ", global::Skry.ITrait",
-                .@"fn" => ", global::Skry.IFn",
-                .any, .@"struct" => "",
+            try wheres_.print(g.a, " where {s} : {s}", .{ n.*, @as([]const u8, switch (t.can_be) {
+                .trait => "unmanaged, global::Skry.ITrait",
+                .@"fn" => "global::System.Delegate",
+                .any, .@"struct" => "unmanaged",
             }) });
         }
         const saved = g.asked;
@@ -2885,6 +3166,7 @@ const Gen = struct {
         try out.print(g.a, "static readonly nint* {s}_slot = global::Skry.Native.Slot();\n{s}\npublic static {s} {s}_find()\n{{\n    var at = global::System.Threading.Volatile.Read(ref *{s}_slot);\n    return ({s})(at > 1 ? at : {s});\n}}\n", .{
             n, l.before, pt, n, n, pt, l.call,
         });
+        try out.print(g.a, "\n/// `{s}`'s type, like for a hook.\n{s}\n", .{ n, try g.delegateOf(try g.print("{s}_fn", .{std.mem.trimStart(u8, n, "@")}), sig) });
         const wr = try g.writtenOf(sig, @intFromBool(this), null, true);
         const self = if (this) try g.print("({s}*)" ++ unsafe_ ++ ".AsPointer(ref this)", .{try g.shortName(owner.?)}) else "";
         const args = if (this) try g.print("{s}{s}", .{ self, wr.passed }) else if (wr.passed.len > 2) wr.passed[2..] else "";

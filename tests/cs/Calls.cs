@@ -78,6 +78,8 @@ static unsafe class Test
         Check(Calls.Globals.format_find() != 0, "format");
 #if SKRY_WINDOWS
         Check(Calls.Globals.MulDiv(10, 6, 3) == 20, "MulDiv");
+        Skry.FnOf<Calls.Globals.MulDiv_fn>.Called? made = null;
+        Check(Skry.FnOf<Calls.Globals.MulDiv_fn>.At(Calls.Globals.MulDiv_find(), ref made)!(6, 7, 2) == 21, "a function as its delegate");
         Check(Calls.Globals.VerSetConditionMask(0, 1, 3) == 0x8000000000000003, "VerSetConditionMask");
         Check(*Calls.Globals.NlsAnsiCodePage() != 0, "NlsAnsiCodePage");
         var kernel = Kernel.Load(Calls.Globals.module(Skry.Native.Pin("kernel32.dll\0"u8)));

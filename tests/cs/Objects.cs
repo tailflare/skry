@@ -201,6 +201,50 @@ sealed unsafe class Hooked : IDetours
     public uint shaped(FnShape* F) => (uint)F->@params.len;
 }
 
+sealed class Sized : IGrower
+{
+    public uint size() => 5;
+
+    public Grower grown(uint by) => throw new SkryException<Gone>(Gone.Missing);
+}
+
+sealed class Until(Action drop) : IOwned
+{
+    public void Dispose() => drop();
+}
+
+sealed unsafe class Borrower : IBorrows
+{
+    public bool refuses;
+    public uint dropped;
+    public string name = "";
+    public Grower it;
+
+    public Owned use(Grower it, string name, Grower other)
+    {
+        this.it = it;
+        this.name = name;
+        return refuses || !other.IsNull ? default : Owned.From(new Until(() => dropped++));
+    }
+
+    public Owned tryUse(Grower it) => throw new SkryException<Gone>(Gone.Missing);
+}
+
+sealed unsafe class CellBorrower : IBorrow<Cell>
+{
+    public Owned use(Quieter<Cell> it)
+    {
+        it.start(new Cell { wide = 4 });
+        return Owned.From(new Until(() => { }));
+    }
+
+    public void heard(Borrow_fn1pc_Tvoid<Cell> by)
+    {
+        by.Call(new Cell { wide = 6 });
+        by.Drop();
+    }
+}
+
 /// Only gets the type.
 sealed unsafe class Sells : IStore
 {
@@ -562,24 +606,18 @@ static unsafe class Test
         Check(cells.find(0)?.wide == 1 && cells.find(4) == null && Misses(() => cells.find(5)), "find");
         Check(cells.first(default).wide == 1 && cells.first(new Cell { wide = 8 }).wide == 8, "first");
         ulong sum = 0, written = 0;
-        var visit = Cells_fn2u32opc_Tbool<Cell>.To((at, x) =>
+        Check(cells.each((at, x) =>
         {
             sum += x.value.wide;
             return at != 4;
-        });
-        Check(cells.each(visit) == 4 && sum == 8 + (1ul << 40), "each");
-        visit.Free();
-        var read = Cells_fn2u32p_Tbool<Cell>.To(at => new Cell { wide = at, narrow = 9 });
-        var write = Cells_fn2u32pc_TrGone_void<Cell>.Owned((at, x) =>
+        }) == 4 && sum == 8 + (1ul << 40), "each");
+        cells.map(at => new Cell { wide = at, narrow = 9 }, (at, x) =>
         {
             written = at + x.wide;
             return 0;
         });
-        cells.map(read, write);
         Check(sells.of.read.value.narrow == 9 && written == 5, "map");
-        write.Drop();
-        cells.map(read, default);
-        read.Free();
+        cells.map(at => new Cell { wide = at, narrow = 9 }, null);
         Check(cells.all().AsSpan()[1].narrow == 5, "all");
         Check(store.same(Suit.hearts, default) == Suit.hearts && store.same(new Cell { wide = 1 }, new Cell { wide = 2 }).wide == 2, "same");
         Check(store.called(Suit.clubs) == "Objects.Suit", "called");
@@ -587,9 +625,7 @@ static unsafe class Test
         var pairs = store.pairs<Cell, Suit>();
         Check(store.pairs<Pair, Cell>().IsNull && pairs.swap(new Cell { wide = 7 }, Suit.hearts) == null, "pairs");
         ulong at = 0;
-        var pair = Both_fn2pc_Ofopc_Vvoid<Cell, Suit>.To((key, value) => at = value.value == Suit.hearts ? key.wide : 0);
-        pairs.each(pair);
-        pair.Free();
+        pairs.each((key, value) => at = value.value == Suit.hearts ? key.wide : 0);
         Check(at == 7 && pairs.swap(default, default) == Suit.hearts, "pair");
         Both<Cell, Suit>.From(sells.last).Free();
         Cells<Cell>.From(sells.of).Free();
@@ -601,22 +637,88 @@ static unsafe class Test
         var hooked = new Hooked();
         var detours = Detours.From(hooked);
         uint seen = 0;
-        var detour = Fn_1u32bool.To(code =>
+        Handler detour = code =>
         {
             seen = code;
             return code == 7;
-        });
-        var at = (void*)0x1230;
+        };
+        var at = (delegate* unmanaged[Cdecl]<uint, bool>)&IsNine;
         var got = detours.add(at, detour);
-        Check((void*)got.original == at && got.on && hooked.gave && seen == 7, "add");
+        Check(got.original(9) && !got.original(8) && got.on && hooked.gave && seen == 7, "add");
+        Check(ReferenceEquals(got.original, got.original), "original made once");
         Check(Misses(() => detours.add(null, detour)), "missing");
-        var filled = new Detour_fn0void();
-        detours.fill<Fn_1u32bool>(at, &filled);
-        Check((void*)filled.original == at && filled.on, "fill");
-        Check(Misses(() => detours.fill<Fn_1u32bool>(null, null)), "fill missing");
-        Check(detours.shaped<Fn_1u32bool>() == 1 && detours.shaped<Skry.Fn_0void>() == 0 && detours.shaped<Fn_3u32f64Pairu64>() == 3, "shaped");
-        detour.Free();
+        var filled = new Detour<Handler>();
+        detours.fill(at, filled);
+        GC.Collect();
+        Check(filled.original(9) && filled.on, "fill");
+        filled.on = false;
+        Check(!filled.on, "a field's set in place");
+        Check(Misses(() => detours.fill<Handler>(null, null!)), "fill missing");
+        Check(detours.shaped<Handler>() == 1 && detours.shaped<Nothing>() == 0 && detours.shaped<Sum>() == 3, "shaped");
         detours.Free();
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static bool IsNine(uint code) => code == 9;
+
+    /// Objects given for as long as what's given back.
+    static void Lent()
+    {
+        var borrower = new Borrower();
+        var borrows = Borrows.From(borrower);
+        var first = Lend(borrows);
+        GC.Collect();
+        Check(first.what.IsAlive && borrower.name == "it's" && borrower.it.size() == 5, "lent");
+        first.until.Dispose();
+        Collect();
+        Check(!first.what.IsAlive && borrower.dropped == 1, "let go once it's dropped");
+
+        borrower.refuses = true;
+        var refused = Lend(borrows);
+        Collect();
+        Check(refused.until.IsNull && !refused.what.IsAlive, "let go as it's refused");
+        var thrown = LendFailing(borrows);
+        Collect();
+        Check(!thrown.IsAlive, "let go as it fails");
+        borrows.Free();
+
+        var cells = Borrow<Cell>.From(new CellBorrower());
+        var starts = new Starts();
+        var until = cells.use(starts);
+        until.Dispose();
+        ulong heard = 0;
+        cells.heard(x => heard = x.wide);
+        Check(starts.wide == 4 && heard == 6, "generic ones");
+        cells.Free();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static (WeakReference what, Owned until) Lend(Borrows borrows)
+    {
+        var it = new Sized();
+        return (new WeakReference(it), borrows.use(it, "it's", null));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static WeakReference LendFailing(Borrows borrows)
+    {
+        var it = new Sized();
+        Check(Misses(() => borrows.tryUse(it)), "tryUse");
+        return new WeakReference(it);
+    }
+
+    static void Collect()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
+    static void Texts()
+    {
+        Str a = "héllo", b = string.Concat("hé", "llo"), none = (string?)null, empty = "";
+        Check(a.ToString() == "héllo" && a.len == 6 && a.ptr == b.ptr, "text from a string");
+        Check(none.IsNull && !empty.IsNull && empty.len == 0, "no text and empty text");
     }
 
     /// Whether `call` throws `Gone.Missing`.
@@ -668,11 +770,8 @@ static unsafe class Test
         var source = feed.numbers();
         var n = 0u;
         Check(source.next(&n) && n == 2 && source.left() == 2, "generic trait");
-        Source_fn1pc_Tbool<uint>.Body sevens = code => code == 7;
-        var visit = Source_fn1pc_Tbool<uint>.To(sevens);
-        Check(source.each(visit) == 1 && source.left() == 1, "generic trait's fn value");
-        Check(source.eachFor<Pair>(visit) == 1 && source.eachFor<Pair>(default) == 100, "generic function's fn value on a generic trait");
-        visit.Free();
+        Check(source.each(code => code == 7) == 1 && source.left() == 1, "generic trait's fn value");
+        Check(source.eachFor<Pair>(code => code == 7) == 1 && source.eachFor<Pair>(default) == 100, "generic function's fn value on a generic trait");
         source.drop();
         Check(numbers.countdown.dropped && feed.pairs().IsNull, "generic trait dropped");
         feed.Free();
@@ -727,6 +826,8 @@ static unsafe class Test
         var keeps = new Keeps();
         Generics();
         Hooks();
+        Lent();
+        Texts();
         var shelf = Shelf.From(keeps);
         var one = Solid.From(new Cube());
         Check(shelf.put(one, 4) && keeps.of.name.ToString() == "Objects.Solid", "put");
