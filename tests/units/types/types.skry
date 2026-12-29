@@ -13,6 +13,7 @@ struct Text { s: string, n: u8 }
 struct Grid { cells: [4][3]u8, rows: *[3]u8 }
 
 [Size(0x40)] struct Unit { [Offset(0x10)] hp: u32, mp: u32 }
+extend struct Unit { [Offset(0x30)] speed: f32, [Offset(0)] state: u64 }
 [Pack(1)] struct Packed { a: u8, b: u32 }
 [Size(12)] union Loose { items: [3]u32, wide: u64, at: *u8 }
 struct HasLoose { loose: Loose, last: u8 }

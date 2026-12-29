@@ -119,6 +119,9 @@ pub const Container = struct {
     /// `extern struct X;`, filled by another declaration of its name, like one a program's types are reflected into.
     external: bool = false,
 
+    /// `extend struct X { ... }`, more of a struct declared elsewhere in its library.
+    extends: bool = false,
+
     pub const Keyword = enum { struct_, bitfield, union_ };
 };
 

@@ -77,6 +77,8 @@ fn anyShared(items: []const Ast.Item, around: Unit.Visibility) bool {
             } else visibility = its;
         },
         .use, .define, .targets, .code, .field => {},
+        // Who sees it is up to its struct, which can be in another file
+        .container => |x| if (x.extends or (item.visibility orelse visibility) != .private) return true,
         else => if ((item.visibility orelse visibility) != .private) return true,
     };
     return false;
@@ -122,6 +124,7 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
     try c.pending.ensureUnusedCapacity(arena, count);
     try c.decls.ensureUnusedCapacity(arena, count);
     for (asts, 0..) |ast, i| try c.collectFile(@intCast(i), ast.?);
+    for (c.extends.items) |x| try c.extend(x);
     for (c.pending.items, c.decls.items) |p, d| if (Checker.isExtern(p.item)) try c.fail(p.file, d.source.at, "{s} is extern, and no declaration of its name fills it", .{d.name});
     if (diagnostics.items.len > 0) return error.CheckFailed;
     // Inline types get added while this runs
@@ -223,6 +226,9 @@ pub const Pending = struct {
 
 const Tagged = struct { item: *const Ast.Item, file: u32, scope: Scope };
 
+/// An `extend`, and the scope of what's in it once its struct is found.
+const Extend = struct { item: *const Ast.Item, file: u32, scope: Scope };
+
 /// Where names are looked up: the namespaces around, then each `use`.
 pub const Scope = struct {
     path: []const []const u8,
@@ -238,6 +244,9 @@ pub const Scope = struct {
 
     /// What generic parameters stand for here.
     env: []const generics.Binding = &.{},
+
+    /// The struct an `extend` is of, where names are looked up first.
+    of: ?Ast.Path = null,
 };
 
 /// A namespace block, or a whole file.
@@ -299,6 +308,14 @@ pub const Checker = struct {
 
     /// Where each target set is written.
     tagged: std.ArrayList(Tagged) = .empty,
+
+    extends: std.ArrayList(Extend) = .empty,
+
+    /// Each extended struct's `extend`s.
+    extended: std.AutoHashMapUnmanaged(Unit.DeclId, std.ArrayList(Extend)) = .empty,
+
+    /// How many of an extended struct's fields it declares itself. They come first.
+    declared: std.AutoHashMapUnmanaged(Unit.DeclId, usize) = .empty,
 
     variants: []const Unit.Variant = &.{},
     defines: []const []const u8 = &.{},
@@ -371,6 +388,10 @@ pub const Checker = struct {
             .code => if (!c.inputs[file].outside) try c.namespaces.items[at].code.append(c.a, item),
             .field => try c.fail(file, item.at, "fields can only go in a struct, union or bitfield", .{}),
             else => {
+                if (item.kind == .container and item.kind.container.extends) {
+                    try c.extends.append(c.a, .{ .item = item, .file = file, .scope = scope.* });
+                    continue;
+                }
                 const name = itemName(item) orelse continue;
                 try c.inLibrary(file, scope.path, name, item.at);
                 var its = scope.*;
@@ -409,9 +430,40 @@ pub const Checker = struct {
         }
     }
 
-    /// A struct's or opaque's members as declarations. Its functions take it as `this`, unless they're static.
+    /// Finds the struct `x` extends, and collects what it adds.
+    fn extend(c: *Checker, x: Extend) Error!void {
+        const written = x.item.kind.container;
+        const at = x.item.at;
+        var scope = x.scope;
+        // Any struct it sees will do
+        scope.visibility = .private;
+        const id = if (c.inputs[x.file].outside)
+            // Its own check says what's wrong with it
+            try values.quietly(c, x.file, scope, at, written.name) orelse return
+        else
+            try c.lookup(x.file, scope, at, written.name) orelse return;
+        const d = c.decls.items[@backingInt(id)];
+        const p = c.pending.items[@backingInt(id)];
+        if (p.item == .imported) return c.fail(x.file, at, "{s} is another library's, so it can't be extended here", .{d.name});
+        if (p.item != .item or p.item.item.kind != .container or p.item.item.kind.container.keyword != .struct_) return c.fail(x.file, at, "{s} isn't a struct, so it can't be extended", .{d.name});
+        if (p.item.item.kind.container.generics.len > 0) return c.fail(x.file, at, "{s} is generic, so it can't be extended", .{d.name});
+        scope.visibility = d.visibility;
+        scope.of = p.scope.path;
+        scope.only = try targets.both(c, p.scope.only, scope.only);
+        const got = try c.extended.getOrPut(c.a, id);
+        if (!got.found_existing) got.value_ptr.* = .empty;
+        try got.value_ptr.append(c.a, .{ .item = x.item, .file = x.file, .scope = scope });
+        try c.collectInside(x.file, scope, x.item, id, written.members);
+    }
+
+    /// A struct's or opaque's members as declarations.
     fn collectMembers(c: *Checker, file: u32, scope: Scope, item: *const Ast.Item, name: Ast.Path, of: Unit.DeclId, members: []const Ast.Item) Error!void {
         const inside: Scope = .{ .path = try join(c.a, scope.path, name), .uses = scope.uses, .only = scope.only, .visibility = scope.visibility, .table = scope.table };
+        try c.collectInside(file, inside, item, of, members);
+    }
+
+    /// Its functions take it as `this`, unless they're static.
+    fn collectInside(c: *Checker, file: u32, inside: Scope, item: *const Ast.Item, of: Unit.DeclId, members: []const Ast.Item) Error!void {
         const is_opaque = item.kind == .opaque_;
         const has_functions = is_opaque or item.kind.container.keyword == .struct_;
         const generic = !is_opaque and item.kind.container.generics.len > 0;
@@ -509,7 +561,7 @@ pub const Checker = struct {
     }
 
     fn add(c: *Checker, item: Pending.Item, file: u32, scope: Scope, name: Ast.Path, at: u32) Error!Unit.DeclId {
-        return c.addAs(try std.mem.join(c.a, ".", try join(c.a, scope.path, name)), item, file, scope, name, at, null);
+        return c.addAs(try dotted(c.a, scope.of orelse scope.path, name), item, file, scope, name, at, null);
     }
 
     /// What `addFilling` did with a declaration whose name was taken.
@@ -1049,10 +1101,66 @@ pub const Checker = struct {
     fn container(c: *Checker, outer: Pending, x: *const Ast.Container) Error!Unit.Decl.Kind {
         const p = try generics.enter(c, outer, x.generics);
         const base = if (x.base) |b| try c.typeOf(p, b, null) else null;
+        const more: []const Extend = if (c.extended.get(c.current)) |list| list.items else &.{};
+        var all: []const Ast.Item = x.members;
+        for (more) |e| all = try std.mem.concat(c.a, Ast.Item, &.{ all, e.item.kind.container.members });
         const big = x.keyword != .bitfield and c.attributeNamed(c.declAttributes(), "Skry.BigEndian") != null;
         if (big and x.keyword == .union_ and base != null) try c.fail(p.file, c.decls.items[@backingInt(c.current)].source.at, "a tagged union can't be big endian", .{});
         var fields: std.ArrayList(Unit.Field) = .empty;
-        for (x.members) |m| {
+        try c.lowerFields(p, x, base, big, x.members, all, c.here(), &fields);
+        if (more.len > 0) {
+            const count = fields.items.len;
+            try c.declared.put(c.a, c.current, count);
+            for (more) |e| {
+                var q = p;
+                q.file = e.file;
+                q.scope = e.scope;
+                try c.lowerFields(q, x, base, big, e.item.kind.container.members, all, try targets.both(c, c.here(), e.scope.only), &fields);
+            }
+            try c.checkAdded(fields.items, count);
+        }
+        for (fields.items) |f| {
+            const t = f.type orelse continue;
+            const n = switch (c.types.items[@backingInt(t)]) {
+                .array => |arr| arr.count orelse continue,
+                else => continue,
+            };
+            for (fields.items) |s| if (std.mem.eql(u8, s.name, n)) switch (c.resolved(try c.littleOf(s.type orelse continue))) {
+                .int, .usize => {},
+                else => try c.fail(f.source.file, f.source.at, "{s} uses {s} as its length, but that isn't a whole number", .{ f.name, n }),
+            };
+        }
+        const lowered: Unit.Container = .{ .base = base, .fields = fields.items };
+        return switch (x.keyword) {
+            .struct_ => .{ .@"struct" = lowered },
+            .union_ => .{ .@"union" = lowered },
+            .bitfield => .{ .bitfield = lowered },
+        };
+    }
+
+    /// Checks what `extend`s add to the current struct, whose own `count` fields come first.
+    fn checkAdded(c: *Checker, fields: []const Unit.Field, count: usize) Error!void {
+        const d = c.decls.items[@backingInt(c.current)];
+        for (fields[count..], count..) |f, i| {
+            if (c.attributeNamed(f.attributes, "Skry.Offset") == null) try c.fail(f.source.file, f.source.at, "{s} needs an Offset, as {s} is laid out already", .{ f.name, d.name });
+            for (fields[0..i]) |g| if (std.mem.eql(u8, f.name, g.name) and targets.meet(f.only, g.only)) {
+                try c.fail(f.source.file, f.source.at, "{s} has a {s} already", .{ d.name, f.name });
+                break;
+            };
+        }
+        for (fields, 0..) |f, i| {
+            const full = try std.fmt.allocPrint(c.a, "{s}.{s}", .{ d.name, f.name });
+            const id = c.by_name.get(try c.nameKey(d.visibility, d.source.file, full)) orelse continue;
+            const p = c.pending.items[@backingInt(id)];
+            if (p.item != .item or (i < count and p.scope.of == null)) continue;
+            const at = if (i < count) c.decls.items[@backingInt(id)].source else f.source;
+            try c.fail(at.file, at.at, "{s} has a {s} already", .{ d.name, f.name });
+        }
+    }
+
+    /// Lowers `written`'s fields, which are on `around`. `all` has every member of the container.
+    fn lowerFields(c: *Checker, p: Pending, x: *const Ast.Container, base: ?Unit.TypeId, big: bool, written_: []const Ast.Item, all: []const Ast.Item, around: Unit.Variants, fields: *std.ArrayList(Unit.Field)) Error!void {
+        for (written_) |m| {
             if (m.kind != .field) continue;
             const f = m.kind.field;
             // Only a tag can say nothing's held
@@ -1061,7 +1169,7 @@ pub const Checker = struct {
                 continue;
             }
             if (f.bits != null) try c.fail(p.file, m.at, "write an inline bitfield like `name: bitfield: u32 {{ ... }}`", .{});
-            const lowered = try attributes.lower(c, p.file, p.scope, m.attributes, .field, c.here());
+            const lowered = try attributes.lower(c, p.file, p.scope, m.attributes, .field, around);
             for (lowered.list) |a| if (c.finds(a)) try c.fail(a.source.file, a.source.at, "only an opaque's field can be found, as {s}'s size is known", .{c.decls.items[@backingInt(c.current)].name});
             var only = lowered.only;
             // With an offset on only some variants, the field's only on those
@@ -1069,7 +1177,7 @@ pub const Checker = struct {
                 var keyed = try targets.none(c);
                 for (a.args) |arg| keyed = try targets.either(c, keyed, arg.when orelse break) else only = try targets.both(c, only, keyed);
             }
-            const written = if (f.type) |t| try c.fieldType(p, x, m.at, t, f.name) else null;
+            const written = if (f.type) |t| try c.fieldType(p, x.keyword, all, m.at, t, f.name) else null;
             const alone = c.attributeNamed(lowered.list, "Skry.BigEndian") != null;
             if (alone and x.keyword == .bitfield) try c.fail(p.file, m.at, "a bitfield's bits have no byte order, so put BigEndian on what has the bitfield", .{});
             const t = if (written != null and (alone or big)) try c.bigEndian(p.file, m.at, written.?, alone) else written;
@@ -1084,23 +1192,6 @@ pub const Checker = struct {
                 .attributes = lowered.list,
             });
         }
-        for (fields.items) |f| {
-            const t = f.type orelse continue;
-            const n = switch (c.types.items[@backingInt(t)]) {
-                .array => |arr| arr.count orelse continue,
-                else => continue,
-            };
-            for (fields.items) |s| if (std.mem.eql(u8, s.name, n)) switch (c.resolved(try c.littleOf(s.type orelse continue))) {
-                .int, .usize => {},
-                else => try c.fail(p.file, f.source.at, "{s} uses {s} as its length, but that isn't a whole number", .{ f.name, n }),
-            };
-        }
-        const lowered: Unit.Container = .{ .base = base, .fields = fields.items };
-        return switch (x.keyword) {
-            .struct_ => .{ .@"struct" = lowered },
-            .union_ => .{ .@"union" = lowered },
-            .bitfield => .{ .bitfield = lowered },
-        };
     }
 
     /// `t` as a big-endian file has it. `alone` if it's asked of just this field, so it has to change something.
@@ -1171,11 +1262,11 @@ pub const Checker = struct {
     }
 
     /// A field's type. `[count]T` can name a sibling field.
-    fn fieldType(c: *Checker, p: Pending, x: *const Ast.Container, at: u32, t: *const Ast.Type, field: []const u8) Error!Unit.TypeId {
+    fn fieldType(c: *Checker, p: Pending, keyword: Ast.Container.Keyword, members: []const Ast.Item, at: u32, t: *const Ast.Type, field: []const u8) Error!Unit.TypeId {
         if (t.kind == .array and t.kind.array.len.kind == .path and t.kind.array.len.kind.path.len == 1) {
             const n = t.kind.array.len.kind.path[0];
-            for (x.members) |m| if (m.kind == .field and std.mem.eql(u8, m.kind.field.name, n)) {
-                if (x.keyword != .struct_) try c.fail(p.file, at, "only a struct's array can use a field as its length", .{});
+            for (members) |m| if (m.kind == .field and std.mem.eql(u8, m.kind.field.name, n)) {
+                if (keyword != .struct_) try c.fail(p.file, at, "only a struct's array can use a field as its length", .{});
                 return c.intern(.{ .array = .{ .len = 0, .count = n, .child = try c.typeOf(p, t.kind.array.child, field) } });
             };
         }
@@ -1625,6 +1716,7 @@ pub const Checker = struct {
     }
 
     fn lookupIn(c: *Checker, names: *const std.hash_map.String(Unit.DeclId), none: []const u8, file: u32, scope: Scope, at: u32, path: Ast.Path) Error!?Unit.DeclId {
+        if (scope.of) |of| if (try c.inFile(names, file, try dotted(c.a, of, path))) |id| return try c.allowed(file, scope, at, id);
         var n = scope.path.len + 1;
         while (n > 0) {
             n -= 1;

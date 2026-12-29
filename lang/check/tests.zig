@@ -122,6 +122,114 @@ test "an extern declaration is filled by one of its name, in either order, keepi
     try fails("enum E;", "expected '{'");
 }
 
+test "an extend adds to a struct in another file, seeing what's around itself" {
+    const declared =
+        \\namespace Example.Render;
+        \\struct Thread { wrong: u8 }
+        \\/// Draws.
+        \\[Size(0x20)] struct Manager { [Offset(0x8)] views: u32, struct_: u32, [Export("a.dll")] fn draw() void; }
+    ;
+    const more =
+        \\namespace Example;
+        \\struct Thread { right: u32 }
+        \\extend struct Render.Manager {
+        \\    /// Which frame it is.
+        \\    [Offset(0x18)] frame: u32,
+        \\    [Offset(0)] thread: *Thread,
+        \\    [Offset(0x10)] flags: bitfield: u8 { [Bit(1)] isOn: bool },
+        \\    [Offset(0x1C)] rest: [most]u8,
+        \\    const most: u32 = 4;
+        \\    [Export("a.dll")] fn update(seconds: f32) void;
+        \\    [Export("a.dll")] static fn count() u32;
+        \\}
+    ;
+    const fixed = try std.mem.replaceOwned(u8, testing.allocator, more, "= 4;", "= 4,");
+    defer testing.allocator.free(fixed);
+    for ([_][2][2][]const u8{ .{ .{ "a.skry", declared }, .{ "b.skry", fixed } }, .{ .{ "b.skry", fixed }, .{ "a.skry", declared } } }) |files| {
+        var c = try okFiles(&files);
+        defer c.deinit();
+        const manager = c.decl("Example.Render.Manager");
+        try testing.expectEqualStrings("Draws.", manager.doc.?);
+        const fields = manager.kind.@"struct".fields;
+        try testing.expectEqual(6, fields.len);
+        try testing.expectEqualStrings("Which frame it is.", fields[2].doc.?);
+        try testing.expectEqualStrings("b.skry", c.unit.files[fields[2].source.file].path);
+        try testing.expectEqual(c.unit.find("Example.Thread").?, c.typeOf(c.typeOf(fields[3].type.?).pointer.child).decl);
+        try testing.expectEqual(4, c.typeOf(fields[5].type.?).array.len);
+        const placed = manager.layout[0].?;
+        try testing.expectEqual(0x20, placed.size);
+        for (placed.fields, [_]u64{ 0, 8, 0xC, 0x10, 0x18, 0x1C }) |f, offset| try testing.expectEqual(offset, f.offset);
+        const update = c.decl("Example.Render.Manager.update");
+        try testing.expectEqual(c.unit.find("Example.Render.Manager").?, update.owner.?);
+        try testing.expectEqualStrings("this", update.kind.function.signature.params[0].name);
+        const count = c.decl("Example.Render.Manager.count");
+        try testing.expectEqual(update.owner.?, count.owner.?);
+        try testing.expectEqual(0, count.kind.function.signature.params.len);
+        try testing.expect(c.unit.find("Example.Render.Manager.flags") != null);
+    }
+}
+
+test "an extended struct is the same as one with it all written in it" {
+    var whole = try ok("[Size(16)] struct S { a: u32, [Offset(8)] b: u64, [Export(\"a.dll\")] fn f(x: u32) void; }");
+    defer whole.deinit();
+    var parts = try ok("extend struct S { [Offset(8)] b: u64 }\nextend struct S { [Export(\"a.dll\")] fn f(x: u32) void; }\n[Size(16)] struct S { a: u32 }");
+    defer parts.deinit();
+    for ([_][]const u8{ "S", "S.f" }) |name| try testing.expectEqual(whole.decl(name).hash, parts.decl(name).hash);
+}
+
+test "an extend on some targets, and of an internal or private struct" {
+    var c = try ok(
+        \\targets Game { V1, V2, V3 }
+        \\namespace N;
+        \\[Size(16)] internal struct S { a: u32 }
+        \\[Size(8)] private struct P { a: u32 }
+        \\extend struct P { [Offset(4)] b: u32, [Export("a.dll")] fn f() void; }
+        \\[Only(V2..)] namespace Later { extend struct S { [Offset(8)] b: u32, [Export("a.dll")] fn f() void; } }
+        \\extend struct S { [Offset(V1: 8)] b: u64 }
+    );
+    defer c.deinit();
+    const s = c.decl("N.S");
+    try testing.expectEqual(3, s.kind.@"struct".fields.len);
+    for (c.unit.variants, s.layout, 0..) |_, layout, v| {
+        const first = c.unit.targets[0].tags.len > 0 and !c.decl("N.S.f").only.contains(v);
+        try testing.expectEqual(2, layout.?.fields.len);
+        try testing.expectEqual(if (first) @as(u64, 8) else 4, layout.?.fields[1].size);
+    }
+    try testing.expectEqual(.internal, c.decl("N.S.f").visibility);
+    try testing.expectEqual(.private, c.decl("N.P.f").visibility);
+}
+
+test "an extend can't clash, move anything or reach another library" {
+    const s = "[Size(16)] struct S { a: u32, const top: u32 = 1, [Export(\"a.dll\")] fn f() void; }\n";
+    try fails(s ++ "extend struct S { b: u32 }", "b needs an Offset, as S is laid out already");
+    try fails(s ++ "extend struct S { [Offset(2)] b: u32 }", "b at 0x2 overlaps a at 0x0");
+    try fails(s ++ "extend struct S { [Offset(4)] b: u32 }\nextend struct S { [Offset(4)] c: u32 }", "c at 0x4 overlaps b at 0x4");
+    try fails(s ++ "extend struct S { [Offset(14)] b: u32 }", "b ends at 0x12, but S is 0x10 long");
+    try fails(s ++ "extend struct S { [Offset(8)] a: u32 }", "S has a a already");
+    try fails(s ++ "extend struct S { [Offset(8)] f: u32 }", "S has a f already");
+    try fails(s ++ "extend struct S { [Offset(8)] top: u32 }", "S has a top already");
+    try fails(s ++ "extend struct S { [Export(\"a.dll\")] fn a() void; }", "S has a a already");
+    try fails(s ++ "extend struct S { [Export(\"a.dll\")] fn f() void; }", "S.f is declared twice");
+    try fails("struct S { a: u32, [Offset(16)] b: u32 }\nextend struct S { [Offset(8)] c: *u32 }\ntargets T { V: x64 }", "makes it 0x18 long");
+    try fails("struct B { a: u32, [Offset(12)] b: u32 }\n[Size(32)] struct S: B {}\nextend struct S { [Offset(4)] c: u32 }", "c at 0x4 is in S's base, which is 0x10 long");
+    try fails("extend struct Gone { [Offset(0)] a: u32 }", "nothing's named Gone");
+    try fails("union U { a: u32 }\nextend struct U { [Offset(0)] b: u32 }", "U isn't a struct");
+    try fails("struct G<T> { a: T }\nextend struct G { [Offset(0)] b: u32 }", "G is generic");
+    try fails("extend struct Skry.Done { [Offset(0)] b: u32 }", "another library's");
+}
+
+test "an extend in a private file is shared, unless its struct is private to it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const shared: check.Input = .{ .path = "a.skry", .source = "[Size(8)] struct S { a: u32 }" };
+    const mine: check.Input = .{ .path = "b.wrs", .private = true, .outside = true, .source = "[Size(8)] struct P { a: u32 }\nextend struct P { [Offset(4)] b: u32 }\nextend struct S { [Offset(4)] b: u32 }" };
+    try testing.expect(try check.hasShared(a, mine));
+    const unit = (try several(a, &.{ shared, mine })).unit;
+    try testing.expectEqual(2, unit.decl(unit.find("S").?).kind.@"struct".fields.len);
+    try testing.expectEqual(null, unit.find("P"));
+}
+
 test "types are interned, and pointers keep what they are" {
     var c = try ok("struct P { a: *const u8, b: *const u8, c: [*]u8, d: ?*volatile u8, e: ?*fn(x: i32, ...) void }");
     defer c.deinit();
@@ -1672,6 +1780,7 @@ test "half typed text is refused, not crashed on" {
         \\struct S: V { const top: u32 = 3, k: K = K.b, inside: struct { u: u8 }, either: union { i: u32, f: f32 }, len: u32, more: *S, [Offset(0x30)] items: [len]V }
         \\union T: K { a: u32, b: V, c }
         \\bitfield B: u32 { on: bool, level: u8: 3, [Bit(12)] k: K: 3 }
+        \\extend struct S { [Offset(0x38)] added: u32, fn g() void; }
         \\opaque O;
         \\type Id: u32;
         \\type F = fn(a: u32, b: ?*O) bool;

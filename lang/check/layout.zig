@@ -217,7 +217,7 @@ const Layouter = struct {
             .waiting => {},
         }
         state.* = .visiting;
-        const lay = try l.layout(d.*, p) orelse {
+        const lay = try l.layout(id, p) orelse {
             l.states[at_v] = .failed;
             return null;
         };
@@ -226,9 +226,10 @@ const Layouter = struct {
         return .{ .size = lay.size, .alignment = lay.alignment };
     }
 
-    fn layout(l: *Layouter, d: Unit.Decl, p: Where) Error!?Unit.Layout {
+    fn layout(l: *Layouter, id: Unit.DeclId, p: Where) Error!?Unit.Layout {
+        const d = l.decl(id).*;
         return switch (d.kind) {
-            .@"struct" => |x| l.structLayout(d, x, p),
+            .@"struct" => |x| l.structLayout(d, x, l.c.declared.get(id) orelse x.fields.len, p),
             .@"union" => |x| l.unionLayout(d, x, p),
             .bitfield => |x| l.bitfieldLayout(d, x, p),
             .@"enum" => |e| l.plain(try l.memOf(e.backing, p, d.source)),
@@ -256,7 +257,8 @@ const Layouter = struct {
         return .{ .size = m.size, .alignment = m.alignment };
     }
 
-    fn structLayout(l: *Layouter, d: Unit.Decl, x: Unit.Container, p: Where) Error!?Unit.Layout {
+    /// Fields from `declared` on are from `extend`s, which can't change its size.
+    fn structLayout(l: *Layouter, d: Unit.Decl, x: Unit.Container, declared: usize, p: Where) Error!?Unit.Layout {
         var placed: std.ArrayList(Unit.Placed) = .empty;
         var cursor: u64 = 0;
         var end: u64 = 0;
@@ -272,8 +274,11 @@ const Layouter = struct {
         } else {
             ok = false;
         };
-        const last = lastOn(x.fields, p);
+        const last = lastOn(x.fields[0..declared], p);
+        const base_end = end;
+        var before: ?Mem = null;
         for (x.fields, 0..) |f, i| {
+            if (i == declared) before = try l.whole(d, p, if (placed.items.len == 0 and x.base == null) 1 else end, max_align) orelse return null;
             if (!p.contains(f.only)) continue;
             const fm = try l.memOf(f.type.?, p, f.source) orelse {
                 ok = false;
@@ -294,6 +299,15 @@ const Layouter = struct {
                 ok = false;
                 break;
             };
+            if (before) |w| {
+                if (fm.size > 0 and off < base_end) {
+                    try l.fail(f.source, "{s} at 0x{x} is in {s}'s base, which is 0x{x} long", .{ f.name, off, d.name, base_end });
+                    ok = false;
+                } else if (off + fm.size > w.size) {
+                    try l.fail(f.source, "{s} ends at 0x{x}, but {s} is 0x{x} long", .{ f.name, off + fm.size, d.name, w.size });
+                    ok = false;
+                }
+            }
             // A counted array is past the end, so its alignment doesn't matter
             if (l.typeOf(f.type.?) == .array and l.typeOf(f.type.?).array.count != null) {
                 try placed.append(l.c.a, .{ .field = @intCast(i), .offset = off, .size = 0, .alignment = 1, .natural = 1 });
@@ -311,6 +325,10 @@ const Layouter = struct {
         // Even an empty struct takes a byte, as in C++ and C#
         if (placed.items.len == 0 and x.base == null) end = 1;
         const w = try l.whole(d, p, end, max_align) orelse return null;
+        if (before) |b| if (w.size != b.size) {
+            try l.fail(x.fields[declared].source, "what's added to {s} makes it 0x{x} long, not 0x{x}", .{ d.name, w.size, b.size });
+            return null;
+        };
         for (placed.items) |*o| o.alignment = @min(o.alignment, w.alignment);
         std.mem.sort(Unit.Placed, placed.items, {}, byOffset);
         return .{ .size = w.size, .alignment = w.alignment, .fields = placed.items };

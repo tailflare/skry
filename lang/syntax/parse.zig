@@ -205,6 +205,10 @@ const Parser = struct {
             const word = p.tok.start;
             const visibility: ?Ast.Visibility = if (p.eatWord("public")) .public else if (p.eatWord("internal")) .internal else if (p.eatWord("private")) .private else null;
             const kind = try p.item();
+            if (kind == .container and kind.container.extends) {
+                if (visibility != null) return p.fail(word, "an extend is seen by what sees its struct, so it can't be public, internal or private", .{});
+                if (!h.empty()) return p.fail(h.at, "a struct's doc and attributes go where it's declared, not on an extend", .{});
+            }
             if (visibility != null) switch (kind) {
                 .use, .define, .targets, .code => return p.fail(word, "public, internal and private can only go on a declaration or a namespace", .{}),
                 else => {},
@@ -253,6 +257,7 @@ const Parser = struct {
         }
         if (is(word, "targets")) return p.targets();
         if (is(word, "extern")) return p.external();
+        if (is(word, "extend")) return p.extension();
         if (is(word, "define")) {
             const n = try p.name();
             _ = try p.expect(.semicolon, "';'");
@@ -546,6 +551,12 @@ const Parser = struct {
             .union_ => .{ .container = .{ .keyword = .union_, .name = n, .members = &.{}, .external = true } },
             .enum_ => .{ .enumeration = .{ .keyword = .enum_, .name = n, .members = &.{}, .external = true } },
         };
+    }
+
+    /// `extend struct X { ... }`.
+    fn extension(p: *Parser) Error!Ast.Kind {
+        if (!p.eatWord("struct")) return p.fail(p.tok.start, "only a struct can be extended, like `extend struct X {{ ... }}`", .{});
+        return .{ .container = .{ .keyword = .struct_, .name = try p.path(), .members = try p.members(), .extends = true } };
     }
 
     fn enumeration(p: *Parser, keyword: @FieldType(Ast.Enumeration, "keyword")) Error!Ast.Kind {
@@ -904,4 +915,17 @@ test "a struct without a body is an empty one, and an extern one is filled by an
     try testing.expect(!ast.items[0].kind.container.external);
     try testing.expect(ast.items[1].kind.container.external);
     try testing.expect(ast.items[2].kind.enumeration.external);
+}
+
+test "an extend has only a name and members" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ast = try parseText(&arena, "extend struct A.B { [Offset(8)] x: u32, fn f() void; }\nstruct C { extend: u32 }");
+    const x = ast.items[0].kind.container;
+    try testing.expect(x.extends);
+    try testing.expectEqualStrings("B", x.name[1]);
+    try testing.expectEqual(2, x.members.len);
+    try testing.expect(!ast.items[1].kind.container.extends);
+    for ([_][]const u8{ "extend union A {}", "extend struct A;", "extend struct A: B {}", "public extend struct A {}", "/// Doc.\nextend struct A {}", "[Size(8)] extend struct A {}" }) |source|
+        try testing.expectError(error.ParseFailed, parse(arena.allocator(), source, null));
 }

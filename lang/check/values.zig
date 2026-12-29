@@ -153,7 +153,7 @@ fn named(c: *Checker, file: u32, scope: Scope, e: *const Ast.Expr) Error!Unit.Va
 }
 
 /// What `path` is, or null without reporting it.
-fn quietly(c: *Checker, file: u32, scope: Scope, at: u32, path: Ast.Path) Error!?Unit.DeclId {
+pub fn quietly(c: *Checker, file: u32, scope: Scope, at: u32, path: Ast.Path) Error!?Unit.DeclId {
     var probe: std.ArrayList(check.Diagnostic) = .empty;
     const saved = c.diagnostics;
     c.diagnostics = &probe;
