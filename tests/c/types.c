@@ -1,12 +1,15 @@
 /* Compiles the generated header, so its asserts hold, and uses a little of each kind of type. */
 
+#include <stddef.h>
 #include "types.h"
 
 _Static_assert(Example_Flags_busy == 0x101B, "a bitfield's constant is its number");
 _Static_assert(Example_Flags_enabled == 1, "an alias is its bit");
 _Static_assert(Example_Flags_top == 0xF000, "a mask is its number");
 
-_Static_assert(sizeof(Example_Header) == 48, "a big-endian struct is as big as another");
+// 32-bit Linux aligns a field of 8 bytes to 4
+struct wide_after_byte { char byte; uint64_t wide; };
+_Static_assert(sizeof(Example_Header) == (offsetof(struct wide_after_byte, wide) == 4 ? 44 : 48), "a big-endian struct is as big as another");
 
 int example_use(void) {
     Example_Flags flags = 0;
