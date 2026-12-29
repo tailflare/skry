@@ -643,9 +643,6 @@ pub const Trait = struct {
         /// The index of the function this is the async version of.
         async_of: ?u32 = null,
 
-        /// Its caller carries on where it ends up, as `[Parks(Moves)]` says. Its async version's too.
-        moves: bool = false,
-
         /// What it gives if whoever implements the trait leaves it out. No items for nothing.
         default: ?Value = null,
 

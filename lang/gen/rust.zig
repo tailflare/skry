@@ -1958,7 +1958,7 @@ const Gen = struct {
                 try out.print(g.a, "\n    pub fn {s}(&self) {{\n        if !self.table.is_null() {{\n            unsafe {{ {s} }}\n        }}\n    }}\n", .{ try g.member(m.name), call });
                 continue;
             }
-            const gives, const body_ = try g.callGives(m, m.signature.ret, call);
+            const gives, const body_ = try g.callGives(m.signature.ret, call);
             try out.print(g.a, "\n    pub fn {s}(&self{s}{s}){s} {{\n        unsafe {{ {s} }}\n    }}\n", .{ try g.member(m.name), if (ps.raw.len > 0) ", " else "", ps.idioms, gives, body_ });
         }
         try out.appendSlice(g.a, "}\n\n");
@@ -2001,10 +2001,8 @@ const Gen = struct {
         return g.print(" {{\n        {s}\n    }}", .{try g.fromAbi(t, x, .gives)});
     }
 
-    /// What a call to `m` gives, with its `->`, and `call` as that.
-    fn callGives(g: *Gen, m: Unit.Trait.Method, t: Unit.TypeId, call: []const u8) Error!struct { []const u8, []const u8 } {
-        if (m.moves and m.async_of != null)
-            return .{ try g.print(" -> {s}::Moving<{s}>", .{ g.skryCrate(), try g.ty(t) }), try g.print("{s}::Moving::new({s})", .{ g.skryCrate(), call }) };
+    /// What a call that gives `t` gives, with its `->`, and `call` as that.
+    fn callGives(g: *Gen, t: Unit.TypeId, call: []const u8) Error!struct { []const u8, []const u8 } {
         return .{ try g.idiomRet(t, ""), try g.fromAbi(t, call, .gives) };
     }
 
@@ -2045,7 +2043,7 @@ const Gen = struct {
         const gives, const body_ = if (shared.usesParam(g.u, asked.ret))
             .{ try g.ret(asked.ret), try g.print("::core::mem::transmute_copy(&{s})", .{call}) }
         else
-            try g.callGives(m, asked.ret, call);
+            try g.callGives(asked.ret, call);
         try out.print(g.a, "\n    pub fn {s}<{s}>(&self{s}){s} {{\n        unsafe {{ {s} }}\n    }}\n", .{ try g.member(m.name), types.items, decls.items, gives, body_ });
     }
 

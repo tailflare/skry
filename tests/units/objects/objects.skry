@@ -31,11 +31,11 @@ trait Feed { fn numbers() Source<u32>; fn pairs() Source<Pair>; }
 /// Async, so it gives a Skry.Promise, or a Skry.Done for nothing.
 trait Jobs { async fn count() u32; async fn finish() void; async fn pair() Pair; }
 
-/// Methods that say where their caller carries on.
-trait Movers {
-    [Parks(Moves)] fn hop() void;
-    [Parks(Moves)] fn step(by: u32) Gone!u32;
-    [Parks(Moves)] fn reach<T: struct>() Gone!void;
+/// Methods with an async version too.
+trait Parkers {
+    [Parks] fn hop() void;
+    [Parks] fn step(by: u32) Gone!u32;
+    [Parks] fn reach<T: struct>() Gone!void;
     [Parks] fn rest<T: struct>() Gone!void;
 }
 

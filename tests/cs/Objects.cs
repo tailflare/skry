@@ -329,38 +329,6 @@ sealed class Finishing : Skry.IDone
     public void Dispose() => dropped = true;
 }
 
-/// Settles on a thread of its own, once it's awaited.
-sealed class Hopping : Skry.IDone
-{
-    public volatile int thread;
-
-    public bool settled() => thread != 0;
-
-    public void take() { }
-
-    public void then(Skry.Fn_0void task, Skry.Queue where)
-    {
-        var there = new Thread(() =>
-        {
-            thread = Environment.CurrentManagedThreadId;
-            task.Call();
-            task.Drop();
-        });
-        there.Start();
-        there.Join();
-    }
-
-    public bool cancel() => false;
-
-    public void Dispose() { }
-}
-
-/// Sends what's awaited to other threads.
-sealed class Elsewhere : SynchronizationContext
-{
-    public override void Post(SendOrPostCallback d, object? state) => ThreadPool.QueueUserWorkItem(_ => d(state));
-}
-
 /// A promise that's already done, of `value`.
 sealed unsafe class Given<T> : Skry.IPromise<T> where T : unmanaged
 {
@@ -385,7 +353,7 @@ sealed unsafe class Given<T> : Skry.IPromise<T> where T : unmanaged
     public void Dispose() { }
 }
 
-sealed class Moved : IMovers
+sealed class Parked : IParkers
 {
     public void hopSync() { }
 
@@ -422,20 +390,9 @@ sealed class Working : IJobs
     public Task<Pair> pair() => Task.FromResult(new Pair { value = 6 });
 }
 
-/// Calls that carry on where they end up.
-static class Moves
+/// Awaits an `IParkers`'.
+static class Parks
 {
-    static async Task<bool> Hops()
-    {
-        SynchronizationContext.SetSynchronizationContext(new Elsewhere());
-        var hopping = new Hopping();
-        var moving = new Skry.Moving(Skry.Done.From(hopping));
-        await Task.Yield();
-        if (hopping.settled()) return false;
-        await moving;
-        return Environment.CurrentManagedThreadId == hopping.thread;
-    }
-
     static async Task<bool> Fails(Func<Task> call)
     {
         try { await call(); } catch (SkryException<Gone> e) { return e.Error == Gone.Missing; }
@@ -444,14 +401,13 @@ static class Moves
 
     public static async Task Run()
     {
-        Test.Check(await Hops(), "moved");
-        var movers = Movers.From(new Moved());
-        await movers.hop();
-        Test.Check(await movers.step(3) == 4, "a move's result");
-        Test.Check(await Fails(async () => await movers.step(0)), "a move's error");
-        Test.Check(await Fails(async () => await movers.reach<Cell>()), "a generic move's error");
-        Test.Check(await Fails(() => movers.rest<Cell>()), "a generic task's error");
-        movers.Free();
+        var parkers = Parkers.From(new Parked());
+        await parkers.hop();
+        Test.Check(await parkers.step(3) == 4, "a call's result");
+        Test.Check(await Fails(() => parkers.step(0)), "a call's error");
+        Test.Check(await Fails(() => parkers.reach<Cell>()), "a generic call's error");
+        Test.Check(await Fails(() => parkers.rest<Cell>()), "a generic task's error");
+        parkers.Free();
     }
 }
 
@@ -817,7 +773,7 @@ static unsafe class Test
         Typed.Run();
         Promises.Run();
         var was = SynchronizationContext.Current;
-        Moves.Run().Wait();
+        Parks.Run().Wait();
         SynchronizationContext.SetSynchronizationContext(was);
 
         Defaults();

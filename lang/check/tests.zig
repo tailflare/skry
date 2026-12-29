@@ -1203,10 +1203,6 @@ test "Parks: an async version comes after it" {
     try testing.expectEqual(null, fs[4].async_version);
     try fails("trait A { [Parks] fn f() void; fn fAsync() void; }", "fAsync is already the async version of f");
     try fails("trait A { [Parks] fn f() void; fn fSync() void; }", "fSync is already what waits for f in some languages");
-    try testing.expect(!fs[0].moves and !fs[1].moves);
-    var moving = try ok("trait Tasks { [Parks(Moves)] fn go() void; [Parks(Here)] fn stay() void; }");
-    defer moving.deinit();
-    for (moving.decl("Tasks").kind.trait.functions, [_]bool{ true, true, false, false }) |f, moves| try testing.expectEqual(moves, f.moves);
     try fails("trait A { [Parks] async fn f() void; }", "an async function can't have Parks. Without `async`, Parks adds its async version");
     try fails("[Virtual] trait A { [Parks] fn f() void; }", "Parks doesn't work in COM and Virtual traits");
 }

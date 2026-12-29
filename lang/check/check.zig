@@ -1419,7 +1419,6 @@ pub const Checker = struct {
                 if (c.isPromise(method.signature.ret)) try c.fail(parks.source.file, parks.source.at, "an async function can't have Parks. Without `async`, Parks adds its async version", .{});
                 const at_index: u32 = @intCast(functions.items.len - 1);
                 functions.items[at_index].async_version = at_index + 1;
-                functions.items[at_index].moves = parks.args[0].value.member == 1;
                 var version = functions.items[at_index];
                 version.async_version = null;
                 version.name = try std.fmt.allocPrint(c.a, "{s}Async", .{method.name});

@@ -2,7 +2,6 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::future::{Future, IntoFuture};
 use core::pin::Pin;
@@ -467,100 +466,6 @@ impl IntoFuture for Done {
     }
 }
 
-const WAITING: u8 = 0;
-const STARTING: u8 = 1;
-const STARTED: u8 = 2;
-const DROPPED: u8 = 3;
-
-/// What a `Moving` shares with whoever starts it.
-struct Move<P: Settles> {
-    p: P,
-    state: AtomicU8,
-    wakes: Arc<WakeSlot>,
-}
-
-trait Start: Send + Sync {
-    fn start(&self);
-}
-
-// Whoever made the promise says it can go to any thread
-unsafe impl<P: Settles> Send for Move<P> {}
-unsafe impl<P: Settles> Sync for Move<P> {}
-
-impl<P: Settles> Start for Move<P> {
-    fn start(&self) {
-        if self.state.compare_exchange(WAITING, STARTING, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            return;
-        }
-        self.p.then_wake(self.wakes.clone());
-        // Dropped while it started, which left cancelling it to here
-        if self.state.compare_exchange(STARTING, STARTED, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            self.p.cancel_now();
-        }
-    }
-}
-
-/// Starts once it's awaited, then carries on where it ends up. Dropping it early cancels it.
-#[must_use]
-pub struct Moving<P: Settles> {
-    shared: Arc<Move<P>>,
-    asked: bool,
-    finished: bool,
-}
-
-impl<P: Settles> Moving<P> {
-    pub fn new(p: P) -> Self {
-        Moving { shared: Arc::new(Move { p, state: AtomicU8::new(WAITING), wakes: WakeSlot::new() }), asked: false, finished: false }
-    }
-
-    fn finish(&mut self) -> Poll<P::Output> {
-        self.finished = true;
-        let out = self.shared.p.take_now();
-        self.shared.p.drop_now();
-        Poll::Ready(out)
-    }
-}
-
-impl<P: Settles + 'static> Future for Moving<P> {
-    type Output = P::Output;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<P::Output> {
-        let m = self.get_mut();
-        assert!(!m.finished, "polled after it finished");
-        if m.shared.p.settled() {
-            return m.finish();
-        }
-        m.shared.wakes.set(cx);
-        if !m.asked {
-            m.asked = true;
-            start_after(cx, m.shared.clone());
-            return Poll::Pending;
-        }
-        // It may have settled before the waker was saved
-        if m.shared.p.settled() {
-            return m.finish();
-        }
-        Poll::Pending
-    }
-}
-
-impl<P: Settles> Drop for Moving<P> {
-    fn drop(&mut self) {
-        if !self.finished && self.shared.state.swap(DROPPED, Ordering::AcqRel) != STARTING {
-            self.shared.p.cancel_now();
-        }
-    }
-}
-
-/// Starts `m` once this poll is over, as a frame can't go on elsewhere before. Another executor picks the thread itself.
-fn start_after(cx: &Context<'_>, m: Arc<dyn Start>) {
-    let waker = cx.waker();
-    if !core::ptr::eq(waker.vtable(), &WAKER) {
-        return m.start();
-    }
-    unsafe { (*(waker.data() as *const Head)).moves.with(|all| all.push(m)) };
-}
-
 const SETTLED: u8 = 1;
 const WAITER: u8 = 2;
 const CANCELLED: u8 = 4;
@@ -576,8 +481,6 @@ struct Head {
     refs: AtomicUsize,
     run: AtomicU8,
 
-    /// What to start once it's been polled.
-    moves: Locked<Vec<Arc<dyn Start>>>,
     drive: unsafe fn(*const Head),
     free: unsafe fn(*const Head),
 }
@@ -648,7 +551,6 @@ impl<T: Idiom, F: Future<Output = T::Value>> Frame<T, F> {
             head: Head {
                 refs: AtomicUsize::new(2),
                 run: AtomicU8::new(IDLE),
-                moves: Locked::new(Vec::new()),
                 drive: Self::drive_head,
                 free: Self::free_head,
             },
@@ -671,7 +573,6 @@ impl<T: Idiom, F: Future<Output = T::Value>> Frame<T, F> {
     }
 
     fn drive(&self) {
-        let mut moves = Vec::new();
         loop {
             self.head.run.store(RUNNING, Ordering::Release);
             let future = unsafe { &mut *self.future.get() };
@@ -687,12 +588,7 @@ impl<T: Idiom, F: Future<Output = T::Value>> Frame<T, F> {
                 *future = None;
                 return self.settle(Failure::default(), Some(T::from_value(v)));
             }
-            self.head.moves.with(|all| moves.append(all));
             if self.head.run.compare_exchange(RUNNING, IDLE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                // It can go on on another thread from here, and be freed
-                for m in moves {
-                    m.start();
-                }
                 return;
             }
         }
