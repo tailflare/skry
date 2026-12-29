@@ -66,6 +66,9 @@ pub fn int(c: *Checker, file: u32, scope: Scope, e: *const Ast.Expr) Error!?i128
 /// `e` as a value of type `t`.
 pub fn of(c: *Checker, file: u32, scope: Scope, e: *const Ast.Expr, t: Unit.TypeId) Error!Unit.Value {
     const bad: Unit.Value = .null;
+    // A big-endian number's is written as any other
+    const little = try c.littleOf(t);
+    if (little != t) return of(c, file, scope, e, little);
     if (c.resolved(t) == .name) return named(c, file, scope, e);
     if (e.kind == .path and !isName(c, t)) if (try constantNamed(c, file, scope, e, t)) |v| return v;
     switch (c.resolved(t)) {

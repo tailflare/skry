@@ -27,6 +27,20 @@ static int32_t sum(uint32_t count, ...) {
     return total;
 }
 
+/* Manager.range, as each platform's C++ makes it */
+#if defined(_WIN32)
+static Located_Range *SKRY_THISCALL range(Located_Manager *m, Located_Range *out, uint32_t by) {
+    out->lo = m->id;
+    out->hi = m->id + by;
+    return out;
+}
+#else
+static Located_Range range(Located_Manager *m, uint32_t by) {
+    Located_Range out = { m->id, m->id + by };
+    return out;
+}
+#endif
+
 static uint32_t data[4] = { 0, 7, 0, 0 };
 static Located_Manager manager = { 7 };
 static Located_Manager *current = &manager;
@@ -47,6 +61,10 @@ static uintptr_t by_sig(void *context, const char *name, const Located_Sig *wher
     if (!strcmp(where->pattern.ptr, "manager")) {
         CHECK(!strcmp(name, "Located.Manager.instance"));
         return (uintptr_t)current;
+    }
+    if (!strcmp(where->pattern.ptr, "range")) {
+        CHECK(!strcmp(name, "Located.Manager.range"));
+        return *slot = (uintptr_t)range;
     }
     *slot = 1;
     return 0;
@@ -122,6 +140,18 @@ int main(void) {
     CHECK(looked == 8);
     current = NULL;
     CHECK(Located_Manager_instance() == NULL);
+    CHECK(Located_Manager_range(&manager, 3).hi == 10);
+    Located_Lead lead = { .base = { 2 }, .rank = 1 };
+    CHECK(Located_Lead_range(&lead, 3).hi == 5);
+
+    /* A big-endian file */
+    static const union { uint8_t bytes[10]; float aligned; } file = { { 0x3F, 0xC0, 0, 0, 0, 2, 1, 0, 0, 7 } };
+    const Located_Records *records = (const Located_Records *)&file;
+    CHECK(Skry_Big_f32_get(records->scale) == 1.5f && Skry_Big_u16_get(records->count) == 2);
+    CHECK(Skry_Big_u16_get(Located_Records_items(records)[0]) == 256 && Skry_Big_u16_get(Located_Records_items(records)[1]) == 7);
+    CHECK(memcmp(&Located_written, &file, 6) == 0);
+    Skry_Big_u16 seven = Skry_Big_u16_of(7);
+    CHECK(memcmp(&seven, file.bytes + 8, 2) == 0);
     CHECK(Located_Missing_instance_find() == NULL && Located_Missing_instance() == NULL);
 
     CHECK(Located_sum(3, 1, 2, 3) == 6);

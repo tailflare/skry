@@ -370,6 +370,14 @@ const skry_file =
     \\        }
     \\
     \\        /// A slot for an address. Never moves.
+    \\        /// `x`'s bytes the other way round, as another type of its size.
+    \\        public static To Reversed<From, To>(From x) where From : unmanaged where To : unmanaged => sizeof(From) switch
+    \\        {
+    \\            2 => Unsafe.BitCast<ushort, To>(global::System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(Unsafe.BitCast<From, ushort>(x))),
+    \\            4 => Unsafe.BitCast<uint, To>(global::System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(Unsafe.BitCast<From, uint>(x))),
+    \\            _ => Unsafe.BitCast<ulong, To>(global::System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(Unsafe.BitCast<From, ulong>(x))),
+    \\        };
+    \\
     \\        public static nint* Slot() => (nint*)NativeMemory.AllocZeroed((nuint)sizeof(nint));
     \\
     \\        /// Finds `symbol` in `library` and saves it in `slot`. 0 if it isn't there.
@@ -2503,8 +2511,8 @@ const Gen = struct {
                     if (shared.counted(g.u, f)) |arr| {
                         // `[count]T` takes no room, so it's a span instead
                         const item = try g.ty(arr.child);
-                        try members.print(g.a, "\n    public global::System.Span<{s}> {s}() => new global::System.Span<{s}>((byte*)" ++ unsafe_ ++ ".AsPointer(ref this) + {d}, checked((int){s}));\n", .{
-                            item, field, item, pl.offset, try g.member(arr.count.?, n),
+                        try members.print(g.a, "\n    public global::System.Span<{s}> {s}() => new global::System.Span<{s}>((byte*)" ++ unsafe_ ++ ".AsPointer(ref this) + {d}, checked((int){s}{s}));\n", .{
+                            item, field, item, pl.offset, try g.member(arr.count.?, n), if (shared.isCountBig(g.u, c, arr)) ".Get()" else "",
                         });
                         continue;
                     }
@@ -2514,6 +2522,15 @@ const Gen = struct {
                     try shared.docs(g.a, &members, f.doc, "    ");
                     try g.fieldIn(&members, x, pl.offset, t, field, &nested);
                 }
+                if (g.u.bigIn(x)) |held| try members.print(g.a,
+                    \\
+                    \\    public static {[n]s} Of({[t]s} value) => global::Skry.Native.Reversed<{[t]s}, {[n]s}>(value);
+                    \\
+                    \\    public readonly {[t]s} Get() => global::Skry.Native.Reversed<{[n]s}, {[t]s}>(this);
+                    \\
+                    \\    public void Set({[t]s} value) => this = Of(value);
+                    \\
+                , .{ .n = n, .t = try g.ty(held) });
                 // .NET doesn't pass empty structs the way C does
                 if (c.isEmpty()) try members.print(g.a, "    {s}private byte _nothing;\n", .{try g.fieldOffset(0)});
                 try members.appendSlice(g.a, try g.defaults(x, n));
@@ -2698,6 +2715,7 @@ const Gen = struct {
 
     /// `val` as a C# expression. `array` names the type if it's an array.
     fn exprIn(g: *Gen, t: Unit.TypeId, val: Unit.Value, array: ?[]const u8) Error![]const u8 {
+        if (g.u.bigOf(t)) |held| return g.print("{s}.Of({s})", .{ try g.ty(t), try g.expr(held, val) });
         const r = g.resolved(t);
         if (r == .optional) {
             const child = r.optional;
@@ -3089,10 +3107,10 @@ const Gen = struct {
                 const values = try g.where(at, v) orelse return null;
                 return .{
                     .before = try g.print("static readonly {s} {s}_where = {s};\n", .{ by, n, values }),
-                    .call = try g.print("{s}.Find({s}_slot, {s}u8, {s}_where)", .{ by, n, try quoted(g.a, g.d(x).name), n }),
+                    .call = try g.print("{s}.Find({s}_slot, {s}u8, {s}_where)", .{ by, n, try quoted(g.a, shared.foundAs(g.u, x)), n }),
                 };
             },
-            .table, .made, .entry, .given, .field => unreachable,
+            .table, .made, .entry, .given, .field, .slot => unreachable,
         }
     }
 
@@ -3140,14 +3158,41 @@ const Gen = struct {
         return out.items;
     }
 
+    /// Writes `X_find` and `X` for a function in its object's table.
+    fn slotOn(g: *Gen, x: Unit.DeclId, v: usize) Error!?[]const u8 {
+        const f = g.d(x).kind.function;
+        const sig = f.signature;
+        const at = f.found.slot.on(g.d(x).*, v) orelse return null;
+        const n = try g.nameIn(x);
+        const called = g.u.called(f, v);
+        const pt = try g.fnPointerType(called, null);
+        const self = try g.print("({s}*)" ++ unsafe_ ++ ".AsPointer(ref this)", .{try g.shortName(shared.ownerOf(g.u, x).?)});
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(g.a, "public {s} {s}_find() => ({s})(*(nint**)" ++ unsafe_ ++ ".AsPointer(ref this))[{d}];\n", .{ pt, n, pt, at });
+        try out.print(g.a, "\n/// `{s}`'s type, like for a hook.\n{s}\n", .{ n, try g.delegateOf(try g.print("{s}_fn", .{std.mem.trimStart(u8, n, "@")}), called) });
+        const wr = try g.writtenOf(sig, 1, null, true);
+        const after = g.u.isAfter(f, v);
+        const call: Via = if (after)
+            .{ .call = try g.print("*f({s}, &r_{s})", .{ self, wr.passed }) }
+        else
+            try g.via(try g.erased(sig.ret), "f", pt, try g.passedTypes(sig, null), try g.print("{s}{s}", .{ self, wr.passed }));
+        const before = try g.print("var f = {s}_find();\n{s}", .{ n, if (after) try g.print("{s} r_;\n", .{try g.erased(sig.ret)}) else "" });
+        try out.print(g.a, "\npublic {s} {s}({s}){s}\n", .{ wr.gives, n, wr.decls, try g.idiomGives(sig, wr, call, before, 0) });
+        try out.appendSlice(g.a, try g.stringsOverload("public", "this.", n, wr, 0));
+        return out.items;
+    }
+
     /// Writes `X_find` and `X`, called with C#'s own types. Variadics only get `X_find`, as C# can't call them.
     fn function(g: *Gen, x: Unit.DeclId, sig: Unit.Signature, found: Unit.Found, v: usize) Error!?[]const u8 {
         const n = try g.nameIn(x);
         const owner = shared.ownerOf(g.u, x);
         const this = owner != null and shared.hasThis(sig);
         if (found == .field) return g.fieldOn(x, sig, found.field, v);
+        if (found == .slot) return g.slotOn(x, v);
         var out: std.ArrayList(u8) = .empty;
-        const linked = g.options.linked.has(g.u, found) and !sig.variadic;
+        const called = g.u.called(g.d(x).kind.function, v);
+        const after = g.u.isAfter(g.d(x).kind.function, v);
+        const linked = g.options.linked.has(g.u, found) and !sig.variadic and !after;
         if (linked) {
             const at = shared.exportOn(found.@"export", v) orelse return null;
             const params = try g.paramList(sig);
@@ -3162,19 +3207,21 @@ const Gen = struct {
             });
             return out.items;
         }
-        const pt = try g.fnPointerType(sig, null);
+        const pt = try g.fnPointerType(called, null);
         try out.print(g.a, "static readonly nint* {s}_slot = global::Skry.Native.Slot();\n{s}\npublic static {s} {s}_find()\n{{\n    var at = global::System.Threading.Volatile.Read(ref *{s}_slot);\n    return ({s})(at > 1 ? at : {s});\n}}\n", .{
             n, l.before, pt, n, n, pt, l.call,
         });
-        try out.print(g.a, "\n/// `{s}`'s type, like for a hook.\n{s}\n", .{ n, try g.delegateOf(try g.print("{s}_fn", .{std.mem.trimStart(u8, n, "@")}), sig) });
+        try out.print(g.a, "\n/// `{s}`'s type, like for a hook.\n{s}\n", .{ n, try g.delegateOf(try g.print("{s}_fn", .{std.mem.trimStart(u8, n, "@")}), called) });
         const wr = try g.writtenOf(sig, @intFromBool(this), null, true);
         const self = if (this) try g.print("({s}*)" ++ unsafe_ ++ ".AsPointer(ref this)", .{try g.shortName(owner.?)}) else "";
         const args = if (this) try g.print("{s}{s}", .{ self, wr.passed }) else if (wr.passed.len > 2) wr.passed[2..] else "";
-        const call = if (linked)
+        const call: Via = if (after)
+            .{ .call = try g.print("*f({s}, &r_{s})", .{ self, wr.passed }) }
+        else if (linked)
             try g.via(try g.ty(sig.ret), try g.print("{s}_linked", .{n}), null, try g.passedTypes(sig, null), args)
         else
             try g.via(try g.erased(sig.ret), "f", pt, try g.passedTypes(sig, null), args);
-        const before = if (linked) "" else try g.print("var f = {s}_find();\nif (f == null) {s}\n", .{ n, try g.missing(x, sig) });
+        const before = if (linked) "" else try g.print("var f = {s}_find();\nif (f == null) {s}\n{s}", .{ n, try g.missing(x, sig), if (after) try g.print("{s} r_;\n", .{try g.erased(sig.ret)}) else "" });
         const head = if (this) "public" else "public static";
         try out.print(g.a, "\n{s} {s} {s}({s}){s}\n", .{ head, wr.gives, n, wr.decls, try g.idiomGives(sig, wr, call, before, 0) });
         try out.appendSlice(g.a, try g.stringsOverload(head, if (this) "this." else try g.print("{s}.", .{if (owner) |o| try g.path(o) else try g.globals((try g.place(x)).ns)}), n, wr, 0));

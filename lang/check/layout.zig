@@ -374,8 +374,11 @@ const Layouter = struct {
         }
         if (!ok) return null;
         const payload = std.mem.alignForward(u64, tag.size, alignment);
-        for (placed.items) |*o| o.offset = payload;
         const w = try l.whole(d, p, payload + size, @max(tag.alignment, alignment)) orelse return null;
+        for (placed.items) |*o| {
+            o.offset = payload;
+            o.alignment = @min(o.alignment, w.alignment);
+        }
         return .{ .size = w.size, .alignment = w.alignment, .fields = placed.items, .payload = payload };
     }
 

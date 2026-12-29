@@ -69,6 +69,8 @@ static unsafe class Test
         Check(c->span()->hi == 5, "MSVC span");
         var s = square(at + 4, 3);
         Check(s->area(2) == 18 && s->bounds().hi == 3, "MSVC shape");
+        var t = (Tile*)s;
+        Check(t->area(2) == 18 && t->bounds().hi == 3, "MSVC tile");
     }
 
     static int Main(string[] args)
@@ -108,6 +110,8 @@ static unsafe class Test
         var square = new Square();
         var s = Shape.Make(square);
         Check(s->area(2) == 18 && s->bounds().hi == 3, "shape");
+        var tile = (Corner*)s;
+        Check(tile->area(2) == 18 && tile->bounds().hi == 3 && tile->area_find()(tile, 1) == 9, "tile");
         s->destroy();
         Check(square.side == 0, "destroy");
         Shape.Free(s);

@@ -216,7 +216,7 @@ test "a thin type is over a number or a struct" {
     try fails("type Bad: *u8;", "a thin type has to be a number or a struct");
 }
 
-test "a struct's or opaque's functions take it as this, unless static, and its base's are its own too" {
+test "a struct's or opaque's functions take it as this, unless static" {
     var c = try ok(
         \\opaque Object { [Export("e.dll")] fn name() u32; [Export("e.dll")] static fn count() u32; }
         \\opaque Component: Object { [Export("e.dll")] fn owner() *Object; }
@@ -230,16 +230,13 @@ test "a struct's or opaque's functions take it as this, unless static, and its b
     try testing.expectEqualStrings("this", grow.params[0].name);
     try testing.expectEqual(0, c.decl("Object.count").kind.function.signature.params.len);
     try testing.expect(c.decl("Transform.instance").kind == .static);
-    // Copied, taking the one it's on
-    const owner = c.decl("Transform.owner").kind.function.signature.params[0].type;
-    const of = c.typeOf(owner).pointer.child;
-    try testing.expectEqual(c.unit.find("Transform").?, c.typeOf(of).decl);
-    try testing.expect(c.unit.find("Component.name") != null);
-    try testing.expect(c.unit.find("Big.grow") != null);
-    try testing.expect(c.unit.find("Component.count") == null);
-    for ([_][2][]const u8{ .{ "Object.count", "Object" }, .{ "Transform.instance", "Transform" }, .{ "Transform.owner", "Transform" }, .{ "Big.grow", "Big" } }) |x| try testing.expectEqual(c.unit.find(x[1]).?, c.decl(x[0]).owner.?);
-    // Its own comes first
-    try testing.expect(c.decl("Transform.name").source.at != c.decl("Component.name").source.at);
+    // A base's is found from what comes from it, unless it has its own
+    const transform = c.unit.find("Transform").?;
+    try testing.expectEqual(c.unit.find("Component.owner"), c.unit.memberOf(transform, "owner"));
+    try testing.expectEqual(c.unit.find("Transform.name"), c.unit.memberOf(transform, "name"));
+    try testing.expectEqual(c.unit.find("Box.grow"), c.unit.memberOf(c.unit.find("Big").?, "grow"));
+    try testing.expectEqual(null, c.unit.memberOf(transform, "count"));
+    for ([_][2][]const u8{ .{ "Object.count", "Object" }, .{ "Transform.instance", "Transform" }, .{ "Component.owner", "Component" } }) |x| try testing.expectEqual(c.unit.find(x[1]).?, c.decl(x[0]).owner.?);
     try testing.expect(c.decl("Transform").kind.@"opaque".base != null);
 
     try fails("struct S { x: u32 }\nopaque A: S {}", "an opaque's base has to be an opaque");
@@ -277,9 +274,7 @@ test "an opaque's located fields, as functions and where they are" {
     const in = c.decl("Canvas.in").kind.function;
     try testing.expect(in.found.field.does == .points and c.typeOf(in.signature.ret) == .pointer);
     try testing.expectEqual(null, c.unit.find("Canvas.in_set"));
-    // A base's is found once, for all of them
-    try testing.expectEqual(c.decl("Base.on").kind.function.found.field.place, c.decl("Canvas.on").kind.function.found.field.place);
-    try testing.expect(c.unit.attribute(c.decl("Canvas.on").attributes, "Note") != null);
+    try testing.expect(c.unit.attribute(c.decl("Base.on").attributes, "Note") != null);
     try testing.expectEqual(1, c.decl("Base.on_place").attributes.len);
 
     try fails("opaque A { x: u32 }", "an opaque's field has to be found");
@@ -763,6 +758,58 @@ test "calls: conventions and how a function is found" {
     try fails("[System] type T = u32;", "conventions can only go on a function type");
 }
 
+test "a type's virtual functions, and results that go after `this`" {
+    var c = try ok(
+        \\struct Pair { x: u32, y: u32 }
+        \\struct Thing {
+        \\    table: *u8,
+        \\    [Slot(1)] fn pair() Pair;
+        \\    [Slot(2), Cdecl] fn id() Pair;
+        \\    [Slot(3)] fn hide() void;
+        \\    [Slot(4)] fn count() u32;
+        \\    [Export("a.dll"), Thiscall] fn made() Pair;
+        \\    [Export("a.dll")] fn plain() Pair;
+        \\}
+        \\struct More: Thing { z: u32 }
+    );
+    defer c.deinit();
+    for ([_][]const u8{ "Thing", "More" }) |of| {
+        for ([_][]const u8{ "pair", "id", "hide", "count", "made", "plain" }, [_]bool{ true, false, false, false, true, false }) |name, after| {
+            const f = c.unit.decl(c.unit.memberOf(c.unit.find(of).?, name).?).kind.function;
+            for (c.unit.variants, 0..) |v, i| try testing.expectEqual(after and v.platform.os() == .windows, c.unit.isAfter(f, i));
+        }
+    }
+}
+
+test "big-endian numbers" {
+    var c = try ok(
+        \\enum Kind: u16 { a = 1 }
+        \\bitfield Bits: u16 { on: bool }
+        \\struct Inner { n: u32 }
+        \\type Id: u32;
+        \\[BigEndian] struct Head { n: u32 = 7, kind: Kind = a, bits: Bits, id: Id, f: f64, tiny: u8, many: [2][3]u16, inner: Inner, items: [n]u32 }
+        \\struct One { a: u32, [BigEndian] b: u32 }
+        \\[BigEndian] union Word { whole: u32, bytes: [4]u8 }
+    );
+    defer c.deinit();
+    const f = c.decl("Head").kind.@"struct".fields;
+    for ([_]usize{ 0, 1, 2, 3, 4 }) |i| try testing.expect(c.unit.bigOf(f[i].type.?) != null);
+    for ([_]usize{ 5, 7 }) |i| try testing.expectEqual(null, c.unit.bigOf(f[i].type.?));
+    try testing.expect(c.unit.bigOf(c.typeOf(c.typeOf(f[6].type.?).array.child).array.child) != null);
+    try testing.expect(c.unit.bigOf(c.typeOf(f[8].type.?).array.child) != null);
+    try testing.expectEqual(7, f[0].default.?.int);
+    const one = c.decl("One").kind.@"struct".fields;
+    try testing.expect(c.unit.bigOf(one[0].type.?) == null and c.unit.bigOf(one[1].type.?) != null);
+
+    try fails("[BigEndian] struct S { p: *u32 }", "only numbers of a fixed size, enums and bitfields can be big endian");
+    try fails("[BigEndian] struct S { n: usize }", "only numbers of a fixed size");
+    try fails("[BigEndian] struct S<T> { x: T }", "write it as Skry.Big<T>");
+    try fails("struct S { [BigEndian] n: u8 }", "one byte is the same big endian");
+    try fails("struct I { n: u32 }\nstruct S { [BigEndian] i: I }", "put BigEndian on I");
+    try fails("bitfield B: u16 { [BigEndian] n: u16: 9 }", "put BigEndian on what has the bitfield");
+    try fails("enum K: u32 { a }\n[BigEndian] union U: K { a: u32 }", "a tagged union can't be big endian");
+}
+
 test "traits: COM and virtual tables, slots after their bases'" {
     var c = try ok(
         \\[Iid("00000000-0000-0000-C000-000000000046")]
@@ -797,6 +844,8 @@ test "traits: COM and virtual tables, slots after their bases'" {
     try fails("[Iid(\"bad\")] trait I { fn f() void; }", "an Iid should look like \"00000000-0000-0000-C000-000000000046\"");
     try fails("[Virtual] trait V { static fn f() void; }", "a COM or Virtual trait can't have static functions");
     try fails("[Virtual] trait V { fn a() void; fn b() void; [Slot(1)] fn c() void; }", "slot 1 is taken; the next is 2");
+    try fails("[Slot(3)] fn f() void;", "only a function that takes its object can have a Slot, in a type and not static");
+    try fails("struct S { a: *u8, [Slot(3)] static fn f() void; }", "only a function that takes its object can have a Slot, in a type and not static");
     try fails("trait T { [Slot(3)] fn f() void; }", "Slot only works in COM and Virtual traits");
     try fails("[Virtual] trait V { fn f() void; }\ntrait T: V { fn g() void; }", "a trait's bases have to be object too");
     try fails("[Virtual] trait A {}\n[Virtual] trait B {}\n[Virtual] trait C: A, B {}", "a virtual trait can only have one base");

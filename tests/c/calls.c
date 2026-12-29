@@ -124,6 +124,10 @@ int main(void) {
     Square square = { { &square_vtbl }, 3 };
     CHECK(Calls_Shape_area(&square.base, 2) == 18);
     CHECK(Calls_Shape_bounds(&square.base).hi == 3);
+    Calls_Corner *tile = (Calls_Corner *)&square;
+    CHECK(Calls_Corner_area(tile, 2) == 18 && Calls_Corner_bounds(tile).hi == 3);
+    Calls_Tile_area_fn area = Calls_Tile_area_find((Calls_Tile *)tile);
+    CHECK(area((Calls_Tile *)tile, 1) == 9);
     Calls_Shape_destroy(&square.base);
 
 #ifdef CALLS_LOADED

@@ -24,6 +24,7 @@ const source =
     \\struct Span { lo: u32, hi: u32 }
     \\[Virtual, System] trait Thing { fn span(n: u32) Span; fn count() u32; }
     \\[Virtual, Thiscall] trait Shape { fn span(n: u32) Span; }
+    \\struct Body { table: usize, [Slot(3)] fn span(n: u32) Span; [Slot(4)] fn count(n: u32) u32; }
 ;
 
 const Checked = struct {
@@ -160,6 +161,29 @@ test "a method's struct comes back through a pointer after its object, on Window
     try testing.expectEqual(Plan.Loc{ .stack = 0 }, this.ret.sret);
     try testing.expectEqual(Plan.Loc{ .stack = 4 }, this.args[1].value[0].to);
     try testing.expectEqual(8, this.pop);
+}
+
+test "a C++ function's struct goes after its object" {
+    var c = try checked();
+    defer c.arena.deinit();
+    const a = c.arena.allocator();
+    const u = &c.unit;
+    const windows = u.variant(.windows_x64, &.{}).?;
+    const span = u.decl(u.find("T.Body.span").?).kind.function;
+    const p = try Plan.function(a, u, span, windows);
+    try testing.expectEqual(Plan.Loc{ .int = 0 }, p.args[0].value[0].to);
+    try testing.expectEqual(Plan.Loc{ .int = 1 }, p.ret.sret);
+    try testing.expectEqual(Plan.Loc{ .int = 2 }, p.args[1].value[0].to);
+    try testing.expectEqual(8, p.ret_size);
+    // A detour's data comes before the object
+    const detour = try Plan.functionWithData(a, u, span, windows);
+    try testing.expectEqual(Plan.Loc{ .int = 1 }, detour.args[1].value[0].to);
+    try testing.expectEqual(Plan.Loc{ .int = 2 }, detour.ret.sret);
+    try testing.expectEqual(Plan.Loc{ .int = 3 }, detour.args[2].value[0].to);
+    const count = try Plan.function(a, u, u.decl(u.find("T.Body.count").?).kind.function, windows);
+    try testing.expectEqual(Plan.Loc{ .int = 0 }, count.ret.value[0].to);
+    const linux = try Plan.function(a, u, span, u.variant(.linux_x64, &.{}).?);
+    try testing.expectEqual(Plan.Loc{ .int = 0 }, linux.ret.value[0].to);
 }
 
 test "a method's scalar, and its struct off Windows, come back as a function's" {

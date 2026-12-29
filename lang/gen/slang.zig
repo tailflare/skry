@@ -192,6 +192,7 @@ const Gen = struct {
             },
             .decl => |d| {
                 const x = u.decl(d);
+                if (u.bigIn(d) != null) return g.fail(where, "shaders have no big-endian numbers", .{});
                 switch (x.kind) {
                     .alias => |to| return g.place(to, buffer, where),
                     .thin => |th| {

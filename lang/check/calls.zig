@@ -29,7 +29,7 @@ pub fn convention(c: *Checker, attrs: []const Unit.Attribute) Error!?Unit.Conven
 pub fn isFound(c: *const Checker, d: Unit.Decl) bool {
     return for (d.attributes) |a| {
         const attr = c.decls.items[@backingInt(a.decl)];
-        if (attr.kind.attribute.locates or std.mem.eql(u8, attr.name, "Skry.Export") or std.mem.eql(u8, attr.name, "Skry.EntryPoint")) break true;
+        if (attr.kind.attribute.locates or std.mem.eql(u8, attr.name, "Skry.Export") or std.mem.eql(u8, attr.name, "Skry.EntryPoint") or std.mem.eql(u8, attr.name, "Skry.Slot")) break true;
     } else false;
 }
 
@@ -38,7 +38,9 @@ pub fn found(c: *Checker, d: Unit.Decl, in: ?Unit.DeclId, made: bool) Error!?Uni
     var out: ?Unit.Found = if (in) |t| .{ .table = t } else null;
     for (d.attributes, 0..) |a, i| {
         const attr = c.decls.items[@backingInt(a.decl)];
-        const this: Unit.Found = if (std.mem.eql(u8, attr.name, "Skry.Export"))
+        const this: Unit.Found = if (std.mem.eql(u8, attr.name, "Skry.Slot"))
+            .{ .slot = .{ .attribute = @intCast(i) } }
+        else if (std.mem.eql(u8, attr.name, "Skry.Export"))
             .{ .@"export" = try exported(c, d, a) orelse continue }
         else if (std.mem.eql(u8, attr.name, "Skry.EntryPoint"))
             .{ .entry = a.args[0].value.string }
@@ -54,6 +56,30 @@ pub fn found(c: *Checker, d: Unit.Decl, in: ?Unit.DeclId, made: bool) Error!?Uni
     }
     if (out == null and made) return .made;
     if (out == null) try c.fail(d.source.file, d.source.at, "{s} needs to say where it is, like Export(\"example.dll\")", .{d.name});
+    return out;
+}
+
+/// Whether the current declaration is a C++ member function: `Thiscall`, or in its object's table and not `Cdecl`.
+pub fn isMember(c: *Checker, how: Unit.Found) bool {
+    const declared = c.declAttributes();
+    return switch (how) {
+        .slot => c.attributeNamed(declared, "Skry.Cdecl") == null,
+        .located, .@"export" => c.attributeNamed(declared, "Skry.Thiscall") != null,
+        else => false,
+    };
+}
+
+/// `sig` with its result through a pointer after `this`.
+pub fn afterSelf(c: *Checker, sig: Unit.Signature) Error!Unit.Signature {
+    const through = try c.pointerTo(sig.ret, false);
+    var name: []const u8 = "result";
+    while (for (sig.params) |x| {
+        if (std.mem.eql(u8, x.name, name)) break true;
+    } else false) name = try std.fmt.allocPrint(c.a, "{s}_", .{name});
+    const params = try std.mem.concat(c.a, Unit.Param, &.{ sig.params[0..1], &.{.{ .name = name, .type = through }}, sig.params[1..] });
+    var out = sig;
+    out.params = params;
+    out.ret = through;
     return out;
 }
 

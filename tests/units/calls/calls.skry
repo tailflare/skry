@@ -53,3 +53,13 @@ trait ICounter: IUnknown {
 }
 
 [Virtual, Thiscall] trait Shape { fn destroy() void; [Slot(2)] fn area(scale: f32) f32; fn bounds() Span; }
+
+/// A `Shape` with its fields, whose functions are in its table too.
+struct Tile {
+    table: *u8,
+    side: f32,
+
+    [Slot(2), Thiscall] fn area(scale: f32) f32;
+    [Slot(3), Thiscall] fn bounds() Span;
+}
+struct Corner: Tile { turns: u32 }

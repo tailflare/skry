@@ -808,3 +808,31 @@ pub fn promise<T: Idiom + 'static, F: Future<Output = T::Value> + 'static>(f: F)
 pub fn done<F: Future<Output = ()> + 'static>(f: F) -> Done {
     unsafe { Done::from_raw(Frame::<(), F>::start(f)) }
 }
+
+impl<T: Copy> Big<T> {
+    pub const fn of(value: T) -> Self {
+        unsafe { reversed(&value) }
+    }
+
+    pub const fn get(&self) -> T {
+        unsafe { reversed(self) }
+    }
+
+    pub const fn set(&mut self, value: T) {
+        *self = Self::of(value);
+    }
+}
+
+/// `from`'s bytes the other way round. Both are the same size.
+const unsafe fn reversed<From, To>(from: &From) -> To {
+    let mut out = ::core::mem::MaybeUninit::<To>::uninit();
+    let n = ::core::mem::size_of::<To>();
+    let mut i = 0;
+    unsafe {
+        while i < n {
+            *(out.as_mut_ptr() as *mut u8).add(i) = *(from as *const From as *const u8).add(n - 1 - i);
+            i += 1;
+        }
+        out.assume_init()
+    }
+}

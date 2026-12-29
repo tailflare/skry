@@ -23,6 +23,8 @@ const source =
     \\    j: Inner, k: f64, n: cstring, r: Fail!u32, id: Id, t: Tagged, call: Call, w: ?Call,
     \\}
     \\struct Counted { n: u32, items: [n]u16 }
+    \\enum Wide: u16 { one = 0x0102 }
+    \\[BigEndian] struct File { n: u32, scale: f32 = 1.5, wide: Wide = one, flags: Flags, id: Id, each: [2]i16, items: [n]u16 }
 ;
 
 const Inner = extern struct { tag: u32, x: i16, y: f32 };
@@ -225,4 +227,29 @@ test "fn values and counted arrays" {
     try testing.expectEqual(3, try items.len());
     try testing.expectEqual(30, try (try items.element(2)).int());
     try testing.expectError(error.OutOfRange, items.element(3));
+}
+
+test "a big-endian file's values" {
+    var c = try checked();
+    defer c.arena.deinit();
+    var bytes align(4) = [_]u8{ 0, 0, 0, 2, 0x3F, 0xC0, 0, 0, 1, 2, 0, 3, 0, 0, 0, 9, 0xFF, 0xFE, 0, 5, 0, 1, 1, 0 };
+    const x = c.value("V.File", &bytes);
+    try testing.expectEqual(2, try (try x.get("n")).int());
+    try testing.expectEqual(1.5, try (try x.get("scale")).float());
+    try testing.expectEqualStrings("one", (try (try x.get("wide")).member()).?);
+    const flags = try x.get("flags");
+    try testing.expectEqual(1, try flags.bits(0));
+    try testing.expectEqual(1, try flags.bits(1));
+    try testing.expectEqual(9, try (try (try x.get("id")).inner()).int());
+    try testing.expectEqual(-2, try (try (try x.get("each")).element(0)).int());
+    const items = try x.get("items");
+    try testing.expectEqual(2, try items.len());
+    try testing.expectEqual(256, try (try items.element(1)).int());
+    // Written the same way
+    try (try items.element(1)).setInt(3);
+    try flags.setBits(1, 5);
+    try (try x.get("scale")).setFloat(2);
+    try testing.expectEqualSlices(u8, &.{ 0, 3 }, bytes[22..24]);
+    try testing.expectEqualSlices(u8, &.{ 0, 11 }, bytes[10..12]);
+    try testing.expectEqualSlices(u8, &.{ 0x40, 0, 0, 0 }, bytes[4..8]);
 }

@@ -73,6 +73,9 @@ pub const slang = @import("gen/slang.zig");
 /// How declarations get their hashes.
 pub const hash = @import("hash.zig");
 
+/// A unit with bases' functions on the types that come from them, as generators write it.
+pub const inherited = @import("inherit.zig").inherited;
+
 /// What changed between two units, and whether old code still works.
 pub const compat = @import("compat.zig");
 
@@ -106,6 +109,7 @@ test {
     _ = skb;
     _ = hash;
     _ = compat;
+    _ = @import("inherit.zig");
     _ = c;
     _ = zig;
     _ = @import("gen/shared.zig");

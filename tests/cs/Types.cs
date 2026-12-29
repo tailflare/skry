@@ -37,6 +37,12 @@ static unsafe class Test
         leaves[1].payload.leaf = 7;
         var tree = new Tree { tag = TreeKind.branches };
         tree.payload.branches = Skry.Slice<Tree>.Of(leaves, 2);
+        var header = new Header();
+        header.id.Set(new Id(3));
+        header.sizes[1].Set(-2);
+        if (header.magic.Get() != 0x01020304 || header.magic.swapped != 0x04030201 || header.id.Get().Value != 3 || header.sizes[1].Get() != -2) return 15;
+        if (header.scale.Get() != 1.5f || header.order.Get() != Order.first || !header.flags.Get().last || header.bits.Get().low != 0) return 16;
+        if (Example.Globals.header.magic.Get() != 5 || Example.Globals.header.order.Get() != Order.second || Example.Globals.header.wide.Get() != 7) return 17;
         if (tree.as_branches() is not { } branches || branches.AsSpan()[1].as_leaf() != 7) return 11;
         return 0;
     }

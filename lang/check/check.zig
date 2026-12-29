@@ -127,7 +127,6 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
     // Inline types get added while this runs
     var i: usize = 0;
     while (i < c.pending.items.len) : (i += 1) try c.lower(@fromBackingInt(@intCast(i)));
-    try c.inherit();
     const namespaces = try c.lowerNamespaces();
     try c.lowerTags();
     try values.checkNames(&c);
@@ -158,6 +157,13 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
             for (c.libraries, out) |n, *l| l.* = .{ .name = n };
             break :libraries out;
         },
+    };
+    // Whether a result goes after `this` takes every type lowered
+    for (c.decls.items) |*d| if (d.kind == .function and d.kind.function.after != null) {
+        const after = for (0..c.variants.len) |v| {
+            if (unit.resultAfterSelf(d.kind.function.signature.ret, v)) break true;
+        } else false;
+        if (!after) d.kind.function.after = null;
     };
     // Other libraries' come first, with their own hashes
     try hash.fill(arena, &unit, c.decls.items, im.from.len);
@@ -474,54 +480,6 @@ pub const Checker = struct {
                     else => {},
                 }
             } else null;
-        }
-    }
-
-    /// Gives each struct and opaque its base's functions that take `this`, unless it has one of that name.
-    fn inherit(c: *Checker) Error!void {
-        var done: std.AutoHashMapUnmanaged(Unit.DeclId, void) = .empty;
-        const count = c.decls.items.len;
-        for (0..count) |i| try c.inheritInto(@fromBackingInt(@intCast(i)), &done);
-    }
-
-    fn inheritInto(c: *Checker, id: Unit.DeclId, done: *std.AutoHashMapUnmanaged(Unit.DeclId, void)) Error!void {
-        if ((try done.getOrPut(c.a, id)).found_existing) return;
-        if (c.pending.items[@backingInt(id)].item == .imported) return;
-        const d = c.decls.items[@backingInt(id)];
-        if (d.generics.len > 0 or d.instance != null) return;
-        const base_type = switch (d.kind) {
-            .@"struct" => |s| s.base,
-            .@"opaque" => |o| o.base,
-            else => null,
-        } orelse return;
-        const base = switch (c.types.items[@backingInt(base_type)]) {
-            .decl => |b| b,
-            else => return,
-        };
-        try c.inheritInto(base, done);
-        const from = c.members.get(base) orelse return;
-        const prefix = c.decls.items[@backingInt(base)].name.len + 1;
-        for (from.items) |m| {
-            const md = c.decls.items[@backingInt(m)];
-            const full = try std.fmt.allocPrint(c.a, "{s}.{s}", .{ d.name, md.name[prefix..] });
-            const p = c.pending.items[@backingInt(id)];
-            const key = try c.nameKey(d.visibility, p.file, full);
-            if (c.by_name.contains(key)) continue;
-            var f = md.kind.function;
-            const params = try c.a.dupe(Unit.Param, f.signature.params);
-            params[0].type = try c.pointerTo(try c.intern(.{ .decl = id }), false);
-            f.signature.params = params;
-            const copy: Unit.DeclId = @fromBackingInt(@intCast(c.decls.items.len));
-            var made = md;
-            made.name = full;
-            made.visibility = d.visibility;
-            made.only = try targets.both(c, md.only, d.only);
-            made.kind = .{ .function = f };
-            try c.by_name.put(c.a, key, copy);
-            try c.mark(d.visibility, p.file, full);
-            try c.pending.append(c.a, c.pending.items[@backingInt(m)]);
-            try c.decls.append(c.a, made);
-            try c.addMember(id, copy);
         }
     }
 
@@ -854,6 +812,7 @@ pub const Checker = struct {
         if (!sets) {
             if (f.default) |e| try c.fail(p.file, e.at, "an opaque's field can't have a default", .{});
             if (f.width != null or f.bits != null) try c.fail(p.file, m.at, "an opaque's field can't have a width", .{});
+            if (c.attributeNamed(c.declAttributes(), "Skry.BigEndian") != null) try c.fail(p.file, m.at, "only a struct's or union's field can be big endian", .{});
             for (c.declAttributes()) |a| {
                 if (c.finds(a)) break;
             } else {
@@ -1007,12 +966,10 @@ pub const Checker = struct {
             .function => |x| if (x.generics.len > 0) {
                 try c.fail(p.file, x.generics[0].at, "only a trait's functions can be generic", .{});
                 return error.CheckFailed;
-            } else .{ .function = .{
-                .signature = sig: {
-                    const sig = try c.signature(p, x.params, x.variadic, x.ret, try calls.convention(c, c.declAttributes()) orelse .c);
-                    break :sig if (c.this_of.get(c.current)) |of| try c.withThis(p, sig, of) else sig;
-                },
-                .found = found: {
+            } else blk: {
+                const written = try c.signature(p, x.params, x.variadic, x.ret, try calls.convention(c, c.declAttributes()) orelse .c);
+                const sig = if (c.this_of.get(c.current)) |of| try c.withThis(p, written, of) else written;
+                const found: Unit.Found = found: {
                     const d = c.decls.items[@backingInt(c.current)];
                     if (x.code == null and p.scope.table == null and !calls.isFound(c, d)) {
                         const symbol = try c.a.dupe(u8, d.name);
@@ -1021,11 +978,21 @@ pub const Checker = struct {
                         break :found .{ .given = symbol };
                     }
                     const found = try calls.found(c, d, p.scope.table, x.code != null) orelse undefined;
+                    if (found == .slot) {
+                        const at = d.attributes[found.slot.attribute].source;
+                        if (c.this_of.get(c.current) == null) try c.fail(at.file, at.at, "only a function that takes its object can have a Slot, in a type and not static", .{});
+                        if (x.variadic) try c.fail(at.file, at.at, "a function with a Slot can't be variadic", .{});
+                    }
                     if (found == .entry and (x.params.len > 0 or x.variadic)) try c.fail(p.file, c.decls.items[@backingInt(c.current)].source.at, "an entry takes nothing", .{});
                     break :found found;
-                },
-                .code = if (c.inputs[p.file].outside) null else if (x.code) |code| codeOf(code, p.file, c.here()) else null,
-            } },
+                };
+                break :blk .{ .function = .{
+                    .signature = sig,
+                    .found = found,
+                    .after = if (c.this_of.get(c.current) != null and !x.variadic and calls.isMember(c, found) and c.types.items[@backingInt(sig.ret)] != .void) try calls.afterSelf(c, sig) else null,
+                    .code = if (c.inputs[p.file].outside) null else if (x.code) |code| codeOf(code, p.file, c.here()) else null,
+                } };
+            },
             .static => |x| blk: {
                 const found = try calls.found(c, c.decls.items[@backingInt(c.current)], null, x.default != null);
                 if (x.default) |e| if (found != null and found.? != .made) try c.fail(p.file, e.at, "a static with a location can't have a value", .{});
@@ -1043,7 +1010,7 @@ pub const Checker = struct {
     }
 
     /// The current declaration's attributes.
-    fn declAttributes(c: *Checker) []const Unit.Attribute {
+    pub fn declAttributes(c: *Checker) []const Unit.Attribute {
         return c.decls.items[@backingInt(c.current)].attributes;
     }
 
@@ -1082,6 +1049,8 @@ pub const Checker = struct {
     fn container(c: *Checker, outer: Pending, x: *const Ast.Container) Error!Unit.Decl.Kind {
         const p = try generics.enter(c, outer, x.generics);
         const base = if (x.base) |b| try c.typeOf(p, b, null) else null;
+        const big = x.keyword != .bitfield and c.attributeNamed(c.declAttributes(), "Skry.BigEndian") != null;
+        if (big and x.keyword == .union_ and base != null) try c.fail(p.file, c.decls.items[@backingInt(c.current)].source.at, "a tagged union can't be big endian", .{});
         var fields: std.ArrayList(Unit.Field) = .empty;
         for (x.members) |m| {
             if (m.kind != .field) continue;
@@ -1100,7 +1069,10 @@ pub const Checker = struct {
                 var keyed = try targets.none(c);
                 for (a.args) |arg| keyed = try targets.either(c, keyed, arg.when orelse break) else only = try targets.both(c, only, keyed);
             }
-            const t = if (f.type) |t| try c.fieldType(p, x, m.at, t, f.name) else null;
+            const written = if (f.type) |t| try c.fieldType(p, x, m.at, t, f.name) else null;
+            const alone = c.attributeNamed(lowered.list, "Skry.BigEndian") != null;
+            if (alone and x.keyword == .bitfield) try c.fail(p.file, m.at, "a bitfield's bits have no byte order, so put BigEndian on what has the bitfield", .{});
+            const t = if (written != null and (alone or big)) try c.bigEndian(p.file, m.at, written.?, alone) else written;
             try fields.append(c.a, .{
                 .name = f.name,
                 .doc = m.doc,
@@ -1118,7 +1090,7 @@ pub const Checker = struct {
                 .array => |arr| arr.count orelse continue,
                 else => continue,
             };
-            for (fields.items) |s| if (std.mem.eql(u8, s.name, n)) switch (c.resolved(s.type orelse continue)) {
+            for (fields.items) |s| if (std.mem.eql(u8, s.name, n)) switch (c.resolved(try c.littleOf(s.type orelse continue))) {
                 .int, .usize => {},
                 else => try c.fail(p.file, f.source.at, "{s} uses {s} as its length, but that isn't a whole number", .{ f.name, n }),
             };
@@ -1129,6 +1101,73 @@ pub const Checker = struct {
             .union_ => .{ .@"union" = lowered },
             .bitfield => .{ .bitfield = lowered },
         };
+    }
+
+    /// `t` as a big-endian file has it. `alone` if it's asked of just this field, so it has to change something.
+    fn bigEndian(c: *Checker, file: u32, at: u32, t: Unit.TypeId, alone: bool) Error!Unit.TypeId {
+        const bits: u16 = switch (c.resolved(t)) {
+            .array => |arr| {
+                var out = arr;
+                out.child = try c.bigEndian(file, at, arr.child, alone);
+                return c.intern(.{ .array = out });
+            },
+            .int => |i| i.bits,
+            .float => |b| b,
+            .bool, .utf8 => 8,
+            .utf16 => 16,
+            .decl => |d| switch (c.decls.items[@backingInt(d)].kind) {
+                .@"enum" => |e| c.types.items[@backingInt(e.backing)].int.bits,
+                .bitfield => |b| switch (c.resolved(b.base.?)) {
+                    .int => |i| i.bits,
+                    else => 0,
+                },
+                .thin => |th| switch (c.resolved(th.backing)) {
+                    .int => |i| i.bits,
+                    .float => |b| b,
+                    else => 0,
+                },
+                // It says itself
+                .@"struct", .@"union" => {
+                    if (alone and !c.isBig(d)) try c.fail(file, at, "put BigEndian on {s}, as it's a type of its own", .{c.decls.items[@backingInt(d)].name});
+                    return t;
+                },
+                else => 0,
+            },
+            .param => {
+                try c.fail(file, at, "write it as Skry.Big<T>, as T could be anything", .{});
+                return t;
+            },
+            .void => return t,
+            else => 0,
+        };
+        if (bits == 0) {
+            try c.fail(file, at, "only numbers of a fixed size, enums and bitfields can be big endian", .{});
+            return t;
+        }
+        if (bits == 8) {
+            if (alone) try c.fail(file, at, "one byte is the same big endian", .{});
+            return t;
+        }
+        return c.bigOf(file, at, t);
+    }
+
+    fn isBig(c: *Checker, d: Unit.DeclId) bool {
+        const i = c.decls.items[@backingInt(d)].instance orelse return false;
+        return std.mem.eql(u8, c.decls.items[@backingInt(i.of)].name, "Skry.Big");
+    }
+
+    /// What a `Skry.Big` holds, or `t` itself.
+    pub fn littleOf(c: *Checker, t: Unit.TypeId) Error!Unit.TypeId {
+        return switch (c.resolved(t)) {
+            .decl => |d| if (c.isBig(d)) c.decls.items[@backingInt(d)].instance.?.args[0].type else t,
+            else => t,
+        };
+    }
+
+    /// `Skry.Big<t>`.
+    fn bigOf(c: *Checker, file: u32, at: u32, t: Unit.TypeId) Error!Unit.TypeId {
+        const args = try c.a.dupe(Unit.Instance.Arg, &.{.{ .type = t }});
+        return c.intern(.{ .decl = try generics.made(c, c.by_name.get("Skry.Big").?, args, file, at) });
     }
 
     /// A field's type. `[count]T` can name a sibling field.
@@ -1442,7 +1481,7 @@ pub const Checker = struct {
         return .{ .params = out, .ret = r, .variadic = variadic, .convention = convention };
     }
 
-    fn pointerTo(c: *Checker, child: Unit.TypeId, constant: bool) Error!Unit.TypeId {
+    pub fn pointerTo(c: *Checker, child: Unit.TypeId, constant: bool) Error!Unit.TypeId {
         return c.intern(.{ .pointer = .{ .child = child, .constant = constant } });
     }
 

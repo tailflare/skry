@@ -430,8 +430,14 @@ pub const Function = struct {
     signature: Signature,
     found: Found,
 
+    /// How a C++ member function is called where its result goes through a pointer after `this`. Null if nowhere.
+    after: ?Signature = null,
+
     /// Its code, if it has any. If it's found too, the code's there to replace it.
     code: ?Code = null,
+
+    /// The base's function it is, only in a unit from `inherited`.
+    base: ?DeclId = null,
 };
 
 pub const Signature = struct {
@@ -477,6 +483,9 @@ pub const Found = union(enum) {
     /// Through its namespace's table.
     table: DeclId,
 
+    /// In its object's own table, as a C++ class's virtual functions are.
+    slot: Slot,
+
     /// Nothing to find, a tool makes it. Generators skip it.
     made,
 
@@ -489,6 +498,27 @@ pub const Found = union(enum) {
     /// The binary's own function, exported as this name. Generators write how to give it.
     given: []const u8,
 };
+
+/// A function in its object's table.
+pub const Slot = struct {
+    /// The index of its `[Slot]` in its attributes.
+    attribute: u32,
+
+    /// Its place in the table on `v`. Null if it isn't there.
+    pub fn on(s: Slot, x: Decl, v: usize) ?u32 {
+        return @intCast((x.attributes[s.attribute].arg(0, v) orelse return null).int);
+    }
+};
+
+/// Whether `f` gives its result through a pointer after `this` on variant `v`.
+pub fn isAfter(u: *const @This(), f: Function, v: usize) bool {
+    return f.after != null and u.resultAfterSelf(f.signature.ret, v);
+}
+
+/// How `f` is called on variant `v`.
+pub fn called(u: *const @This(), f: Function, v: usize) Signature {
+    return if (u.isAfter(f, v)) f.after.? else f.signature;
+}
 
 /// How a function reaches an opaque's field.
 pub const Access = struct {
@@ -981,6 +1011,53 @@ pub fn find(u: *const @This(), name: []const u8) ?DeclId {
         if (d.kind != .attribute) break;
     };
     return found;
+}
+
+/// What a `Skry.Big` holds, if `t` is one.
+pub fn bigOf(u: *const @This(), t: TypeId) ?TypeId {
+    return switch (u.resolved(t)) {
+        .decl => |d| u.bigIn(d),
+        else => null,
+    };
+}
+
+pub fn bigIn(u: *const @This(), d: DeclId) ?TypeId {
+    const i = u.decl(d).instance orelse return null;
+    return if (std.mem.eql(u8, u.decl(i.of).name, "Skry.Big")) i.args[0].type else null;
+}
+
+/// What a struct or opaque comes from. Null for a generic, whose bases' functions aren't its own.
+pub fn baseOf(u: *const @This(), d: DeclId) ?DeclId {
+    const x = u.decl(d);
+    if (x.generics.len > 0 or x.instance != null) return null;
+    const base = switch (x.kind) {
+        .@"struct" => |s| s.base,
+        .@"opaque" => |o| o.base,
+        else => null,
+    } orelse return null;
+    return switch (u.typeOf(base)) {
+        .decl => |b| b,
+        else => null,
+    };
+}
+
+/// Whether `d` is a type's function that takes it as `this`, so what comes from the type has it too.
+pub fn isMember(u: *const @This(), d: DeclId) bool {
+    const x = u.decl(d);
+    if (x.owner == null or x.kind != .function) return false;
+    const params = x.kind.function.signature.params;
+    return params.len > 0 and std.mem.eql(u8, params[0].name, "this");
+}
+
+/// `of`'s function `name` that takes it as `this`, its own or its nearest base's.
+pub fn memberOf(u: *const @This(), of: DeclId, name: []const u8) ?DeclId {
+    var at: ?DeclId = of;
+    while (at) |t| : (at = u.baseOf(t)) for (u.decls, 0..) |d, i| {
+        if (d.owner == null or d.owner.? != t or !std.mem.endsWith(u8, d.name, name)) continue;
+        const id: DeclId = @fromBackingInt(@intCast(i));
+        if (d.name.len == u.decl(t).name.len + 1 + name.len and u.isMember(id)) return id;
+    };
+    return null;
 }
 
 /// The variant for `platform` and these tags.

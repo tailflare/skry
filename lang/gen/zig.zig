@@ -59,7 +59,7 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     try g.namespace(root, 0);
     for (options.types, g.used) |given, used| if (!used) return g.unsupported(try g.print("there's no struct, union or enum '{s}' here to use '{s}' for", .{ given.name, given.is }));
     const checks = try g.instanceChecks();
-    if (checks.len > 0) try w.print("comptime {{\n{s}}}\n", .{try shared.indent(a, checks, 4)});
+    if (checks.len > 0) try w.writeAll(try g.checking(checks));
     for (g.fns.values()) |text| try w.writeAll(text);
     try g.givenTypes();
 }
@@ -553,6 +553,18 @@ const helpers =
     \\        }
     \\    }
     \\
+    \\    /// The function in a slot of `object`'s table.
+    \\    pub inline fn virtual(object: *const anyopaque, comptime at: usize) usize {
+    \\        return @as(*const [*]const usize, @ptrCast(@alignCast(object))).*[at];
+    \\    }
+    \\
+    \\    /// Calls a virtual function, whose result can go through a pointer after `this`.
+    \\    pub inline fn method(comptime R: type, f: anytype, this: anytype, rest: anytype) R {
+    \\        if (@typeInfo(@typeInfo(@TypeOf(f)).pointer.child).@"fn".return_type.? == R) return @call(.auto, f, .{this} ++ rest);
+    \\        var result: R = undefined;
+    \\        return @call(.auto, f, .{ this, &result } ++ rest).*;
+    \\    }
+    \\
     \\    /// Says `name` is missing, and stops.
     \\    pub fn missing(comptime name: []const u8) noreturn {
     \\        @branchHint(.cold);
@@ -606,7 +618,13 @@ const helpers =
 ;
 
 /// The parent and field an inline struct or union is written in.
-const Inline = struct { parent: Unit.DeclId, field: []const u8 };
+const Inline = struct {
+    parent: Unit.DeclId,
+    field: []const u8,
+
+    /// Whether it's in a `Skry.Big`.
+    big: bool,
+};
 
 /// A namespace or a declaration.
 const Node = struct {
@@ -793,13 +811,14 @@ const Gen = struct {
         for (g.u.decls, 0..) |p, i| switch (p.kind) {
             .@"struct", .@"union" => |c| for (c.fields) |f| {
                 const t = f.type orelse continue;
-                const x = switch (g.typeOf(t)) {
+                const big = g.u.bigOf(t);
+                const x = switch (g.typeOf(big orelse t)) {
                     .decl => |x| x,
                     else => continue,
                 };
                 const n = g.decl(x).name;
                 if (n.len == p.name.len + 1 + f.name.len and std.mem.startsWith(u8, n, p.name) and n[p.name.len] == '.' and std.mem.endsWith(u8, n, f.name))
-                    g.inline_of[@backingInt(x)] = .{ .parent = @fromBackingInt(@intCast(i)), .field = f.name };
+                    g.inline_of[@backingInt(x)] = .{ .parent = @fromBackingInt(@intCast(i)), .field = f.name, .big = big != null };
             },
             else => {},
         };
@@ -829,7 +848,7 @@ const Gen = struct {
             const parent = try g.path(in.parent);
             // A tagged union's members are in its payload
             const holder = if (g.isTagged(in.parent)) try g.print("@FieldType({s}, \"payload\")", .{parent}) else parent;
-            return g.print("@FieldType({s}, \"{f}\")", .{ holder, std.zig.fmtString(in.field) });
+            return g.print("@FieldType({s}, \"{f}\"){s}", .{ holder, std.zig.fmtString(in.field), if (in.big) ".Held" else "" });
         }
         // An instance calls its generic's function, so it's the same type everywhere
         if (g.decl(d).instance) |inst| {
@@ -1011,7 +1030,7 @@ const Gen = struct {
     fn findable(found: Unit.Found) bool {
         return switch (found) {
             .@"export" => true,
-            .located, .field => true,
+            .located, .field, .slot => true,
             .table, .made, .entry, .given => false,
         };
     }
@@ -1061,7 +1080,7 @@ const Gen = struct {
             try g.indented(try g.declaration(d), depth);
             try checks.appendSlice(a, try g.checksOf(d));
         }
-        if (checks.items.len > 0) try g.indented(try g.print("comptime {{\n{s}}}\n", .{try shared.indent(g.a, checks.items, 4)}), depth);
+        if (checks.items.len > 0) try g.indented(try g.checking(checks.items), depth);
     }
 
     /// What's in a type. If it's written once per tag, that uses its tags' names.
@@ -1221,13 +1240,14 @@ const Gen = struct {
         switch (x.kind) {
             .@"struct" => |c| {
                 try text.appendSlice(g.a, "extern struct {\n");
-                if (c.base) |b| try text.print(g.a, "    base: {s},\n", .{try g.typeText(b)});
+                if (c.base) |b| try text.print(g.a, "    base: {s} = {s},\n", .{ try g.typeText(b), try g.zero(b) });
                 for (c.fields) |f| {
                     if (shared.counted(g.u, f) != null) return g.unsupported("Zig doesn't write a generic with a counted array");
                     try g.memberDocs(&text, f.doc);
                     const default = if (f.default) |val| try g.value(f.type.?, val) else try g.zero(f.type.?);
                     try text.print(g.a, "    {s}: {s} = {s},\n", .{ try g.id(f.name), try g.typeText(f.type.?), default });
                 }
+                if (std.mem.eql(u8, x.name, "Skry.Big")) try text.appendSlice(g.a, big_calls);
                 try text.appendSlice(g.a, "}");
             },
             .@"union" => |c| {
@@ -1443,15 +1463,15 @@ const Gen = struct {
                 var raise: ?u64 = if (lay.alignment > most) lay.alignment else null;
                 if (c.base) |b| {
                     const packed_: ?u64 = if (g.u.mem(b, v).alignment > lay.alignment) lay.alignment else null;
-                    try out.print(g.a, "    base: {s}{s},\n", .{ try g.typeText(b), try alignText(g.a, raise orelse packed_) });
+                    try out.print(g.a, "    base: {s}{s} = {s},\n", .{ try g.typeText(b), try alignText(g.a, raise orelse packed_), try g.zero(b) });
                     raise = null;
                 }
                 var accessors: std.ArrayList(u8) = .empty;
                 for (lay.fields) |pl| {
                     const f = c.fields[pl.field];
                     if (shared.counted(g.u, f)) |arr| {
-                        try accessors.print(g.a, "\npub fn {s}(self: *const @This()) []{s} {{\n    const at: [*]{s} = @ptrFromInt(@intFromPtr(self) + {d});\n    return at[0..@intCast(self.{s})];\n}}\n", .{
-                            try g.id(f.name), try g.typeText(arr.child), try g.typeText(arr.child), pl.offset, try g.id(arr.count.?),
+                        try accessors.print(g.a, "\npub fn {s}(self: *const @This()) []{s} {{\n    const at: [*]{s} = @ptrFromInt(@intFromPtr(self) + {d});\n    return at[0..@intCast(self.{s}{s})];\n}}\n", .{
+                            try g.id(f.name), try g.typeText(arr.child), try g.typeText(arr.child), pl.offset, try g.id(arr.count.?), if (shared.isCountBig(g.u, c, arr)) ".get()" else "",
                         });
                         continue;
                     }
@@ -1542,6 +1562,11 @@ const Gen = struct {
 
     /// A field's type. Inline structs and unions are written in place.
     fn fieldType(g: *Gen, f: Unit.Field, v: usize) Error![]const u8 {
+        if (g.u.bigOf(f.type.?)) |held| {
+            var alone = f;
+            alone.type = held;
+            return g.print("{s}({s})", .{ try g.path(g.lookUp("Skry.Big").?), try g.fieldType(alone, v) });
+        }
         const t = f.type.?;
         if (g.typeOf(t) == .decl) {
             const x = g.typeOf(t).decl;
@@ -1741,7 +1766,8 @@ const Gen = struct {
         // Its inline types are its fields' types
         switch (x.kind) {
             .@"struct", .@"union" => |c| for (c.fields) |f| {
-                const t = f.type orelse continue;
+                const written = f.type orelse continue;
+                const t = g.u.bigOf(written) orelse written;
                 if (g.typeOf(t) != .decl) continue;
                 const inner = g.typeOf(t).decl;
                 if (g.inline_of[@backingInt(inner)] == null) continue;
@@ -1750,6 +1776,13 @@ const Gen = struct {
             else => {},
         }
         return out.items;
+    }
+
+    /// A `comptime` block of `checks`, with enough of a quota for them all.
+    fn checking(g: *Gen, checks: []const u8) Error![]const u8 {
+        const count = std.mem.count(u8, checks, ".{ \"") + std.mem.count(u8, checks, "\n");
+        const quota = if (count > 8) try g.print("    @setEvalBranchQuota({d});\n", .{1000 + 100 * count}) else "";
+        return g.print("comptime {{\n{s}{s}}}\n", .{ quota, try shared.indent(g.a, checks, 4) });
     }
 
     fn unionHasPayload(g: *Gen, d: Unit.DeclId) bool {
@@ -1981,9 +2014,9 @@ const Gen = struct {
                     const a = x.attributes[i];
                     const where = try g.whereOn(a, v) orelse continue;
                     const by = try g.path(a.decl);
-                    t.* = try g.print("skry.locate(&struct {{\n    var slot: usize = 0;\n}}.slot, \"{f}\", &@as({s}, {s}))", .{ std.zig.fmtString(x.name), by, where });
+                    t.* = try g.print("skry.locate(&struct {{\n    var slot: usize = 0;\n}}.slot, \"{f}\", &@as({s}, {s}))", .{ std.zig.fmtString(shared.foundAs(g.u, d)), by, where });
                 },
-                .table, .made, .entry, .given, .field => unreachable,
+                .table, .made, .entry, .given, .field, .slot => unreachable,
             }
         }
         const chosen = try g.select(d, texts);
@@ -2066,16 +2099,63 @@ const Gen = struct {
         return o.items;
     }
 
+    /// A pointer to what `f` is called as, picked by platform where that differs.
+    fn fnTypeOf(g: *Gen, d: Unit.DeclId, f: Unit.Function) Error![]const u8 {
+        if (f.after == null) return g.print("*const {s}", .{try g.fnType(f.signature, null)});
+        const types = try g.a.alloc(?[]const u8, g.u.variants.len);
+        for (types, 0..) |*t, v| t.* = if (g.decl(d).only.contains(v)) try g.print("*const {s}", .{try g.fnType(g.u.called(f, v), null)}) else null;
+        return shared.indentRest(g.a, try g.select(d, types), 0);
+    }
+
+    /// Writes `X_fn`, `X` and `X_find` for a function in its object's table.
+    fn slotOf(g: *Gen, d: Unit.DeclId, f: Unit.Function, out: std.ArrayList(u8)) Error![]const u8 {
+        var o = out;
+        const x = g.decl(d);
+        const n = shared.lastName(x.name);
+        const find = try g.id(try g.print("{s}_find", .{n}));
+        const slots = try g.a.alloc(?[]const u8, g.u.variants.len);
+        for (slots, 0..) |*t, v| t.* = if (x.only.contains(v)) (if (f.found.slot.on(x.*, v)) |s| try g.print("{d}", .{s}) else null) else null;
+        {
+            const sc = try g.enter();
+            defer g.leave(sc);
+            const tags = try g.tagParams(d);
+            const ps = try g.paramsOf(f.signature);
+            const ret = try g.typeText(f.signature.ret);
+            const this = ps.passed[0 .. std.mem.findScalar(u8, ps.passed, ',') orelse ps.passed.len];
+            const args = if (try g.tagArgs(d)) |a| try g.print("{s}, {s}", .{ this, a }) else this;
+            const call = if (f.after != null)
+                try g.print("skry.method({s}, {s}{s}({s}), {s}, .{{{s}}})", .{ ret, g.inType(d), find, args, this, std.mem.trimStart(u8, ps.passed[this.len..], ", ") })
+            else
+                try g.print("{s}{s}({s})({s})", .{ g.inType(d), find, args, ps.passed });
+            try o.print(g.a, "pub fn {s}({s}) {s} {{\n    return {s};\n}}\n\n", .{ try g.id(n), try ps.with(g, tags), ret, call });
+        }
+        const sc = try g.enter();
+        defer g.leave(sc);
+        const tags = try g.tagParams(d);
+        const this = try g.scope.declare("this");
+        const declared = try g.print("{s}: {s}{s}{s}", .{ try g.id(this), try g.typeText(f.signature.params[0].type), if (tags.len > 0) ", " else "", tags });
+        const written = try g.fnTypeOf(d, f);
+        const fn_type = try g.id(try g.print("{s}_fn", .{n}));
+        // It differs between tags, so there's no one type to name
+        if (tags.len == 0) try o.print(g.a, "pub const {s} = {s};\n\n", .{ fn_type, written });
+        const typed = if (tags.len == 0) try g.print("{s}{s}", .{ g.inType(d), fn_type }) else written;
+        const at = try g.select(d, slots);
+        const used = try g.id(g.scope.use(this));
+        try o.print(g.a, "pub fn {s}({s}) {s} {{\n{s}    return @ptrFromInt(skry.virtual({s}, {s}));\n}}\n\n", .{ find, declared, typed, try shared.indent(g.a, try g.discards(sc), 4), used, at });
+        return o.items;
+    }
+
     /// Writes `X_fn`, `X` and `X_find` for a function.
     fn function(g: *Gen, d: Unit.DeclId, f: Unit.Function, out: std.ArrayList(u8)) Error![]const u8 {
         if (shared.isGiven(f.found)) return g.entryOf(d, f, out);
         if (f.found == .field) return g.fieldOf(d, f, out);
+        if (f.found == .slot) return g.slotOf(d, f, out);
         var o = out;
         const n = shared.lastName(g.decl(d).name);
         const sig = f.signature;
         const find = try g.id(try g.print("{s}_find", .{n}));
         const fn_type = try g.id(try g.print("{s}_fn", .{n}));
-        if (g.options.linked.has(g.u, f.found) and !sig.variadic and g.rel[@backingInt(d)] == 0) {
+        if (g.options.linked.has(g.u, f.found) and !sig.variadic and f.after == null and g.rel[@backingInt(d)] == 0) {
             const ptr = try g.print("*const {s}", .{try g.fnType(sig, null)});
             try o.print(g.a, "pub const {s} = {s};\n\n", .{ fn_type, ptr });
             try o.print(g.a, "pub const {s} = {s};\n\n", .{ try g.id(n), try shared.indentRest(g.a, try g.finding(d, f.found, fn_type, false), 0) });
@@ -2088,6 +2168,10 @@ const Gen = struct {
         const ps = try g.paramsOf(sig);
         var declared = try ps.with(g, tags);
         var call = try g.print("@\"skry.f\"({s})", .{ps.passed});
+        if (f.after != null) {
+            const this = ps.passed[0 .. std.mem.findScalar(u8, ps.passed, ',') orelse ps.passed.len];
+            call = try g.print("skry.method({s}, @\"skry.f\", {s}, .{{{s}}})", .{ try g.typeText(sig.ret), this, std.mem.trimStart(u8, ps.passed[this.len..], ", ") });
+        }
         if (sig.variadic) {
             // Zig takes `...` as a tuple
             const rest = try g.param("rest");
@@ -2101,14 +2185,25 @@ const Gen = struct {
         const fsc = try g.enter();
         defer g.leave(fsc);
         const find_tags = try g.tagParams(d);
-        const written = try g.print("*const {s}", .{try g.fnType(sig, null)});
+        const written = try g.fnTypeOf(d, f);
         // It differs between tags, so there's no one type to name
         const ptr = if (find_tags.len == 0) fn_type else written;
         if (find_tags.len == 0) try o.print(g.a, "pub const {s} = {s};\n\n", .{ fn_type, written });
         const typed = if (find_tags.len == 0) try g.print("{s}{s}", .{ g.inType(d), ptr }) else ptr;
-        const how = try shared.indentRest(g.a, try g.finding(d, f.found, typed, false), 4);
+        const how = try g.basesFinding(d, f) orelse try shared.indentRest(g.a, try g.finding(d, f.found, typed, false), 4);
         try o.print(g.a, "pub fn {s}({s}) ?{s} {{\n{s}    return {s};\n}}\n\n", .{ find, find_tags, typed, try shared.indent(g.a, try g.discards(fsc), 4), how });
         return o.items;
+    }
+
+    /// Finding an inherited function as its base does, so it's found once. Null if it isn't one, or differs between other tags.
+    fn basesFinding(g: *Gen, d: Unit.DeclId, f: Unit.Function) Error!?[]const u8 {
+        const base = f.base orelse return null;
+        if (!std.mem.eql(usize, try g.givenSets(d), try g.givenSets(base))) return null;
+        const around = if (g.taggedAround(d)) |outer| g.rel[@backingInt(outer)] else 0;
+        if (g.rel[@backingInt(g.decl(base).owner.?)] & ~(g.rel[@backingInt(d)] | around) != 0) return null;
+        const args = try g.tagArgs(d) orelse "";
+        const n = shared.lastName(g.decl(base).name);
+        return try g.print("@ptrCast({s}.{s}({s}))", .{ try g.path(g.decl(base).owner.?), try g.id(try g.print("{s}_find", .{n})), args });
     }
 
     /// `@This().` for what's written in a type, whose names can be the namespace's too.
@@ -2680,6 +2775,7 @@ const Gen = struct {
 
     /// `val` as a Zig expression of type `t`.
     fn value(g: *Gen, t: Unit.TypeId, val: Unit.Value) Error![]const u8 {
+        if (g.u.bigOf(t)) |held| return g.print(".of({s})", .{try g.value(held, val)});
         const r = g.resolved(t);
         if (r == .optional) {
             const child = r.optional;
@@ -2779,6 +2875,29 @@ const Gen = struct {
         };
     }
 };
+
+/// What `Skry.Big` does.
+const big_calls =
+    \\
+    \\    pub const Held = T;
+    \\
+    \\    const @"skry.Bits" = @Int(.unsigned, 8 * @sizeOf(T));
+    \\
+    \\    pub fn of(value: T) @This() {
+    \\        const bits = @byteSwap(@as(*const @"skry.Bits", @ptrCast(@alignCast(&value))).*);
+    \\        return @as(*const @This(), @ptrCast(@alignCast(&bits))).*;
+    \\    }
+    \\
+    \\    pub fn get(self: @This()) T {
+    \\        const bits = @byteSwap(@as(*const @"skry.Bits", @ptrCast(@alignCast(&self))).*);
+    \\        return @as(*const T, @ptrCast(@alignCast(&bits))).*;
+    \\    }
+    \\
+    \\    pub fn set(self: *@This(), value: T) void {
+    \\        self.* = .of(value);
+    \\    }
+    \\
+;
 
 /// `Promise`'s own makers, through a `SkryRt.Runtime`, so a decl literal makes one.
 const promise_makers =

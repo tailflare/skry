@@ -71,6 +71,8 @@ static void against_msvc() {
     alignas(16) uintptr_t square_at[4];
     Calls::Shape *s = skry_oracle_square(square_at, 3);
     CHECK(s->area(2) == 18 && s->bounds().hi == 3);
+    auto *t = reinterpret_cast<Calls::Tile *>(s);
+    CHECK(t->area(2) == 18 && t->bounds().hi == 3);
 }
 #endif
 
@@ -111,6 +113,8 @@ int main() {
     Square square(3);
     Calls::Shape *s = &square;
     CHECK(s->area(2) == 18 && s->bounds().hi == 3);
+    auto *tile = reinterpret_cast<Calls::Corner *>(s);
+    CHECK(tile->area(2) == 18 && tile->bounds().hi == 3 && tile->area_find()(tile, 1) == 9);
     s->destroy();
     CHECK(square.side == 0);
 

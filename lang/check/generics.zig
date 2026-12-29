@@ -244,7 +244,7 @@ fn isFunction(c: *Checker, t: Unit.TypeId) bool {
 }
 
 /// The instance of `id` with `args`, added on first use, where `file` and `at` are.
-fn made(c: *Checker, id: Unit.DeclId, args: []const Unit.Instance.Arg, file: u32, at: u32) Error!Unit.DeclId {
+pub fn made(c: *Checker, id: Unit.DeclId, args: []const Unit.Instance.Arg, file: u32, at: u32) Error!Unit.DeclId {
     const got = try c.instances.getOrPut(c.a, try instanceKey(c, id, args));
     if (got.found_existing) return got.value_ptr.*;
     var open = false;

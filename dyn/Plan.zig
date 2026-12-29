@@ -79,17 +79,28 @@ pub fn make(a: Allocator, u: *const Unit, sig: Unit.Signature, v: usize, rest: [
     return build(a, u.variants[v].platform, sig.convention, shapes, ret, sig.params.len);
 }
 
+/// Plans a call to declared function `f`.
+pub fn function(a: Allocator, u: *const Unit, f: Unit.Function, v: usize) Error!@This() {
+    return if (u.isAfter(f, v)) leading(a, u, f.signature, v, false, 1) else make(a, u, f.signature, v, &.{});
+}
+
+/// Plans a call to `f` that takes a data pointer first, as a detour does.
+pub fn functionWithData(a: Allocator, u: *const Unit, f: Unit.Function, v: usize) Error!@This() {
+    return leading(a, u, f.signature, v, true, if (u.isAfter(f, v)) 2 else null);
+}
+
 /// Plans a COM or `[Virtual]` method call, with the object as the first argument.
 pub fn method(a: Allocator, u: *const Unit, sig: Unit.Signature, v: usize) Error!@This() {
-    return selfFirst(a, u, sig, v, u.resultAfterSelf(sig.ret, v));
+    return leading(a, u, sig, v, true, if (u.resultAfterSelf(sig.ret, v)) 1 else null);
 }
 
 /// Plans a call that takes a data pointer first, like a fn value's.
 pub fn withData(a: Allocator, u: *const Unit, sig: Unit.Signature, v: usize) Error!@This() {
-    return selfFirst(a, u, sig, v, false);
+    return leading(a, u, sig, v, true, null);
 }
 
-fn selfFirst(a: Allocator, u: *const Unit, sig: Unit.Signature, v: usize, after: bool) Error!@This() {
+/// With a pointer before `sig`'s parameters if `first`, and the result through one that's argument `result`.
+fn leading(a: Allocator, u: *const Unit, sig: Unit.Signature, v: usize, first: bool, result: ?usize) Error!@This() {
     if (sig.variadic) return error.Unsupported;
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
@@ -97,20 +108,21 @@ fn selfFirst(a: Allocator, u: *const Unit, sig: Unit.Signature, v: usize, after:
     const platform = u.variants[v].platform;
     const word = platform.pointerSize();
     const pointer: Shape = .{ .size = word, .alignment = word, .parts = try ar.dupe(Part, &.{.{ .offset = 0, .size = word, .float = false }}), .aggregate = false };
-    const lead: usize = if (after) 2 else 1;
-    const shapes = try ar.alloc(Shape, lead + sig.params.len);
-    @memset(shapes[0..lead], pointer);
-    for (sig.params, shapes[lead..]) |p, *s| s.* = try shape(ar, u, p.type, v);
+    var list: std.ArrayList(Shape) = .empty;
+    if (first) try list.append(ar, pointer);
+    for (sig.params) |p| try list.append(ar, try shape(ar, u, p.type, v));
+    if (result) |at| try list.insert(ar, at, pointer);
+    const shapes = list.items;
     const ret = try shape(ar, u, sig.ret, v);
-    if (!after) return build(a, platform, sig.convention, shapes, ret, shapes.len);
+    const at = result orelse return build(a, platform, sig.convention, shapes, ret, shapes.len);
     // The hidden pointer is both an argument and the return value
     var p = try build(a, platform, sig.convention, shapes, pointer, shapes.len);
-    const to = p.args[1].value[0].to;
-    a.free(p.args[1].value);
+    const to = p.args[at].value[0].to;
+    a.free(p.args[at].value);
     a.free(p.ret.value);
     const args = try a.alloc(Arg, p.args.len - 1);
-    args[0] = p.args[0];
-    @memcpy(args[1..], p.args[2..]);
+    @memcpy(args[0..at], p.args[0..at]);
+    @memcpy(args[at..], p.args[at + 1 ..]);
     a.free(p.args);
     p.args = args;
     p.ret = .{ .sret = to };

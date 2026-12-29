@@ -1126,9 +1126,10 @@ const Gen = struct {
                         // `[count]T` takes no room, so it's a slice instead
                         const item = try g.ty(arr.child);
                         const count = try g.member(arr.count.?);
-                        try accessors.print(g.a, "    pub unsafe fn {s}(&self) -> &[{s}] {{\n        unsafe {{ ::core::slice::from_raw_parts((self as *const Self as *const u8).add({d}) as *const {s}, self.{s} as usize) }}\n    }}\n", .{ field, item, pl.offset, item, count });
+                        const big: []const u8 = if (shared.isCountBig(g.u, c, arr)) ".get()" else "";
+                        try accessors.print(g.a, "    pub unsafe fn {s}(&self) -> &[{s}] {{\n        unsafe {{ ::core::slice::from_raw_parts((self as *const Self as *const u8).add({d}) as *const {s}, self.{s}{s} as usize) }}\n    }}\n", .{ field, item, pl.offset, item, count, big });
                         const mutable = try g.member(try std.fmt.allocPrint(g.a, "{s}_mut", .{f.name}));
-                        try accessors.print(g.a, "    pub unsafe fn {s}(&mut self) -> &mut [{s}] {{\n        unsafe {{ ::core::slice::from_raw_parts_mut((self as *mut Self as *mut u8).add({d}) as *mut {s}, self.{s} as usize) }}\n    }}\n", .{ mutable, item, pl.offset, item, count });
+                        try accessors.print(g.a, "    pub unsafe fn {s}(&mut self) -> &mut [{s}] {{\n        unsafe {{ ::core::slice::from_raw_parts_mut((self as *mut Self as *mut u8).add({d}) as *mut {s}, self.{s}{s} as usize) }}\n    }}\n", .{ mutable, item, pl.offset, item, count, big });
                         continue;
                     }
                     if (pl.padded) try out.print(g.a, "    pub _pad{x}: [u8; {d}],\n", .{ pl.offset - pl.gap, pl.gap });
@@ -1494,6 +1495,7 @@ const Gen = struct {
 
     /// `val` as a Rust expression of type `t`.
     pub fn expr(g: *Gen, t: Unit.TypeId, val: Unit.Value) Error![]const u8 {
+        if (g.u.bigOf(t)) |held| return g.print("{s}::Big::of({s})", .{ g.skryCrate(), try g.expr(held, val) });
         const r = g.resolved(t);
         if (r == .optional) {
             const child = r.optional;
@@ -2074,10 +2076,10 @@ const Gen = struct {
                 const init = try g.where(at, v) orelse return null;
                 return .{
                     .before = try g.print("    static WHERE: {s} = {s};\n", .{ by, init }),
-                    .call = try g.print("{s}::find(&SLOT, c{s}, &WHERE)", .{ by, try quoted(g.a, g.d(x).name) }),
+                    .call = try g.print("{s}::find(&SLOT, c{s}, &WHERE)", .{ by, try quoted(g.a, shared.foundAs(g.u, x)) }),
                 };
             },
-            .table, .made, .entry, .given, .field => unreachable,
+            .table, .made, .entry, .given, .field, .slot => unreachable,
         }
     }
 
@@ -2103,9 +2105,34 @@ const Gen = struct {
         return g.print("{s}::missing({s})", .{ g.skryCrate(), try quoted(g.a, g.d(x).name) });
     }
 
+    /// Writes `X_fn`, `X_find` and `X` for a function in its object's table.
+    fn slotOn(g: *Gen, x: Unit.DeclId, v: usize) Error!?[]const u8 {
+        const f = g.d(x).kind.function;
+        const at = f.found.slot.on(g.d(x).*, v) orelse return null;
+        const n = try g.shortName(x);
+        const owner = shared.ownerOf(g.u, x).?;
+        const mn = try g.memberName(x, owner);
+        const called = g.u.called(f, v);
+        var rest = f.signature;
+        rest.params = rest.params[1..];
+        const ps = try g.idiomParams(rest, .takes);
+        const comma: []const u8 = if (ps.to_abi.len > 0) ", " else "";
+        const call = if (!g.u.isAfter(f, v))
+            try g.print("unsafe {{ self.{s}_find()(self as *mut Self as _{s}{s}) }}", .{ mn, comma, ps.to_abi })
+        else
+            try g.print("{{\n        let mut out = ::core::mem::MaybeUninit::<{s}>::uninit();\n        unsafe {{ *self.{s}_find()(self as *mut Self as _, out.as_mut_ptr(){s}{s}) }}\n    }}", .{ try g.ty(rest.ret), mn, comma, ps.to_abi });
+        const does = if (g.idiomKind(rest.ret) == .none) call else try g.print("let r = {s};\n    {s}", .{ call, try g.fromAbi(rest.ret, "r", .gives) });
+        var items: std.ArrayList(u8) = .empty;
+        try shared.docs(g.a, &items, g.d(x).doc, "");
+        try items.print(g.a, "pub fn {s}_find(&self) -> {s}_fn {{\n    unsafe {{ ::core::mem::transmute::<usize, {s}_fn>(*(*(self as *const Self as *const *const usize)).add({d})) }}\n}}\n\n", .{ mn, n, n, at });
+        try items.print(g.a, "pub fn {s}(&mut self{s}{s}){s} {{\n    {s}\n}}\n", .{ mn, if (ps.idioms.len > 0) ", " else "", ps.idioms, try g.idiomRet(rest.ret, ""), does });
+        return try g.print("pub type {s}_fn = {s};\n\n{s}", .{ n, try g.fnPointerType(called, null), try inImpl(g.a, try g.shortName(owner), items.items) });
+    }
+
     /// Writes `X_fn`, `X_find` and `X`. Rust can't define variadics, so `X()` gives the function instead.
     fn function(g: *Gen, x: Unit.DeclId, sig: Unit.Signature, found: Unit.Found, v: usize) Error!?[]const u8 {
         if (found == .field) return g.fieldOn(x, sig, found.field, v);
+        if (found == .slot) return g.slotOn(x, v);
         const n = try g.shortName(x);
         const owner = shared.ownerOf(g.u, x);
         // In its type's `impl`, without its type's name
@@ -2113,9 +2140,10 @@ const Gen = struct {
         const params = try g.paramList(sig);
         var out: std.ArrayList(u8) = .empty;
         var items: std.ArrayList(u8) = .empty;
-        try out.print(g.a, "pub type {s}_fn = {s};\n\n", .{ n, try g.fnPointerType(sig, null) });
+        const after = g.u.isAfter(g.d(x).kind.function, v);
+        try out.print(g.a, "pub type {s}_fn = {s};\n\n", .{ n, try g.fnPointerType(g.u.called(g.d(x).kind.function, v), null) });
         if (owner != null) try shared.docs(g.a, &items, g.d(x).doc, "");
-        if (g.options.linked.has(g.u, found)) {
+        if (!after and g.options.linked.has(g.u, found)) {
             const at = shared.exportOn(found.@"export", v) orelse return null;
             try out.appendSlice(g.a, try g.linkBlock(at.library));
             try out.print(g.a, "unsafe extern \"{s}\" {{\n    #[link_name = {s}]\n    pub fn {s}_linked({s}{s}){s};\n}}\n\n", .{
@@ -2145,8 +2173,12 @@ const Gen = struct {
             var rest = sig;
             rest.params = sig.params[1..];
             const ps = try g.idiomParams(rest, .takes);
-            const args = if (ps.to_abi.len > 0) try g.print("self as *mut Self as _, {s}", .{ps.to_abi}) else "self as *mut Self as _";
-            try items.print(g.a, "pub fn {s}(&mut self{s}{s}){s} {{\n    {s}\n}}\n", .{ mn, if (ps.idioms.len > 0) ", " else "", ps.idioms, try g.idiomRet(sig.ret, ""), try g.calling(x, sig, find, args) });
+            const comma: []const u8 = if (ps.to_abi.len > 0) ", " else "";
+            const with = if (after)
+                try g.print("{{ let mut out = ::core::mem::MaybeUninit::<{s}>::uninit(); *f(self as *mut Self as _, out.as_mut_ptr(){s}{s}) }}", .{ try g.ty(sig.ret), comma, ps.to_abi })
+            else
+                try g.print("f(self as *mut Self as _{s}{s})", .{ comma, ps.to_abi });
+            try items.print(g.a, "pub fn {s}(&mut self{s}{s}){s} {{\n    {s}\n}}\n", .{ mn, if (ps.idioms.len > 0) ", " else "", ps.idioms, try g.idiomRet(sig.ret, ""), try g.matching(x, sig, find, with) });
         } else {
             const ps = try g.idiomParams(sig, .takes);
             try items.print(g.a, "pub fn {s}({s}){s} {{\n    {s}\n}}\n", .{ mn, ps.idioms, try g.idiomRet(sig.ret, "'static "), try g.calling(x, sig, find, ps.to_abi) });

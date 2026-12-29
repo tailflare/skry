@@ -13,6 +13,7 @@ const rust = @import("gen/rust.zig");
 const cs = @import("gen/cs.zig");
 const slang = @import("gen/slang.zig");
 const library = @import("library.zig");
+const inherited = @import("inherit.zig").inherited;
 
 const Allocator = std.mem.Allocator;
 
@@ -308,7 +309,7 @@ pub fn write(a: Allocator, unit: *const Unit, as: As, w: *std.Io.Writer, problem
         },
         inline .c, .zig, .cpp, .rust, .cs, .slang => |options, gen| {
             var note: []const u8 = "";
-            @field(@This(), @tagName(gen)).write(a, unit, options, w, &note) catch |err| switch (err) {
+            @field(@This(), @tagName(gen)).write(a, try inherited(a, unit), options, w, &note) catch |err| switch (err) {
                 error.Unsupported => {
                     try problems.append(a, .{ .message = note });
                     return error.Failed;

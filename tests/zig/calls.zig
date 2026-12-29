@@ -93,6 +93,8 @@ fn againstMsvc() void {
     const s = skry_oracle_square(&square_at, 3);
     check(s.area(2) == 18, @src());
     check(std.meta.eql(s.bounds(), .{ .lo = 0, .hi = 3 }), @src());
+    const t: *Calls.Tile = @ptrCast(s);
+    check(t.side == 3 and t.area(2) == 18 and std.meta.eql(t.bounds(), .{ .lo = 0, .hi = 3 }), @src());
 }
 
 pub fn main() void {
@@ -139,6 +141,10 @@ pub fn main() void {
     var square: Square = .{ .base = .{ .vtbl = &Calls.Shape.Impl(Square).vtable }, .side = 3 };
     check(square.base.area(2) == 18, @src());
     check(square.base.bounds().hi == 3, @src());
+    const tile: *Calls.Corner = @ptrCast(&square);
+    check(tile.area(2) == 18 and tile.bounds().hi == 3, @src());
+    const area: Calls.Corner.area_fn = tile.area_find();
+    check(area(tile, 1) == 9, @src());
     square.base.destroy();
     check(square.side == 0, @src());
 

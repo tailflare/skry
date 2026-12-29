@@ -22,6 +22,17 @@ comptime {
     std.debug.assert(@as(u16, @bitCast(Example.Flags.top.with(.{ .on = true }))) == 0xF001);
 }
 
+// A big-endian struct's bytes are in a file's order, its values as usual
+comptime {
+    const h: Example.Header = .{ .count = .of(2) };
+    if (h.magic.get() != 0x01020304 or h.order.get() != .first or !h.flags.get().last or h.scale.get() != 1.5 or h.sizes[1].get() != -2 or h.count.get() != 2) @compileError("a default");
+    if (@as([4]u8, @bitCast(h.magic.swapped))[0] != 1 or @as(u32, @bitCast(h.scale.swapped)) != 0xC03F) @compileError("its bytes");
+    if (Example.header.magic.get() != 5 or Example.header.order.get() != .second or Example.header.wide.get() != 7) @compileError("a constant");
+    var half: Example.Half = .{ .little = 1 };
+    half.big.set(3);
+    if (half.big.swapped != 3 << 24) @compileError("one field");
+}
+
 export fn example_use() i32 {
     var flags: Example.Flags = .{ .on = false, .level = 0, .job = 0, .last = false };
     flags.level = 5;
@@ -58,5 +69,8 @@ export fn example_use() i32 {
     var unknown = tagged;
     @as(*u8, @ptrCast(&unknown.tag)).* = 9;
     if (unknown.get() != null) return -9;
+    var words = [_]u16{ 0, 0x0201 };
+    const header: *Example.Header = @ptrCast(@alignCast(&words));
+    _ = header.items();
     return @as(i32, flags.level) + @as(i32, @intFromFloat(tagged.payload.float)) + @as(i32, @intCast(got)) + @as(i32, @intCast(builtins.hp.get().? + Example.count + items[2]));
 }

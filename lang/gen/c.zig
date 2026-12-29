@@ -69,7 +69,7 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     try w.writeAll("\n");
     for (0..u.decls.len) |i| try g.emit(id(i));
     // After every type, as they're measured
-    for (u.decls, 0..) |d, i| if (g.written(d) and shapedBy(g.u, d) != null) try shared.perVariant(&g, id(i), Gen.shapeOn);
+    for (u.decls, 0..) |d, i| if (g.written(d) and shapedBy(g.u, d, 0) != null) try shared.perVariant(&g, id(i), Gen.shapeOn);
     for (u.decls, 0..) |d, i| if (u.files[d.source.file].library == null) switch (d.kind) {
         .function => |f| if (shared.isGiven(f.found)) try g.entry(id(i), f),
         else => {},
@@ -77,9 +77,9 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
 }
 
 /// A function's or function type's signature, which C writes an `X_shape` for.
-fn shapedBy(u: *const Unit, d: Unit.Decl) ?Unit.Signature {
+fn shapedBy(u: *const Unit, d: Unit.Decl, v: usize) ?Unit.Signature {
     return switch (d.kind) {
-        .function => |f| f.signature,
+        .function => |f| u.called(f, v),
         .alias => |t| switch (u.typeOf(t)) {
             .function => |f| f,
             else => null,
@@ -808,6 +808,7 @@ const Gen = struct {
             },
             .function => |f| switch (f.found) {
                 .table, .made, .entry, .given => unreachable,
+                .slot => try g.needSignature(f.signature),
                 .located => |at| {
                     try g.needSignature(f.signature);
                     try g.emit(x.attributes[at].decl);
@@ -824,7 +825,7 @@ const Gen = struct {
                 switch (s.found) {
                     .located => |at| try g.emit(x.attributes[at].decl),
                     .@"export" => {},
-                    .table, .made, .entry, .given, .field => unreachable,
+                    .table, .made, .entry, .given, .field, .slot => unreachable,
                 }
             },
             .attribute => |a| if (a.isLocator()) for (a.fields) |f| if (f.type) |t| try g.need(t, true),
@@ -961,16 +962,16 @@ const Gen = struct {
                 const init = try g.where(a, v) orelse return null;
                 return .{
                     .before = try std.fmt.allocPrint(g.a, "{s}static const {s} {s} = {s};\n", .{ before.items, by, values, init }),
-                    .call = try std.fmt.allocPrint(g.a, "{s}_slot(&slot, {s}, &{s})", .{ by, try quoted(g.a, g.decl(d).name), values }),
+                    .call = try std.fmt.allocPrint(g.a, "{s}_slot(&slot, {s}, &{s})", .{ by, try quoted(g.a, shared.foundAs(g.u, d)), values }),
                 };
             },
-            .table, .made, .entry, .given, .field => unreachable,
+            .table, .made, .entry, .given, .field, .slot => unreachable,
         }
     }
 
     /// Writes `X_shape`, what a function of its type takes and gives, for generics over function types.
-    fn shapeOn(g: *Gen, d: Unit.DeclId, _: usize) Error!?[]const u8 {
-        const sig = shapedBy(g.u, g.decl(d).*).?;
+    fn shapeOn(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
+        const sig = shapedBy(g.u, g.decl(d).*, v).?;
         const n = try g.name(d);
         var out: std.ArrayList(u8) = .empty;
         if (sig.params.len > 0) {
@@ -1032,16 +1033,45 @@ const Gen = struct {
         });
     }
 
+    /// Writes `X_fn`, `X_find` and `X` for a function in its object's table.
+    fn slotOn(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
+        const x = g.decl(d);
+        const f = x.kind.function;
+        const at = f.found.slot.on(x.*, v) orelse return null;
+        const sig = f.signature;
+        const called = g.u.called(f, v);
+        const n = try g.name(d);
+        const sc = try g.enter();
+        defer g.leave(sc);
+        for ([_][]const u8{ "table", "at", "skry_result" }) |taken| try sc.reserve(taken);
+        const names = try g.paramNames(sig);
+        var out: std.Io.Writer.Allocating = .init(g.a);
+        const w = &out.writer;
+        try w.print("typedef {s};\n", .{try g.function(called, try std.fmt.allocPrint(g.a, "({s}*{s}_fn)", .{ shared.cConvention(sig.convention), n }), false, null, null)});
+        try w.print("static inline {s}_fn {s}_find({s}) {{\n    const uintptr_t *table;\n    uintptr_t at;\n    memcpy(&table, {s}, sizeof table);\n    memcpy(&at, table + {d}, sizeof at);\n    return ({s}_fn)at;\n}}\n", .{ n, n, try g.declare(sig.params[0].type, names[0], ""), names[0], at, n });
+        const head = try g.function(plain(sig), n, true, null, names);
+        const passed = try shared.args(g.a, g.scope, names);
+        if (called.params.len == sig.params.len) {
+            try w.print("static inline {s} {{ {s}{s}_find({s})({s}); }}\n", .{ head, g.returns(sig.ret), n, names[0], passed });
+        } else {
+            try w.print("static inline {s} {{ {s}; {s}_find({s})({s}, &skry_result{s}); return skry_result; }}\n", .{ head, try g.declare(sig.ret, "skry_result", ""), n, names[0], names[0], passed[names[0].len..] });
+        }
+        return out.written();
+    }
+
     /// Writes `X_fn`, `X_find` and `X` for a function.
     fn functionOn(g: *Gen, d: Unit.DeclId, context: struct { Unit.Signature, Unit.Found }, v: usize) Error!?[]const u8 {
         const sig, const found = context;
         if (found == .field) return g.fieldOn(d, sig, found.field, v);
+        if (found == .slot) return g.slotOn(d, v);
         const n = try g.name(d);
         var out: std.Io.Writer.Allocating = .init(g.a);
         const w = &out.writer;
         const fn_type = try std.fmt.allocPrint(g.a, "{s}_fn", .{n});
-        try w.print("typedef {s};\n", .{try g.function(sig, try std.fmt.allocPrint(g.a, "({s}*{s})", .{ shared.cConvention(sig.convention), fn_type }), false, null, null)});
-        if (g.options.linked.has(g.u, found)) {
+        const f = g.decl(d).kind.function;
+        const after = g.u.isAfter(f, v);
+        try w.print("typedef {s};\n", .{try g.function(g.u.called(f, v), try std.fmt.allocPrint(g.a, "({s}*{s})", .{ shared.cConvention(sig.convention), fn_type }), false, null, null)});
+        if (!after and g.options.linked.has(g.u, found)) {
             const name_on = exportOn(found.@"export", v) orelse return null;
             const l = try shared.link(g.a, g.u, n, name_on.symbol, sig, v);
             try w.print("SKRY_EXTERN {s} {s};\n{s}", .{ try g.function(sig, n, true, null, null), l.label, l.pragma });
@@ -1067,9 +1097,15 @@ const Gen = struct {
             defer g.leave(sc);
             try sc.reserve("f");
             try sc.reserve("none");
+            try sc.reserve("skry_result");
             const names = try g.paramNames(sig);
-            try w.print("static inline {s} {{\n    {s} f = {s}_find();\n    if (!f) {s}\n    {s}f({s});\n}}\n", .{
-                try g.function(plain(sig), n, true, null, names), fn_type, n, try g.missing(d, sig.ret), g.returns(sig.ret), try shared.args(g.a, g.scope, names),
+            const passed = try shared.args(g.a, g.scope, names);
+            const call = if (after)
+                try std.fmt.allocPrint(g.a, "{s};\n    f({s}, &skry_result{s});\n    return skry_result;", .{ try g.declare(sig.ret, "skry_result", ""), names[0], passed[names[0].len..] })
+            else
+                try std.fmt.allocPrint(g.a, "{s}f({s});", .{ g.returns(sig.ret), passed });
+            try w.print("static inline {s} {{\n    {s} f = {s}_find();\n    if (!f) {s}\n    {s}\n}}\n", .{
+                try g.function(plain(sig), n, true, null, names), fn_type, n, try g.missing(d, sig.ret), call,
             });
         }
         return out.written();
@@ -1443,6 +1479,13 @@ const Gen = struct {
             .@"opaque" => try w.print("struct {s} {{\n    SKRY_ALIGN({d}) uint8_t bytes[{d}];\n}};\n", .{ n, lay.alignment, lay.size }),
             .@"struct" => |c| {
                 if (lay.size == 0) return "";
+                if (g.u.bigIn(d)) |held| {
+                    // Kept as bits, so a swapped float is never loaded as one
+                    try w.print("struct {s} {{\n    uint{d}_t swapped;\n}};\n", .{ n, lay.size * 8 });
+                    try w.print("static inline {s} {{\n    {s};\n    for (int i = 0; i < {d}; i++) ((uint8_t *)&out)[i] = ((const uint8_t *)&x)[{d} - i];\n    return out;\n}}\n", .{ try g.declare(held, try std.fmt.allocPrint(g.a, "{s}_get({s} x)", .{ n, n }), ""), try g.declare(held, "out", ""), lay.size, lay.size - 1 });
+                    try w.print("static inline {s} {s}_of({s}) {{\n    {s} out;\n    for (int i = 0; i < {d}; i++) ((uint8_t *)&out)[i] = ((const uint8_t *)&x)[{d} - i];\n    return out;\n}}\n", .{ n, n, try g.declare(held, "x", ""), n, lay.size, lay.size - 1 });
+                    return out.written();
+                }
                 if (lay.pack) |p| try w.print("#pragma pack(push, {d})\n", .{p});
                 try w.print("struct {s} {{\n", .{n});
                 var raise = lay.raised;
@@ -1610,6 +1653,10 @@ const Gen = struct {
 
     /// `v` as a C initializer.
     fn initializer(g: *Gen, t: Unit.TypeId, v: Unit.Value) Error![]const u8 {
+        if (g.u.bigOf(t)) |held| {
+            const x = shared.swapped(g.u, held, v) orelse return g.unsupported("C writes a bitfield's value only where it's the same on every platform");
+            return std.fmt.allocPrint(g.a, "{{ UINT{d}_C(0x{x}) }}", .{ x.bits, x.number });
+        }
         if (try g.literal(t, v)) |text| return text;
         if (g.resolved(t) == .optional) {
             const child = g.resolved(t).optional;

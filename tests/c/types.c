@@ -6,6 +6,8 @@ _Static_assert(Example_Flags_busy == 0x101B, "a bitfield's constant is its numbe
 _Static_assert(Example_Flags_enabled == 1, "an alias is its bit");
 _Static_assert(Example_Flags_top == 0xF000, "a mask is its number");
 
+_Static_assert(sizeof(Example_Header) == 48, "a big-endian struct is as big as another");
+
 int example_use(void) {
     Example_Flags flags = 0;
     flags = Example_Flags_set_level(flags, 5);
@@ -18,5 +20,5 @@ int example_use(void) {
     Example_Text text = { .s = SKRY_TEXT("hi") };
     Example_Work work = { .tag = Example_WorkKind_idle };
     text.s = Skry_String_from(text.s.len == 2 ? "abc" : NULL);
-    return Example_Flags_level(flags) + (int)*Example_Tagged_as_float(&tagged) + (Example_Tagged_as_int(&tagged) != NULL) + (int)builtins.got.error + (int)Example_count + (int)Example_primes.len + (int)Example_shelf.books.ptr[1].pages + (int)builtins.items.len + (int)builtins.hp.value + (int)text.s.len + (int)Example_picked.int_ + (Example_unset.tag == Example_Kind_none) + (Example_Work_as_run(&work) == NULL);
+    return Example_Flags_level(flags) + (int)*Example_Tagged_as_float(&tagged) + (Example_Tagged_as_int(&tagged) != NULL) + (int)builtins.got.error + (int)Example_count + (int)Example_primes.len + (int)Example_shelf.books.ptr[1].pages + (int)builtins.items.len + (int)builtins.hp.value + (int)text.s.len + (int)Example_picked.int_ + (Example_unset.tag == Example_Kind_none) + (Example_Work_as_run(&work) == NULL) + (int)Skry_Big_u32_get(Example_header.magic) + (int)Skry_Big_Example_Order_get(Example_header.order);
 }

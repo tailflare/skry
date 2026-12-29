@@ -8,6 +8,10 @@ namespace Skry;
 [On(field)]
 attribute Offset { bytes: u64 }
 
+/// Its numbers, enums and bitfields are big endian, as `Skry.Big`. What's in a struct inside it is as that one says.
+[On(struct, union, field)]
+attribute BigEndian {}
+
 /// Its size in bytes. Can't be smaller than its fields need.
 [On(struct, union, opaque)]
 attribute Size { bytes: u64 }
@@ -90,6 +94,9 @@ struct FieldPlace {
     mask: u8,
 }
 
+/// A big-endian number, enum or bitfield, as a file has it. `get` and `set` swap its bytes.
+struct Big<T> { swapped: T }
+
 // Tables
 
 /// A COM interface's id. Makes the trait a COM interface.
@@ -100,8 +107,8 @@ attribute Iid { guid: string }
 [On(trait)]
 attribute Virtual {}
 
-/// A method's place in its table, for skipping ones you don't declare.
-[On(method)]
+/// Its place in its object's table. A trait's follow each other without it, and a type's function with it is a C++ class's virtual one.
+[On(method, fn)]
 attribute Slot { index: u32 }
 
 /// A GUID, written like "00000000-0000-0000-C000-000000000046".

@@ -98,6 +98,8 @@ fn against_msvc() {
     let mut square_at = [0u128; 2];
     let s = unsafe { &*skry_oracle_square(square_at.as_mut_ptr().cast(), 3.0) };
     assert!(s.area(2.0) == 18.0 && s.bounds().hi == 3);
+    let t = unsafe { &mut *(s as *const Calls::Shape as *mut Calls::Tile) };
+    assert!(t.side == 3.0 && t.area(2.0) == 18.0 && t.bounds().hi == 3);
 }
 
 fn main() {
@@ -142,6 +144,9 @@ fn main() {
     let square = Square { shape: Calls::Shape::of::<Square>(), side: Cell::new(3.0) };
     let s = &square.shape;
     assert!(s.area(2.0) == 18.0 && s.bounds().hi == 3);
+    let tile = unsafe { &mut *(&raw const square.shape as *mut Calls::Corner) };
+    assert!(tile.area(2.0) == 18.0 && tile.bounds().hi == 3);
+    assert!(unsafe { tile.area_find()(tile, 1.0) } == 9.0);
     s.destroy();
     assert!(square.side.get() == 0.0);
 

@@ -280,6 +280,19 @@ pub fn counted(u: *const Unit, f: Unit.Field) ?Unit.Array {
     };
 }
 
+/// The name a locator is given for `d`: an inherited function's is its base's.
+pub fn foundAs(u: *const Unit, d: Unit.DeclId) []const u8 {
+    const x = u.decl(d);
+    return u.decl(if (x.kind == .function) x.kind.function.base orelse d else d).name;
+}
+
+/// Whether the field with the length of `arr`, one of `c`'s, is big endian.
+pub fn isCountBig(u: *const Unit, c: Unit.Container, arr: Unit.Array) bool {
+    return for (c.fields) |f| {
+        if (std.mem.eql(u8, f.name, arr.count.?)) break if (f.type) |t| u.bigOf(t) != null else false;
+    } else false;
+}
+
 /// `t` as part of a name, like `pcu8` for `*const u8`.
 pub fn mangle(a: Allocator, u: *const Unit, out: *std.ArrayList(u8), t: Unit.TypeId, named: anytype) (Error || error{Unsupported})!void {
     switch (u.typeOf(t)) {
@@ -421,11 +434,14 @@ fn key(a: Allocator, u: *const Unit, x: Unit.Decl, v: usize) Error![]const u8 {
 fn foundKey(w: *std.Io.Writer, x: Unit.Decl, found: Unit.Found, v: usize) Error!void {
     switch (found) {
         .@"export" => |e| if (exportOn(e, v)) |n| try w.print("{s}!{s}", .{ n.library, n.symbol }),
-        .located => |i| for (x.attributes[i].args, 0..) |arg, j| {
-            if (arg.when == null or arg.when.?.contains(v)) try w.print("{d},", .{j});
-        },
+        .located => |i| try attributeKey(w, x.attributes[i], v),
+        .slot => |s| try attributeKey(w, x.attributes[s.attribute], v),
         .table, .made, .entry, .given, .field => {},
     }
+}
+
+fn attributeKey(w: *std.Io.Writer, at: Unit.Attribute, v: usize) Error!void {
+    for (at.args, 0..) |arg, j| if (arg.when == null or arg.when.?.contains(v)) try w.print("{d},", .{j});
 }
 
 /// Whether whatever's built with it gives it, instead of it being found.
@@ -552,6 +568,29 @@ pub fn bitsOf(u: *const Unit, d: Unit.DeclId, fields: Fields) ?u128 {
         got = n;
     };
     return got;
+}
+
+/// `val`, a `t`, as a big-endian file has it, and its size in bits. Null if variants differ.
+pub fn swapped(u: *const Unit, t: Unit.TypeId, val: Unit.Value) ?struct { bits: u16, number: u64 } {
+    const bits: u16 = @intCast(u.mem(t, 0).size * 8);
+    const n: u128 = switch (u.resolved(t)) {
+        .float => |width| blk: {
+            const f: f64 = switch (val) {
+                .int => |i| @floatFromInt(i),
+                else => val.float,
+            };
+            break :blk if (width == 32) @as(u32, @bitCast(@as(f32, @floatCast(f)))) else @as(u64, @bitCast(f));
+        },
+        .decl => |d| switch (u.decl(d).kind) {
+            .thin => |th| return swapped(u, th.backing, val),
+            .bitfield => if (val == .fields) bitsOf(u, d, val.fields) orelse return null else @bitCast(val.int),
+            .@"enum" => |e| @bitCast(if (val == .member) e.members[val.member].value else val.int),
+            else => unreachable,
+        },
+        else => @bitCast(val.int),
+    };
+    const whole: u64 = @truncate(n);
+    return .{ .bits = bits, .number = @byteSwap(whole) >> @intCast(64 - bits) };
 }
 
 /// `n` as bitfield `d`'s bits. Negatives wrap to its size.

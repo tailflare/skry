@@ -18,6 +18,18 @@ static unsafe class Test
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     static uint Bump(Manager* m, uint by) => m->id += by;
 
+    /// `Manager.range`, as MSVC makes it.
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvThiscall) })]
+    static Located.Range* RangeAfter(Manager* m, Located.Range* made, uint by)
+    {
+        *made = new Located.Range { lo = m->id, hi = m->id + by };
+        return made;
+    }
+
+    /// `Manager.range`, as other compilers make it.
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static Located.Range RangeFound(Manager* m, uint by) => new Located.Range { lo = m->id, hi = m->id + by };
+
     /// C# can't define variadics, so `sum` is only found, not called.
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     static void SumStandIn() { }
@@ -45,6 +57,9 @@ static unsafe class Test
             case "bump":
                 Check(name == "Located.Manager.bump", "bump's name");
                 return *slot = (nint)(delegate* unmanaged[Cdecl]<Manager*, uint, uint>)&Bump;
+            case "range":
+                Check(name == "Located.Manager.range", "range's name");
+                return *slot = OperatingSystem.IsWindows() ? (nint)(delegate* unmanaged[Thiscall]<Manager*, Located.Range*, uint, Located.Range*>)&RangeAfter : (nint)(delegate* unmanaged[Cdecl]<Manager*, uint, Located.Range>)&RangeFound;
             case "manager":
                 Check(name == "Located.Manager.instance", "the manager's name");
                 return *current;
@@ -141,6 +156,11 @@ static unsafe class Test
         Check(Manager.instance()->bump(2) == 9 && data[1] == 9 && *looked == 10, "bump");
         *current = 0;
         Check(Manager.instance() == null, "the manager not there yet");
+        var ranged = ((Manager*)data)->range(3);
+        Check(ranged.lo == data[0] && ranged.hi == data[0] + 3, "range");
+        Lead lead = default;
+        lead.@base.id = 2;
+        Check((&lead)->range(3).hi == 5, "its base's range");
         Check(Located.Missing.instance_find() == null && Located.Missing.instance() == null, "no manager");
         Check(Located.Globals.sum_find() == (nint)(delegate* unmanaged[Cdecl]<void>)&SumStandIn, "sum");
         Check((nint)Located.Globals.named_find() == (nint)(delegate* unmanaged[Cdecl]<int, int>)&Twice, "named");

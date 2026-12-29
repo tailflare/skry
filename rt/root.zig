@@ -418,8 +418,15 @@ pub const Unit = struct {
         if (dyn.platform == null) return error.Unsupported;
         const fd = u.unit.decl(d).kind.function;
         const a = u.arena.allocator();
-        const at = try resolve(u, d, fd.found);
         const f = try a.create(Function);
+        if (fd.found == .slot) {
+            var rest = fd.signature;
+            rest.params = rest.params[1..];
+            f.* = .{ .plan = try dyn.Plan.method(a, &u.unit, rest, u.variant), .slot = fd.found.slot.on(u.unit.decl(d).*, u.variant) orelse return error.Missing };
+            try u.functions.put(a, u.unit.decl(d).name, f);
+            return f;
+        }
+        const at = try resolve(u, d, fd.found);
         f.* = .{ .plan = try dyn.Plan.make(a, &u.unit, fd.signature, u.variant, &.{}), .address = at };
         try u.functions.put(a, u.unit.decl(d).name, f);
         return f;
@@ -696,7 +703,7 @@ pub const Unit = struct {
     // Views
 
     fn view(u: *Unit, t: U.TypeId, at: usize) DValue {
-        return .{ .unit = &u.unit, .variant = u.variant, .type = t, .ptr = @ptrFromInt(at) };
+        return .at(&u.unit, u.variant, t, @ptrFromInt(at));
     }
 
     /// A view for asking about `t`. Doesn't read anything.
@@ -777,10 +784,14 @@ const Table = struct {
 
 pub const Function = struct {
     plan: dyn.Plan,
-    address: usize,
+    address: usize = 0,
+
+    /// Where it is in its object's table, in place of an address.
+    slot: ?u32 = null,
 
     pub fn call(f: *Function, args: [*]const *anyopaque, result: *anyopaque) Status {
-        dyn.call(&f.plan, f.address, args[0..f.plan.args.len], result);
+        const address = if (f.slot) |slot| @as(*const *const [*]const usize, @ptrCast(@alignCast(args[0]))).*.*[slot] else f.address;
+        dyn.call(&f.plan, address, args[0..f.plan.args.len], result);
         return .ok;
     }
 };
@@ -960,7 +971,7 @@ fn resolve(u: *Unit, d: U.DeclId, found: U.Found) !usize {
             return if (at == 0) error.Missing else at;
         },
         // A field has no code to call, only its `place`
-        .table, .made, .entry, .given, .field => return error.Unsupported,
+        .table, .made, .entry, .given, .field, .slot => return error.Unsupported,
     }
 }
 

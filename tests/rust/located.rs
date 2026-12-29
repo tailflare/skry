@@ -16,6 +16,25 @@ unsafe extern "C" fn bump(manager: *mut Located::Manager, by: u32) -> u32 {
     }
 }
 
+/// `Manager.range`, as MSVC makes it.
+#[cfg(all(windows, target_arch = "x86"))]
+unsafe extern "thiscall" fn range(manager: *mut Located::Manager, out: *mut Located::Range, by: u32) -> *mut Located::Range {
+    unsafe { *out = Located::Range { lo: (*manager).id, hi: (*manager).id + by } };
+    out
+}
+
+#[cfg(all(windows, not(target_arch = "x86")))]
+unsafe extern "C" fn range(manager: *mut Located::Manager, out: *mut Located::Range, by: u32) -> *mut Located::Range {
+    unsafe { *out = Located::Range { lo: (*manager).id, hi: (*manager).id + by } };
+    out
+}
+
+/// `Manager.range`, as other compilers make it.
+#[cfg(not(windows))]
+unsafe extern "C" fn range(manager: *mut Located::Manager, by: u32) -> Located::Range {
+    unsafe { Located::Range { lo: (*manager).id, hi: (*manager).id + by } }
+}
+
 /// Rust can't define variadics, so `sum` is only found, not called.
 unsafe extern "C" fn sum_stand_in() {}
 
@@ -43,6 +62,12 @@ unsafe extern "C" fn by_sig(context: *mut c_void, name: *const c_char, at: *cons
         "bump" => {
             assert!(name == c"Located.Manager.bump");
             let found = bump as *const () as usize;
+            unsafe { *slot = found };
+            found
+        }
+        "range" => {
+            assert!(name == c"Located.Manager.range");
+            let found = range as *const () as usize;
             unsafe { *slot = found };
             found
         }
@@ -143,6 +168,18 @@ fn main() {
         assert!(Located::Manager::instance().is_some_and(|m| m.id == 7));
         assert!(LOOKED.load(Ordering::Relaxed) == 8);
         assert!(Located::Manager::instance().is_some_and(|m| m.bump(2) == 9) && MANAGER.id == 9);
+        let manager = &mut *&raw mut MANAGER;
+        assert!(manager.range(3).lo == 9 && manager.range(3).hi == 12);
+        let mut lead = Located::Lead { base: Located::Manager { id: 2 }, rank: 1 };
+        assert!(lead.range(3).hi == 5);
+        // A big-endian file
+        #[repr(align(4))]
+        struct File([u8; 10]);
+        let file = File([0x3F, 0xC0, 0, 0, 0, 2, 1, 0, 0, 7]);
+        let records = &*(&raw const file as *const Located::Records);
+        assert!(records.scale.get() == 1.5 && records.items().len() == 2 && records.items()[0].get() == 256 && records.items()[1].get() == 7);
+        let written = Located::written;
+        assert!(core::slice::from_raw_parts(&raw const written as *const u8, 6) == &file.0[..6]);
         assert!(Located::Manager::bump_find().map(|f| f as usize) == Some(bump as *const () as usize));
         CURRENT = core::ptr::null_mut();
         assert!(Located::Manager::instance().is_none());

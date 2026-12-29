@@ -15,6 +15,9 @@ ptr: [*]u8,
 /// A counted array's length, from its sibling field.
 count: ?u64 = null,
 
+/// Whether it's in a `Skry.Big`. `type` is what that holds.
+big: bool = false,
+
 pub const Error = error{
     /// The type can't do that, like a field of an int.
     WrongKind,
@@ -55,11 +58,14 @@ pub const Kind = enum {
 };
 
 pub fn at(u: *const Unit, variant: usize, t: TypeId, ptr: *anyopaque) Value {
-    return .{ .unit = u, .variant = variant, .type = t, .ptr = @ptrCast(ptr) };
+    const held = u.bigOf(t);
+    return .{ .unit = u, .variant = variant, .type = held orelse t, .ptr = @ptrCast(ptr), .big = held != null };
 }
 
 fn of(x: Value, t: TypeId, offset: u64) Value {
-    return .{ .unit = x.unit, .variant = x.variant, .type = t, .ptr = x.ptr + @as(usize, @intCast(offset)) };
+    var out = at(x.unit, x.variant, t, x.ptr + @as(usize, @intCast(offset)));
+    out.big = out.big or x.big;
+    return out;
 }
 
 pub fn kind(x: Value) Kind {
@@ -129,6 +135,16 @@ fn write(p: [*]u8, n: usize, v: u128) void {
     for (0..n) |i| p[i] = @truncate(v >> @intCast(8 * i));
 }
 
+/// Its `n` bytes as a number.
+fn number(x: Value, n: usize) u128 {
+    const v = read(x.ptr, n);
+    return if (x.big) @byteSwap(v) >> @intCast(128 - 8 * n) else v;
+}
+
+fn setNumber(x: Value, n: usize, v: u128) void {
+    write(x.ptr, n, if (x.big) @byteSwap(v) >> @intCast(128 - 8 * n) else v);
+}
+
 /// The pointer-sized word at `offset`.
 pub fn word(x: Value, offset: u64) u64 {
     return @intCast(read(x.ptr + @as(usize, @intCast(offset)), x.wordSize()));
@@ -177,21 +193,21 @@ fn fits(n: i128, s: IntShape) bool {
 /// Reads an int, enum or error set.
 pub fn int(x: Value) Error!i128 {
     const s = x.intShape(x.type) orelse return error.WrongKind;
-    return extend(read(x.ptr, s.bits / 8), s);
+    return extend(x.number(s.bits / 8), s);
 }
 
 pub fn setInt(x: Value, n: i128) Error!void {
     const s = x.intShape(x.type) orelse return error.WrongKind;
     if (!fits(n, s)) return error.OutOfRange;
-    write(x.ptr, s.bits / 8, @bitCast(n));
+    x.setNumber(s.bits / 8, @bitCast(n));
 }
 
 pub fn float(x: Value) Error!f64 {
     return switch (x.unit.resolved(x.type)) {
         .float => |width| switch (width) {
-            16 => @floatCast(@as(f16, @bitCast(@as(u16, @intCast(read(x.ptr, 2)))))),
-            32 => @floatCast(@as(f32, @bitCast(@as(u32, @intCast(read(x.ptr, 4)))))),
-            64 => @bitCast(@as(u64, @intCast(read(x.ptr, 8)))),
+            16 => @floatCast(@as(f16, @bitCast(@as(u16, @intCast(x.number(2)))))),
+            32 => @floatCast(@as(f32, @bitCast(@as(u32, @intCast(x.number(4)))))),
+            64 => @bitCast(@as(u64, @intCast(x.number(8)))),
             else => error.WrongKind,
         },
         else => error.WrongKind,
@@ -214,9 +230,9 @@ pub fn decimal(x: Value) Error!f64 {
 pub fn setFloat(x: Value, f: f64) Error!void {
     switch (x.unit.resolved(x.type)) {
         .float => |width| switch (width) {
-            16 => write(x.ptr, 2, @as(u16, @bitCast(@as(f16, @floatCast(f))))),
-            32 => write(x.ptr, 4, @as(u32, @bitCast(@as(f32, @floatCast(f))))),
-            64 => write(x.ptr, 8, @as(u64, @bitCast(f))),
+            16 => x.setNumber(2, @as(u16, @bitCast(@as(f16, @floatCast(f))))),
+            32 => x.setNumber(4, @as(u32, @bitCast(@as(f32, @floatCast(f))))),
+            64 => x.setNumber(8, @as(u64, @bitCast(f))),
             else => return error.WrongKind,
         },
         else => return error.WrongKind,
@@ -320,7 +336,7 @@ pub fn bits(x: Value, i: u32) Error!i128 {
     if (x.kind() != .bitfield) return error.WrongKind;
     const c = try x.container();
     const p = try x.placed(i);
-    const whole = read(x.ptr, @intCast((try x.layout()).size));
+    const whole = x.number(@intCast((try x.layout()).size));
     const raw = (whole >> @intCast(p.offset)) & mask(p.size);
     const signed = if (c.fields[i].type) |t| if (x.intShape(t)) |s| s.signed else false else false;
     return extend(raw, .{ .bits = @intCast(p.size), .signed = signed });
@@ -333,9 +349,9 @@ pub fn setBits(x: Value, i: u32, n: i128) Error!void {
     const signed = if (c.fields[i].type) |t| if (x.intShape(t)) |s| s.signed else false else false;
     if (!fits(n, .{ .bits = @intCast(p.size), .signed = signed })) return error.OutOfRange;
     const n_bytes: usize = @intCast((try x.layout()).size);
-    const whole = read(x.ptr, n_bytes);
+    const whole = x.number(n_bytes);
     const m = mask(p.size) << @intCast(p.offset);
-    write(x.ptr, n_bytes, (whole & ~m) | ((@as(u128, @bitCast(n)) << @intCast(p.offset)) & m));
+    x.setNumber(n_bytes, (whole & ~m) | ((@as(u128, @bitCast(n)) << @intCast(p.offset)) & m));
 }
 
 fn mask(width: u64) u128 {
@@ -379,7 +395,7 @@ pub fn deref(x: Value) Error!?Value {
     };
     const a = x.word(0);
     if (a == 0 or x.unit.resolved(p.child) == .void) return null;
-    return .{ .unit = x.unit, .variant = x.variant, .type = p.child, .ptr = @ptrFromInt(@as(usize, @intCast(a))) };
+    return at(x.unit, x.variant, p.child, @ptrFromInt(@as(usize, @intCast(a))));
 }
 
 /// Item count. Bytes, for a string.
@@ -402,7 +418,7 @@ pub fn element(x: Value, i: u64) Error!Value {
     if (x.kind() != .pointer and i >= try x.len()) return error.OutOfRange;
     if (start == 0) return error.Missing;
     const stride = x.unit.mem(child, x.variant).size;
-    return .{ .unit = x.unit, .variant = x.variant, .type = child, .ptr = @ptrFromInt(start + @as(usize, @intCast(i * stride))) };
+    return at(x.unit, x.variant, child, @ptrFromInt(start + @as(usize, @intCast(i * stride))));
 }
 
 /// Sets a slice's or string's address and count.

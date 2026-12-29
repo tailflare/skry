@@ -7,7 +7,16 @@ static_assert(Example::Flags_enabled.on(), "an alias is its bit");
 static_assert(Example::Flags_top.bits == 0xF000, "a mask is its number");
 static_assert((Example::Flags_top | Example::Flags_enabled).bits == 0xF001, "bits join");
 
+// A big-endian struct's values are as usual, its bytes in a file's order
+static_assert(Example::Header{}.magic.get() == 0x01020304 && Example::Header{}.magic.swapped == 0x04030201);
+static_assert(Example::Header{}.order.get() == Example::Order::first && Example::Header{}.flags.get().last() && Example::Header{}.scale.get() == 1.5f);
+static_assert(Example::Header{}.sizes[1].get() == -2);
+static_assert(Example::header.magic.get() == 5 && Example::header.order.get() == Example::Order::second && Example::header.wide.get() == 7);
+
 int example_use() {
+    Example::Half half{};
+    half.big.set(3);
+    if (half.big.swapped != 3u << 24 || half.little != 0) return 101;
     Example::Flags flags{};
     flags.set_level(5);
     flags.set_job(Example::Job::b);

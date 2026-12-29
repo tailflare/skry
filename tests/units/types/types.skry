@@ -14,6 +14,9 @@ struct Grid { cells: [4][3]u8, rows: *[3]u8 }
 
 [Size(0x40)] struct Unit { [Offset(0x10)] hp: u32, mp: u32 }
 [Pack(1)] struct Packed { a: u8, b: u32 }
+[Size(12)] union Loose { items: [3]u32, wide: u64, at: *u8 }
+struct HasLoose { loose: Loose, last: u8 }
+[Size(12)] struct OddlySized { wide: u64, last: u8 }
 [Pack(8, x86: 2)] struct Some { a: u8, b: u32 }
 [Align(16)] struct Vec { x: f32 }
 struct Odd { a: u8, [Offset(1)] b: u32 }
@@ -72,6 +75,28 @@ type Point: Vec2;
 type Callback = *fn(code: i32, data: *u8) void;
 [System] type Proc = ?*fn(window: Window, message: u32) isize;
 struct Hooks { on_event: Callback, proc: Proc, raw: *fn() void }
+
+enum Order: u16 { first = 0x0102, second = 0x0304 }
+type Id: u32;
+
+/// As a big-endian file has it.
+[BigEndian] struct Header {
+    magic: u32 = 0x01020304,
+    order: Order = first,
+    flags: Flags = { on: true, last: true },
+    scale: f32 = 1.5,
+    sizes: [2]i16 = { 1, -2 },
+    kind: Kind,
+    id: Id,
+    wide: u64,
+    corner: Vec2,
+    bits: bitfield: u16 { low: u16: 4, high: u16: 12 },
+    count: u16,
+    items: [count]Order,
+}
+[BigEndian] union Word { whole: u32, half: u16, bytes: [4]u8 }
+struct Half { little: u32, [BigEndian] big: u32, written: Skry.Big<i32> }
+const header: Header = { magic: 5, order: second, wide: 7 };
 
 struct StdVector<T> { first: *T, last: *T, end: *T }
 struct Ring<T, N: usize> { items: [N]T, head: u32 }

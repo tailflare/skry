@@ -63,7 +63,9 @@ pub fn copyIn(gpa: Allocator, a: Allocator, x: Value, options: Options, scratch:
     const to: [*]u8 = @ptrFromInt(@as(usize, @intCast(root)));
     try c.work.append(gpa, .{ .to = to, .from = x.ptr, .type = x.type, .count = x.count });
     while (c.work.pop()) |w| try c.walk(c.at(w.to, w.type, w.count), c.at(w.from, w.type, w.count));
-    return c.at(to, x.type, x.count);
+    var out = c.at(to, x.type, x.count);
+    out.big = x.big;
+    return out;
 }
 
 const Key = struct { address: u64, type: Unit.TypeId, len: u64 };
@@ -81,7 +83,9 @@ const Copier = struct {
     work: *std.ArrayList(Work),
 
     fn at(c: *Copier, ptr: [*]u8, t: Unit.TypeId, count: ?u64) Value {
-        return .{ .unit = c.unit, .variant = c.variant, .type = t, .ptr = ptr, .count = count };
+        var out: Value = .at(c.unit, c.variant, t, ptr);
+        out.count = count;
+        return out;
     }
 
     fn check(c: *Copier, address: u64, len: u64) Error!void {

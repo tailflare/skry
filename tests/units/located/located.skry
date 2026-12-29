@@ -13,7 +13,17 @@ namespace Located;
 [Sig("manager")] struct Manager {
     id: u32,
     [Sig("bump")] fn bump(by: u32) u32;
+
+    /// A C++ member function, so on Windows it returns through a pointer after `this`.
+    [Sig("range"), Thiscall] fn range(by: u32) Range;
 }
+struct Range { lo: u32, hi: u32 }
+
+/// Has `Manager`'s functions.
+struct Lead: Manager { rank: u32 }
+/// Read out of a big-endian file.
+[BigEndian] struct Records { scale: f32, count: u16, items: [count]u16 }
+const written: Records = { scale: 1.5, count: 2 };
 [Sig("no manager")] struct Missing { id: u32 }
 [Rva(x86: 0x10, 0x20)] fn sum(count: u32, ...) i32;
 [Named("first", "second")] fn named() i32;

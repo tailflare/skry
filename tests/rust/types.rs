@@ -6,6 +6,9 @@ use types::Example;
 
 const _: () = assert!(Example::Flags_busy.0 == 0x101B && Example::Flags_enabled.on() && Example::Flags_top.0 == 0xF000);
 
+// A big-endian struct's constant, read as usual
+const _: () = assert!(Example::header.magic.get() == 5 && Example::header.order.get().0 == 0x304 && Example::header.wide.get() == 7);
+
 pub fn example_use() -> i64 {
     let mut flags = Example::Flags::default();
     flags.set_level(5);

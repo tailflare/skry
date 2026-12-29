@@ -19,6 +19,16 @@ static int32_t sum_found(uint32_t count, ...) {
 
 static uint32_t bump_found(Located::Manager *self, uint32_t by) { return self->id += by; }
 
+/// `Manager::range`, as each platform's C++ makes it.
+#if defined(_WIN32)
+static Located::Range *SKRY_THISCALL range_found(Located::Manager *self, Located::Range *out, uint32_t by) {
+    *out = { self->id, self->id + by };
+    return out;
+}
+#else
+static Located::Range range_found(Located::Manager *self, uint32_t by) { return { self->id, self->id + by }; }
+#endif
+
 static uint32_t data[4] = { 0, 7, 0, 0 };
 static Located::Manager manager = { 7 };
 static Located::Manager *current = &manager;
@@ -43,6 +53,10 @@ static uintptr_t by_sig(void *context, const char *name, const Located::Sig *whe
     if (where->pattern.view() == "bump") {
         CHECK(std::strcmp(name, "Located.Manager.bump") == 0);
         return *slot = reinterpret_cast<uintptr_t>(bump_found);
+    }
+    if (where->pattern.view() == "range") {
+        CHECK(std::strcmp(name, "Located.Manager.range") == 0);
+        return *slot = reinterpret_cast<uintptr_t>(range_found);
     }
     *slot = 1;
     return 0;
@@ -132,6 +146,16 @@ int main() {
     // A struct's functions are its members
     CHECK(Located::Manager::instance()->bump(2) == 9 && manager.id == 9);
     CHECK(Located::Manager::bump_find() == &bump_found);
+    CHECK(manager.range(3).lo == 9 && manager.range(3).hi == 12);
+    Located::Lead lead = {};
+    lead.base.id = 2;
+    CHECK(lead.range(3).hi == 5);
+
+    // A big-endian file
+    alignas(4) unsigned char file[] = { 0x3F, 0xC0, 0, 0, 0, 2, 1, 0, 0, 7 };
+    auto *records = reinterpret_cast<Located::Records *>(file);
+    CHECK(records->scale.get() == 1.5f && records->count.get() == 2 && records->items()[0].get() == 256 && records->items()[1].get() == 7);
+    CHECK(std::memcmp(&Located::written, file, 6) == 0);
     current = nullptr;
     CHECK(Located::Manager::instance() == nullptr);
 

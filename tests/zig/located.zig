@@ -32,6 +32,18 @@ fn fixed(count: u32, a: i32, b: i32, c: i32) callconv(.c) i32 {
     return if (count == 3) a + b + c else -1;
 }
 
+/// `Manager.range`, as each platform's C++ makes it.
+const range = if (builtin.os.tag == .windows) struct {
+    fn f(m: *Located.Manager, out: *Located.Range, by: u32) callconv(unit.skry.thiscall) *Located.Range {
+        out.* = .{ .lo = m.id, .hi = m.id + by };
+        return out;
+    }
+}.f else struct {
+    fn f(m: *Located.Manager, by: u32) callconv(.c) Located.Range {
+        return .{ .lo = m.id, .hi = m.id + by };
+    }
+}.f;
+
 var data: [4]u32 = .{ 0, 7, 0, 0 };
 var manager: Located.Manager = .{ .id = 7 };
 var current: ?*Located.Manager = &manager;
@@ -55,6 +67,11 @@ fn bySig(context: ?*anyopaque, name: [*:0]const u8, where: *const Located.Sig, s
         check(std.mem.eql(u8, std.mem.span(name), "Located.Manager.instance"), @src());
         // Through the pointer each time, like `[Sig(..)]`
         return @intFromPtr(current);
+    }
+    if (std.mem.eql(u8, pattern, "range")) {
+        check(std.mem.eql(u8, std.mem.span(name), "Located.Manager.range"), @src());
+        slot.* = @intFromPtr(&range);
+        return slot.*;
     }
     slot.* = 1;
     return 0;
@@ -116,6 +133,12 @@ pub fn main() void {
     Located_Rva_set_locator(null, byRva);
 
     check(Located.twice(21) == 42, @src());
+    // A big-endian file, its count too
+    const file align(4) = [_]u8{ 0x3F, 0xC0, 0, 0, 0, 2, 1, 0, 0, 7 };
+    const records: *const Located.Records = @ptrCast(&file);
+    check(records.scale.get() == 1.5 and records.items().len == 2 and records.items()[0].get() == 256 and records.items()[1].get() == 7, @src());
+    check(std.mem.eql(u8, std.mem.asBytes(&Located.written)[0..6], file[0..6]), @src());
+
     check(Located.twice(5) == 10, @src());
     check(looked == 1, @src());
     twice_slot.?.* = 0;
@@ -138,6 +161,12 @@ pub fn main() void {
     check(Located.Manager.instance() == null, @src());
     if (Located.Manager.instanceOrFail()) |_| check(false, @src()) else |err| check(err == error.NotFound, @src());
     check(Located.Missing.instance_find() == null and Located.Missing.instance() == null, @src());
+
+    check(std.meta.eql(manager.range(3), .{ .lo = 7, .hi = 10 }), @src());
+    // Its base's function, already found
+    const before = looked;
+    var lead: Located.Lead = .{ .base = .{ .id = 2 }, .rank = 1 };
+    check(std.meta.eql(lead.range(3), .{ .lo = 2, .hi = 5 }) and looked == before, @src());
 
     check(Located.sum(3, .{ @as(i32, 1), @as(i32, 2), @as(i32, 3) }) == 6, @src());
 
