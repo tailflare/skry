@@ -1271,6 +1271,13 @@ const Gen = struct {
             },
             else => return g.unsupported("Zig writes generic structs, unions and object traits only"),
         }
+        // Zig takes instances that differ only by what no field uses as one type
+        if (!is_object) {
+            const close = std.mem.lastIndexOfScalar(u8, text.items, '}').?;
+            var args: std.ArrayList(u8) = .empty;
+            for (names, 0..) |n, i| try args.print(g.a, "{s}{s}", .{ if (i > 0) ", " else "", try g.id(sc.use(n)) });
+            try text.insertSlice(g.a, close, try g.print("\n    /// What it's of.\n    pub const skry_args = .{{{s}{s}}};\n", .{ if (names.len > 1) " " else "", try g.print("{s}{s}", .{ args.items, if (names.len > 1) " " else "" }) }));
+        }
         // Fn values that use its parameters go last
         if (fns.count() > 0) {
             const close = std.mem.lastIndexOfScalar(u8, text.items, '}').?;

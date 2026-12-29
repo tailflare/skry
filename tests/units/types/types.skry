@@ -101,6 +101,11 @@ const header: Header = { magic: 5, order: second, wide: 7 };
 
 struct StdVector<T> { first: *T, last: *T, end: *T }
 struct Ring<T, N: usize> { items: [N]T, head: u32 }
+// `Row` is in no field, and the two rows link to each other
+struct Link<Row, N> { id: Skry.Big<N> }
+struct Item { category: Link<Category, u8>, next: Link<Item, u32> }
+struct Category { best: Link<Item, u8> }
+
 struct UsesGenerics { names: StdVector<cstring>, ring: Ring<u16, 8>, table: Map<cstring, u32> }
 
 const count: u32 = 4 * 2 + 1;

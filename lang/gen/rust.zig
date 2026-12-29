@@ -592,6 +592,9 @@ const Gen = struct {
 
     params_of: ?Unit.DeclId = null,
 
+    /// Which of `params` have been written.
+    params_used: []bool = &.{},
+
     fn d(g: *Gen, x: Unit.DeclId) *const Unit.Decl {
         return &g.u.decls[@backingInt(x)];
     }
@@ -753,7 +756,11 @@ const Gen = struct {
     fn paramName(g: *Gen, t: Unit.TypeId) Error![]const u8 {
         return switch (g.typeOf(t)) {
             .of => |x| g.asked[x.index],
-            .param => |p| if (g.params_of == p.decl) g.params[p.index] else g.unsupported("a generic's parameter outside the generic"),
+            .param => |p| {
+                if (g.params_of != p.decl) return g.unsupported("a generic's parameter outside the generic");
+                g.params_used[p.index] = true;
+                return g.params[p.index];
+            },
             else => unreachable,
         };
     }
@@ -1406,8 +1413,11 @@ const Gen = struct {
         for (decl_.generics, names) |p, *n| n.* = try g.ident(p.name);
         g.params = names;
         g.params_of = x;
+        g.params_used = try g.a.alloc(bool, names.len);
+        @memset(g.params_used, false);
         defer {
             g.params = &.{};
+            g.params_used = &.{};
             g.params_of = null;
         }
         var head: std.ArrayList(u8) = .empty;
@@ -1429,6 +1439,10 @@ const Gen = struct {
                     try shared.docs(g.a, &out, f.doc, "    ");
                     try out.print(g.a, "    pub {s}: {s},\n", .{ try g.member(f.name), try g.ty(f.type.?) });
                 }
+                // Rust refuses a type parameter that no field uses
+                var unused: std.ArrayList(u8) = .empty;
+                for (decl_.generics, names, g.params_used) |p, name, is_used| if (!is_used and p.number == null) try unused.print(g.a, "{s}, ", .{name});
+                if (unused.items.len > 0) try out.print(g.a, "    pub _of: ::core::marker::PhantomData<({s})>,\n", .{std.mem.trimEnd(u8, unused.items, " ")});
             },
             .@"union" => |c| {
                 if (c.base != null) return g.unsupported("Rust doesn't write a generic tagged union");

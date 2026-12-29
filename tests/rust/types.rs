@@ -9,6 +9,9 @@ const _: () = assert!(Example::Flags_busy.0 == 0x101B && Example::Flags_enabled.
 // A big-endian struct's constant, read as usual
 const _: () = assert!(Example::header.magic.get() == 5 && Example::header.order.get().0 == 0x304 && Example::header.wide.get() == 7);
 
+// A type parameter no field uses takes no room
+const _: () = assert!(size_of::<Example::Link<Example::Category, u8>>() == 1);
+
 pub fn example_use() -> i64 {
     let mut flags = Example::Flags::default();
     flags.set_level(5);

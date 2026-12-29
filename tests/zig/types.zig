@@ -33,6 +33,14 @@ comptime {
     if (half.big.swapped != 3 << 24) @compileError("one field");
 }
 
+// Links to different rows are different types, and say which row
+comptime {
+    const To = @FieldType(Example.Item, "category");
+    const Back = @FieldType(Example.Category, "best");
+    if (To == Back or To.skry_args[0] != Example.Category or Back.skry_args[0] != Example.Item or To.skry_args[1] != u8) @compileError("a link");
+    if (@sizeOf(To) != 1 or @sizeOf(Example.Item) != 8) @compileError("a link's size");
+}
+
 export fn example_use() i32 {
     var flags: Example.Flags = .{ .on = false, .level = 0, .job = 0, .last = false };
     flags.level = 5;
