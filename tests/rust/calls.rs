@@ -96,9 +96,10 @@ fn against_msvc() {
         assert!((*c.span()).hi == 5);
     }
     let mut square_at = [0u128; 2];
-    let s = unsafe { &*skry_oracle_square(square_at.as_mut_ptr().cast(), 3.0) };
+    let square = unsafe { skry_oracle_square(square_at.as_mut_ptr().cast(), 3.0) };
+    let s = unsafe { &*square };
     assert!(s.area(2.0) == 18.0 && s.bounds().hi == 3);
-    let t = unsafe { &mut *(s as *const Calls::Shape as *mut Calls::Tile) };
+    let t = unsafe { &mut *square.cast::<Calls::Tile>() };
     assert!(t.side == 3.0 && t.area(2.0) == 18.0 && t.bounds().hi == 3);
 }
 

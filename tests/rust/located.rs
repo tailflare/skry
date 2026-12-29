@@ -30,7 +30,12 @@ unsafe extern "C" fn range(manager: *mut Located::Manager, out: *mut Located::Ra
 }
 
 /// `Manager.range`, as other compilers make it.
-#[cfg(not(windows))]
+#[cfg(all(not(windows), target_arch = "x86"))]
+unsafe extern "thiscall" fn range(manager: *mut Located::Manager, by: u32) -> Located::Range {
+    unsafe { Located::Range { lo: (*manager).id, hi: (*manager).id + by } }
+}
+
+#[cfg(all(not(windows), not(target_arch = "x86")))]
 unsafe extern "C" fn range(manager: *mut Located::Manager, by: u32) -> Located::Range {
     unsafe { Located::Range { lo: (*manager).id, hi: (*manager).id + by } }
 }

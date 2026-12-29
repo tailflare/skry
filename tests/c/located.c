@@ -35,7 +35,7 @@ static Located_Range *SKRY_THISCALL range(Located_Manager *m, Located_Range *out
     return out;
 }
 #else
-static Located_Range range(Located_Manager *m, uint32_t by) {
+static Located_Range SKRY_THISCALL range(Located_Manager *m, uint32_t by) {
     Located_Range out = { m->id, m->id + by };
     return out;
 }

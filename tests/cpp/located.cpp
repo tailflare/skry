@@ -26,7 +26,7 @@ static Located::Range *SKRY_THISCALL range_found(Located::Manager *self, Located
     return out;
 }
 #else
-static Located::Range range_found(Located::Manager *self, uint32_t by) { return { self->id, self->id + by }; }
+static Located::Range SKRY_THISCALL range_found(Located::Manager *self, uint32_t by) { return { self->id, self->id + by }; }
 #endif
 
 static uint32_t data[4] = { 0, 7, 0, 0 };

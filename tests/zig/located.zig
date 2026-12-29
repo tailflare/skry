@@ -39,7 +39,7 @@ const range = if (builtin.os.tag == .windows) struct {
         return out;
     }
 }.f else struct {
-    fn f(m: *Located.Manager, by: u32) callconv(.c) Located.Range {
+    fn f(m: *Located.Manager, by: u32) callconv(unit.skry.thiscall) Located.Range {
         return .{ .lo = m.id, .hi = m.id + by };
     }
 }.f;
