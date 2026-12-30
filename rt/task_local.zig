@@ -148,94 +148,100 @@ pub fn releaseAll() void {
     if (index != unset and index != out_of_indexes) os.free(index);
 }
 
-const testing = std.testing;
+const tests = struct {
+    const testing = std.testing;
 
-const Counter = struct {
-    n: u32 = 0,
-};
+    const Counter = struct {
+        n: u32 = 0,
+    };
 
-var counters: TaskLocal(Counter) = .{};
+    var counters: TaskLocal(Counter) = .{};
 
-fn bumpTwice(out: *u32) void {
-    counters.get().?.n += 1;
-    counters.get().?.n += 1;
-    out.* = counters.get().?.n;
-}
+    fn bumpTwice(out: *u32) void {
+        counters.get().?.n += 1;
+        counters.get().?.n += 1;
+        out.* = counters.get().?.n;
+    }
 
-test "each thread has its own, made on first use" {
-    counters.get().?.n = 10;
-    var none: TaskLocal(Counter) = .{};
-    try testing.expectEqual(null, none.there());
-    try testing.expectEqual(counters.get(), counters.there());
-    var theirs: u32 = 0;
-    const t = try std.Thread.spawn(.{}, bumpTwice, .{&theirs});
-    t.join();
-    try testing.expectEqual(2, theirs);
-    try testing.expectEqual(10, counters.get().?.n);
-}
+    test "each thread has its own, made on first use" {
+        counters.get().?.n = 10;
+        var none: TaskLocal(Counter) = .{};
+        try testing.expectEqual(null, none.there());
+        try testing.expectEqual(counters.get(), counters.there());
+        var theirs: u32 = 0;
+        const t = try std.Thread.spawn(.{}, bumpTwice, .{&theirs});
+        t.join();
+        try testing.expectEqual(2, theirs);
+        try testing.expectEqual(10, counters.get().?.n);
+    }
 
-test "they share a slot, each with its own value, all freed with it" {
-    const Noted = struct {
-        n: u32 = 7,
+    test "they share a slot, each with its own value, all freed with it" {
+        const Noted = struct {
+            n: u32 = 7,
 
-        var freed: u32 = 0;
+            var freed: u32 = 0;
 
-        pub fn deinit(_: *@This()) void {
-            freed += 1;
+            pub fn deinit(_: *@This()) void {
+                freed += 1;
+            }
+        };
+        var a: TaskLocal(Noted) = .{};
+        var b: TaskLocal(Noted) = .{};
+        a.get().?.n = 1;
+        const index = slot.load(.acquire);
+        try testing.expectEqual(7, b.get().?.n);
+        b.get().?.n = 2;
+        try testing.expectEqual(1, a.get().?.n);
+        try testing.expectEqual(2, b.get().?.n);
+        try testing.expectEqual(index, slot.load(.acquire));
+        releaseAll();
+        if (windows) try testing.expectEqual(2, Noted.freed);
+    }
+
+    const Fiber = struct {
+        extern "kernel32" fn CreateFiber(stack: usize, start: *const fn (?*anyopaque) callconv(.winapi) void, param: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+        extern "kernel32" fn DeleteFiber(fiber: *anyopaque) callconv(.winapi) void;
+        extern "kernel32" fn SwitchToFiber(fiber: *anyopaque) callconv(.winapi) void;
+        extern "kernel32" fn ConvertThreadToFiber(param: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+        extern "kernel32" fn ConvertFiberToThread() callconv(.winapi) i32;
+
+        var home: ?*anyopaque = null;
+        var seen: [2]u32 = .{ 0, 0 };
+
+        fn run(_: ?*anyopaque) callconv(.winapi) void {
+            counters.get().?.n += 5;
+            seen[0] = counters.get().?.n;
+            SwitchToFiber(home.?);
+            seen[1] = counters.get().?.n;
+            SwitchToFiber(home.?);
         }
     };
-    var a: TaskLocal(Noted) = .{};
-    var b: TaskLocal(Noted) = .{};
-    a.get().?.n = 1;
-    const index = slot.load(.acquire);
-    try testing.expectEqual(7, b.get().?.n);
-    b.get().?.n = 2;
-    try testing.expectEqual(1, a.get().?.n);
-    try testing.expectEqual(2, b.get().?.n);
-    try testing.expectEqual(index, slot.load(.acquire));
-    releaseAll();
-    if (windows) try testing.expectEqual(2, Noted.freed);
-}
 
-const Fiber = struct {
-    extern "kernel32" fn CreateFiber(stack: usize, start: *const fn (?*anyopaque) callconv(.winapi) void, param: ?*anyopaque) callconv(.winapi) ?*anyopaque;
-    extern "kernel32" fn DeleteFiber(fiber: *anyopaque) callconv(.winapi) void;
-    extern "kernel32" fn SwitchToFiber(fiber: *anyopaque) callconv(.winapi) void;
-    extern "kernel32" fn ConvertThreadToFiber(param: ?*anyopaque) callconv(.winapi) ?*anyopaque;
-    extern "kernel32" fn ConvertFiberToThread() callconv(.winapi) i32;
+    test "a fiber has its own, apart from its thread's" {
+        if (!windows) return error.SkipZigTest;
+        counters.get().?.n = 100;
+        Fiber.home = Fiber.ConvertThreadToFiber(null);
+        defer _ = Fiber.ConvertFiberToThread();
+        const f = Fiber.CreateFiber(64 << 10, Fiber.run, null).?;
+        defer Fiber.DeleteFiber(f);
+        Fiber.SwitchToFiber(f);
+        try testing.expectEqual(5, Fiber.seen[0]);
+        // Still there for the thread, between the fiber's turns
+        try testing.expectEqual(100, counters.get().?.n);
+        Fiber.SwitchToFiber(f);
+        try testing.expectEqual(5, Fiber.seen[1]);
+    }
 
-    var home: ?*anyopaque = null;
-    var seen: [2]u32 = .{ 0, 0 };
-
-    fn run(_: ?*anyopaque) callconv(.winapi) void {
-        counters.get().?.n += 5;
-        seen[0] = counters.get().?.n;
-        SwitchToFiber(home.?);
-        seen[1] = counters.get().?.n;
-        SwitchToFiber(home.?);
+    test "releasing frees the slot, and the next use makes another" {
+        var mine: TaskLocal(Counter) = .{};
+        mine.get().?.n = 3;
+        releaseAll();
+        try testing.expectEqual(unset, slot.load(.acquire));
+        try testing.expectEqual(0, mine.get().?.n);
+        releaseAll();
     }
 };
 
-test "a fiber has its own, apart from its thread's" {
-    if (!windows) return error.SkipZigTest;
-    counters.get().?.n = 100;
-    Fiber.home = Fiber.ConvertThreadToFiber(null);
-    defer _ = Fiber.ConvertFiberToThread();
-    const f = Fiber.CreateFiber(64 << 10, Fiber.run, null).?;
-    defer Fiber.DeleteFiber(f);
-    Fiber.SwitchToFiber(f);
-    try testing.expectEqual(5, Fiber.seen[0]);
-    // Still there for the thread, between the fiber's turns
-    try testing.expectEqual(100, counters.get().?.n);
-    Fiber.SwitchToFiber(f);
-    try testing.expectEqual(5, Fiber.seen[1]);
-}
-
-test "releasing frees the slot, and the next use makes another" {
-    var mine: TaskLocal(Counter) = .{};
-    mine.get().?.n = 3;
-    releaseAll();
-    try testing.expectEqual(unset, slot.load(.acquire));
-    try testing.expectEqual(0, mine.get().?.n);
-    releaseAll();
+test {
+    _ = tests;
 }

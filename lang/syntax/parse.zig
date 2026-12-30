@@ -799,133 +799,139 @@ const Parser = struct {
     }
 };
 
-const testing = std.testing;
+const tests = struct {
+    const testing = std.testing;
 
-fn parseText(arena: *std.heap.ArenaAllocator, source: []const u8) !Ast {
-    var d: Diagnostic = .{};
-    return parse(arena.allocator(), source, &d) catch |err| {
-        std.debug.print("{s} at {d}\n", .{ d.message, d.at });
-        return err;
-    };
-}
+    fn parseText(arena: *std.heap.ArenaAllocator, source: []const u8) !Ast {
+        var d: Diagnostic = .{};
+        return parse(arena.allocator(), source, &d) catch |err| {
+            std.debug.print("{s} at {d}\n", .{ d.message, d.at });
+            return err;
+        };
+    }
 
-fn fieldType(ast: Ast, member: usize) *Ast.Type {
-    return ast.items[0].kind.container.members[member].kind.field.type.?;
-}
+    fn fieldType(ast: Ast, member: usize) *Ast.Type {
+        return ast.items[0].kind.container.members[member].kind.field.type.?;
+    }
 
-test "items end just past their last token, so their text can be replaced" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const source = "/// Where\n[Size(8)] struct Pos { x: f32, [Hex] y: u32 }\nfn f() void;\nnamespace T { static n: u32 = 1; }";
-    const ast = try parseText(&arena, source);
-    try testing.expectEqualStrings("/// Where\n[Size(8)] struct Pos { x: f32, [Hex] y: u32 }", source[ast.items[0].at..ast.items[0].end]);
-    const members = ast.items[0].kind.container.members;
-    try testing.expectEqualStrings("x: f32", source[members[0].at..members[0].end]);
-    try testing.expectEqualStrings("[Hex] y: u32", source[members[1].at..members[1].end]);
-    try testing.expectEqualStrings("fn f() void;", source[ast.items[1].at..ast.items[1].end]);
-    const n = ast.items[2].kind.namespace.items.?[0];
-    try testing.expectEqualStrings("static n: u32 = 1;", source[n.at..n.end]);
-}
+    test "items end just past their last token, so their text can be replaced" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const source = "/// Where\n[Size(8)] struct Pos { x: f32, [Hex] y: u32 }\nfn f() void;\nnamespace T { static n: u32 = 1; }";
+        const ast = try parseText(&arena, source);
+        try testing.expectEqualStrings("/// Where\n[Size(8)] struct Pos { x: f32, [Hex] y: u32 }", source[ast.items[0].at..ast.items[0].end]);
+        const members = ast.items[0].kind.container.members;
+        try testing.expectEqualStrings("x: f32", source[members[0].at..members[0].end]);
+        try testing.expectEqualStrings("[Hex] y: u32", source[members[1].at..members[1].end]);
+        try testing.expectEqualStrings("fn f() void;", source[ast.items[1].at..ast.items[1].end]);
+        const n = ast.items[2].kind.namespace.items.?[0];
+        try testing.expectEqualStrings("static n: u32 = 1;", source[n.at..n.end]);
+    }
 
-test "a doc is the /// lines right before something, a blank line or comment parting them" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const source =
-        \\/// Types for a made-up program.
-        \\//// A plain comment, not a doc.
-        \\
-        \\// ---- Types ----
-        \\
-        \\/// Where a thing is.
-        \\///
-        \\/// In world units.
-        \\struct Vec3 { x: f32 }
-        \\
-        \\/// Left alone.
-        \\
-        \\struct Bare { x: f32 }
-    ;
-    const ast = try parseText(&arena, source);
-    try testing.expectEqualStrings("Where a thing is.\n\nIn world units.", ast.items[0].doc.?);
-    try testing.expect(std.mem.startsWith(u8, source[ast.items[0].at..], "/// Where"));
-    try testing.expect(ast.items[1].doc == null);
-    try testing.expect(std.mem.startsWith(u8, source[ast.items[1].at..], "struct Bare"));
-}
+    test "a doc is the /// lines right before something, a blank line or comment parting them" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const source =
+            \\/// Types for a made-up program.
+            \\//// A plain comment, not a doc.
+            \\
+            \\// ---- Types ----
+            \\
+            \\/// Where a thing is.
+            \\///
+            \\/// In world units.
+            \\struct Vec3 { x: f32 }
+            \\
+            \\/// Left alone.
+            \\
+            \\struct Bare { x: f32 }
+        ;
+        const ast = try parseText(&arena, source);
+        try testing.expectEqualStrings("Where a thing is.\n\nIn world units.", ast.items[0].doc.?);
+        try testing.expect(std.mem.startsWith(u8, source[ast.items[0].at..], "/// Where"));
+        try testing.expect(ast.items[1].doc == null);
+        try testing.expect(std.mem.startsWith(u8, source[ast.items[1].at..], "struct Bare"));
+    }
 
-test "pointers: one or many, const and volatile" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const ast = try parseText(&arena, "struct P { a: *u8, b: *const u8, c: [*]const volatile u8, d: ?[*]u16, e: *const *u8, f: []const u8 }");
-    const a = fieldType(ast, 0).kind.pointer;
-    try testing.expect(!a.many and !a.constant and !a.@"volatile");
-    const b = fieldType(ast, 1).kind.pointer;
-    try testing.expect(!b.many and b.constant);
-    const c = fieldType(ast, 2).kind.pointer;
-    try testing.expect(c.many and c.constant and c.@"volatile");
-    const d = fieldType(ast, 3).kind.optional.kind.pointer;
-    try testing.expect(d.many and !d.constant);
-    // Each level on its own, like in C
-    const e = fieldType(ast, 4).kind.pointer;
-    try testing.expect(e.constant and !e.child.kind.pointer.constant);
-    try testing.expect(fieldType(ast, 5).kind.slice.constant);
-}
+    test "pointers: one or many, const and volatile" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const ast = try parseText(&arena, "struct P { a: *u8, b: *const u8, c: [*]const volatile u8, d: ?[*]u16, e: *const *u8, f: []const u8 }");
+        const a = fieldType(ast, 0).kind.pointer;
+        try testing.expect(!a.many and !a.constant and !a.@"volatile");
+        const b = fieldType(ast, 1).kind.pointer;
+        try testing.expect(!b.many and b.constant);
+        const c = fieldType(ast, 2).kind.pointer;
+        try testing.expect(c.many and c.constant and c.@"volatile");
+        const d = fieldType(ast, 3).kind.optional.kind.pointer;
+        try testing.expect(d.many and !d.constant);
+        // Each level on its own, like in C
+        const e = fieldType(ast, 4).kind.pointer;
+        try testing.expect(e.constant and !e.child.kind.pointer.constant);
+        try testing.expect(fieldType(ast, 5).kind.slice.constant);
+    }
 
-test "a variadic function, and a function pointer that is" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const ast = try parseText(&arena, "fn printf(format: cstring, ...) i32;\ntype Log = *fn(level: u32, ...) void;\nfn none() void;");
-    const f = ast.items[0].kind.function;
-    try testing.expect(f.variadic and f.params.len == 1);
-    try testing.expect(ast.items[1].kind.alias.type.kind.pointer.child.kind.function.variadic);
-    try testing.expect(!ast.items[2].kind.function.variadic);
-    try testing.expectError(error.ParseFailed, parse(arena.allocator(), "fn f(..., a: u32) void;", null));
-    try testing.expectError(error.ParseFailed, parse(arena.allocator(), "fn f<T: enum>(a: T) void;", null));
-}
+    test "a variadic function, and a function pointer that is" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const ast = try parseText(&arena, "fn printf(format: cstring, ...) i32;\ntype Log = *fn(level: u32, ...) void;\nfn none() void;");
+        const f = ast.items[0].kind.function;
+        try testing.expect(f.variadic and f.params.len == 1);
+        try testing.expect(ast.items[1].kind.alias.type.kind.pointer.child.kind.function.variadic);
+        try testing.expect(!ast.items[2].kind.function.variadic);
+        try testing.expectError(error.ParseFailed, parse(arena.allocator(), "fn f(..., a: u32) void;", null));
+        try testing.expectError(error.ParseFailed, parse(arena.allocator(), "fn f<T: enum>(a: T) void;", null));
+    }
 
-test "inline structs and unions in fields" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const ast = try parseText(&arena, "struct Event { kind: u32, data: union { key: u32, pos: struct { x: f32, y: f32 } }, flags: bitfield: u32 { on: bool }, items: [0]u32 }");
-    const data = fieldType(ast, 1).kind.container;
-    try testing.expectEqual(.union_, data.keyword);
-    try testing.expectEqual(0, data.name.len);
-    try testing.expectEqual(.struct_, data.members[1].kind.field.type.?.kind.container.keyword);
-    const flags = fieldType(ast, 2).kind.container;
-    try testing.expectEqual(.bitfield, flags.keyword);
-    try testing.expect(flags.base != null);
-    try testing.expectEqualStrings("0", fieldType(ast, 3).kind.array.len.kind.number);
-}
+    test "inline structs and unions in fields" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const ast = try parseText(&arena, "struct Event { kind: u32, data: union { key: u32, pos: struct { x: f32, y: f32 } }, flags: bitfield: u32 { on: bool }, items: [0]u32 }");
+        const data = fieldType(ast, 1).kind.container;
+        try testing.expectEqual(.union_, data.keyword);
+        try testing.expectEqual(0, data.name.len);
+        try testing.expectEqual(.struct_, data.members[1].kind.field.type.?.kind.container.keyword);
+        const flags = fieldType(ast, 2).kind.container;
+        try testing.expectEqual(.bitfield, flags.keyword);
+        try testing.expect(flags.base != null);
+        try testing.expectEqualStrings("0", fieldType(ast, 3).kind.array.len.kind.number);
+    }
 
-test "a thin type over a number or a struct, an alias, and an opaque with a size" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const ast = try parseText(&arena, "type Window: isize;\ntype Point: Vec2;\ntype Name = cstring;\n[Size(40), Align(8)] opaque Lock;");
-    try testing.expectEqualStrings("isize", ast.items[0].kind.thin.backing.kind.name.path[0]);
-    try testing.expectEqualStrings("Vec2", ast.items[1].kind.thin.backing.kind.name.path[0]);
-    try testing.expectEqualStrings("cstring", ast.items[2].kind.alias.type.kind.name.path[0]);
-    try testing.expectEqualStrings("Lock", ast.items[3].kind.opaque_.name[0]);
-    try testing.expectEqual(2, ast.items[3].attributes.len);
-}
+    test "a thin type over a number or a struct, an alias, and an opaque with a size" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const ast = try parseText(&arena, "type Window: isize;\ntype Point: Vec2;\ntype Name = cstring;\n[Size(40), Align(8)] opaque Lock;");
+        try testing.expectEqualStrings("isize", ast.items[0].kind.thin.backing.kind.name.path[0]);
+        try testing.expectEqualStrings("Vec2", ast.items[1].kind.thin.backing.kind.name.path[0]);
+        try testing.expectEqualStrings("cstring", ast.items[2].kind.alias.type.kind.name.path[0]);
+        try testing.expectEqualStrings("Lock", ast.items[3].kind.opaque_.name[0]);
+        try testing.expectEqual(2, ast.items[3].attributes.len);
+    }
 
-test "a struct without a body is an empty one, and an extern one is filled by another" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const ast = try parseText(&arena, "struct Marker;\nextern struct Vec2;\nextern enum Format;");
-    try testing.expectEqual(0, ast.items[0].kind.container.members.len);
-    try testing.expect(!ast.items[0].kind.container.external);
-    try testing.expect(ast.items[1].kind.container.external);
-    try testing.expect(ast.items[2].kind.enumeration.external);
-}
+    test "a struct without a body is an empty one, and an extern one is filled by another" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const ast = try parseText(&arena, "struct Marker;\nextern struct Vec2;\nextern enum Format;");
+        try testing.expectEqual(0, ast.items[0].kind.container.members.len);
+        try testing.expect(!ast.items[0].kind.container.external);
+        try testing.expect(ast.items[1].kind.container.external);
+        try testing.expect(ast.items[2].kind.enumeration.external);
+    }
 
-test "an extend has only a name and members" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const ast = try parseText(&arena, "extend struct A.B { [Offset(8)] x: u32, fn f() void; }\nstruct C { extend: u32 }");
-    const x = ast.items[0].kind.container;
-    try testing.expect(x.extends);
-    try testing.expectEqualStrings("B", x.name[1]);
-    try testing.expectEqual(2, x.members.len);
-    try testing.expect(!ast.items[1].kind.container.extends);
-    for ([_][]const u8{ "extend union A {}", "extend struct A;", "extend struct A: B {}", "public extend struct A {}", "/// Doc.\nextend struct A {}", "[Size(8)] extend struct A {}" }) |source|
-        try testing.expectError(error.ParseFailed, parse(arena.allocator(), source, null));
+    test "an extend has only a name and members" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const ast = try parseText(&arena, "extend struct A.B { [Offset(8)] x: u32, fn f() void; }\nstruct C { extend: u32 }");
+        const x = ast.items[0].kind.container;
+        try testing.expect(x.extends);
+        try testing.expectEqualStrings("B", x.name[1]);
+        try testing.expectEqual(2, x.members.len);
+        try testing.expect(!ast.items[1].kind.container.extends);
+        for ([_][]const u8{ "extend union A {}", "extend struct A;", "extend struct A: B {}", "public extend struct A {}", "/// Doc.\nextend struct A {}", "[Size(8)] extend struct A {}" }) |source|
+            try testing.expectError(error.ParseFailed, parse(arena.allocator(), source, null));
+    }
+};
+
+test {
+    _ = tests;
 }

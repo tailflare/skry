@@ -327,87 +327,93 @@ const Spelling = struct {
     }
 };
 
-const check = @import("check/check.zig");
+const tests = struct {
+    const check = @import("check/check.zig");
 
-const Checked = struct {
-    arena: std.heap.ArenaAllocator,
-    unit: Unit,
+    const Checked = struct {
+        arena: std.heap.ArenaAllocator,
+        unit: Unit,
 
-    fn init(source: []const u8) !Checked {
-        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-        errdefer arena.deinit();
-        var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
-        const u = try check.check(arena.allocator(), &.{.{ .path = "test.skry", .source = source }}, .{}, &diagnostics);
-        return .{ .arena = arena, .unit = u };
+        fn init(source: []const u8) !Checked {
+            var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+            errdefer arena.deinit();
+            var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+            const u = try check.check(arena.allocator(), &.{.{ .path = "test.skry", .source = source }}, .{}, &diagnostics);
+            return .{ .arena = arena, .unit = u };
+        }
+
+        fn of(c: *const Checked, name: []const u8) *const Unit.Decl {
+            return c.unit.decl(c.unit.find(name).?);
+        }
+    };
+
+    fn hashOf(source: []const u8, name: []const u8) !u64 {
+        var c: Checked = try .init(source);
+        defer c.arena.deinit();
+        return c.of(name).hash;
     }
 
-    fn of(c: *const Checked, name: []const u8) *const Unit.Decl {
-        return c.unit.decl(c.unit.find(name).?);
+    test "a hash follows what's in memory or on the wire, not names it doesn't send" {
+        const base = "struct Pair { key: u32, value: u64 }\ntrait Store { async fn get(key: u32) Pair; }";
+        const h = try hashOf(base, "Store");
+        try std.testing.expectEqual(h, try hashOf("// a comment\n" ++ base, "Store"));
+        try std.testing.expectEqual(h, try hashOf("type Key = u32;\nstruct Pair { key: Key, value: u64 }\ntrait Store { async fn get(key: Key) Pair; }", "Store"));
+        try std.testing.expectEqual(h, try hashOf("struct Pair { key: u32, value: u64 = 3 }\ntrait Store { async fn get(key: u32) Pair; }", "Store"));
+        try std.testing.expect(h != try hashOf("struct Pair { key: u32, value: u32 }\ntrait Store { async fn get(key: u32) Pair; }", "Store"));
+        try std.testing.expect(h != try hashOf("struct Pair { key: u32, value: u64 }\ntrait Store { async fn fetch(key: u32) Pair; }", "Store"));
+        try std.testing.expect(h != try hashOf("struct Pair { key: u32, value: u64 }\ntrait Store { async fn get(id: u32) Pair; }", "Store"));
+        try std.testing.expect(h != try hashOf("struct Pair { key: u32, value: u64 }\ntrait Store { fn get(key: u32) Pair; }", "Store"));
+        // A different offset is a different layout
+        try std.testing.expect(try hashOf("struct Pair { key: u32, value: u64 }", "Pair") != try hashOf("struct Pair { key: u32, [Offset(16)] value: u64 }", "Pair"));
+        try std.testing.expect(try hashOf("[Pack(1)] struct Pair { key: u32, value: u64 }", "Pair") != try hashOf("[Pack(2)] struct Pair { key: u32, value: u64 }", "Pair"));
+    }
+
+    test "what else is in the unit doesn't change a hash" {
+        const of = "[Size(x64: 64, x86: 32)] struct Cpu { a: usize, [Only(x64)] b: u64, [Offset(x86: 8, !x86: 16)] c: u32 }";
+        const h = try hashOf(of, "Cpu");
+        try std.testing.expectEqual(h, try hashOf(of ++ "\ntargets Game { One: windows-x64 }", "Cpu"));
+        try std.testing.expectEqual(h, try hashOf(of ++ "\ntargets Game { One, Two: x86 }\ndefine Demo;", "Cpu"));
+        try std.testing.expect(h != try hashOf("[Size(x64: 64, x86: 32)] struct Cpu { a: usize, [Only(x64, windows)] b: u64, [Offset(x86: 8, !x86: 16)] c: u32 }", "Cpu"));
+    }
+
+    test "behind a pointer, and a trait an argument names, count by name" {
+        const h = try hashOf("struct Big { a: u32 }\ntrait Sink {}\nstruct Holder { big: *Big, sink: Sink }", "Holder");
+        try std.testing.expectEqual(h, try hashOf("struct Big { a: u64 }\ntrait Sink { fn put(n: u32) void; }\nstruct Holder { big: *Big, sink: Sink }", "Holder"));
+        try std.testing.expect(h != try hashOf("struct Big { a: u32 }\ntrait Sink {}\nstruct Holder { big: *const Big, sink: Sink }", "Holder"));
+        // A list of itself is fine
+        _ = try hashOf("struct Node { children: []Node }", "Node");
+    }
+
+    test "a trait function's hash is its signature's, without its name" {
+        var c: Checked = try .init("struct Pair { key: u32 }\ntrait Store { fn get(key: u32) Pair; fn take(key: u32) Pair; fn put(key: u32, pair: Pair) void; }");
+        defer c.arena.deinit();
+        const fs = c.of("Store").kind.trait.functions;
+        try std.testing.expectEqual(fs[0].hash, fs[1].hash);
+        try std.testing.expect(fs[0].hash != fs[2].hash and fs[0].hash != 0);
+        var wider: Checked = try .init("struct Pair { key: u64 }\ntrait Store { fn get(key: u32) Pair; }");
+        defer wider.arena.deinit();
+        try std.testing.expect(fs[0].hash != wider.of("Store").kind.trait.functions[0].hash);
+    }
+
+    test "the text a hash is of" {
+        var c: Checked = try .init("error Lost { gone }\ntrait Store { fn count() Lost!u32; static fn open(name: string) ?Store; }");
+        defer c.arena.deinit();
+        var out: Writer.Allocating = .init(std.testing.allocator);
+        defer out.deinit();
+        try text(std.testing.allocator, &c.unit, .{ .decl = c.unit.find("Store").? }, &out.writer);
+        try std.testing.expectEqualStrings(
+            \\trait Store {
+            \\    fn count() Lost!u32;
+            \\    static fn open(name: string) ?Store;
+            \\}
+            \\error Lost: i32 {
+            \\    gone = 1;
+            \\}
+            \\
+        , out.written());
     }
 };
 
-fn hashOf(source: []const u8, name: []const u8) !u64 {
-    var c: Checked = try .init(source);
-    defer c.arena.deinit();
-    return c.of(name).hash;
-}
-
-test "a hash follows what's in memory or on the wire, not names it doesn't send" {
-    const base = "struct Pair { key: u32, value: u64 }\ntrait Store { async fn get(key: u32) Pair; }";
-    const h = try hashOf(base, "Store");
-    try std.testing.expectEqual(h, try hashOf("// a comment\n" ++ base, "Store"));
-    try std.testing.expectEqual(h, try hashOf("type Key = u32;\nstruct Pair { key: Key, value: u64 }\ntrait Store { async fn get(key: Key) Pair; }", "Store"));
-    try std.testing.expectEqual(h, try hashOf("struct Pair { key: u32, value: u64 = 3 }\ntrait Store { async fn get(key: u32) Pair; }", "Store"));
-    try std.testing.expect(h != try hashOf("struct Pair { key: u32, value: u32 }\ntrait Store { async fn get(key: u32) Pair; }", "Store"));
-    try std.testing.expect(h != try hashOf("struct Pair { key: u32, value: u64 }\ntrait Store { async fn fetch(key: u32) Pair; }", "Store"));
-    try std.testing.expect(h != try hashOf("struct Pair { key: u32, value: u64 }\ntrait Store { async fn get(id: u32) Pair; }", "Store"));
-    try std.testing.expect(h != try hashOf("struct Pair { key: u32, value: u64 }\ntrait Store { fn get(key: u32) Pair; }", "Store"));
-    // A different offset is a different layout
-    try std.testing.expect(try hashOf("struct Pair { key: u32, value: u64 }", "Pair") != try hashOf("struct Pair { key: u32, [Offset(16)] value: u64 }", "Pair"));
-    try std.testing.expect(try hashOf("[Pack(1)] struct Pair { key: u32, value: u64 }", "Pair") != try hashOf("[Pack(2)] struct Pair { key: u32, value: u64 }", "Pair"));
-}
-
-test "what else is in the unit doesn't change a hash" {
-    const of = "[Size(x64: 64, x86: 32)] struct Cpu { a: usize, [Only(x64)] b: u64, [Offset(x86: 8, !x86: 16)] c: u32 }";
-    const h = try hashOf(of, "Cpu");
-    try std.testing.expectEqual(h, try hashOf(of ++ "\ntargets Game { One: windows-x64 }", "Cpu"));
-    try std.testing.expectEqual(h, try hashOf(of ++ "\ntargets Game { One, Two: x86 }\ndefine Demo;", "Cpu"));
-    try std.testing.expect(h != try hashOf("[Size(x64: 64, x86: 32)] struct Cpu { a: usize, [Only(x64, windows)] b: u64, [Offset(x86: 8, !x86: 16)] c: u32 }", "Cpu"));
-}
-
-test "behind a pointer, and a trait an argument names, count by name" {
-    const h = try hashOf("struct Big { a: u32 }\ntrait Sink {}\nstruct Holder { big: *Big, sink: Sink }", "Holder");
-    try std.testing.expectEqual(h, try hashOf("struct Big { a: u64 }\ntrait Sink { fn put(n: u32) void; }\nstruct Holder { big: *Big, sink: Sink }", "Holder"));
-    try std.testing.expect(h != try hashOf("struct Big { a: u32 }\ntrait Sink {}\nstruct Holder { big: *const Big, sink: Sink }", "Holder"));
-    // A list of itself is fine
-    _ = try hashOf("struct Node { children: []Node }", "Node");
-}
-
-test "a trait function's hash is its signature's, without its name" {
-    var c: Checked = try .init("struct Pair { key: u32 }\ntrait Store { fn get(key: u32) Pair; fn take(key: u32) Pair; fn put(key: u32, pair: Pair) void; }");
-    defer c.arena.deinit();
-    const fs = c.of("Store").kind.trait.functions;
-    try std.testing.expectEqual(fs[0].hash, fs[1].hash);
-    try std.testing.expect(fs[0].hash != fs[2].hash and fs[0].hash != 0);
-    var wider: Checked = try .init("struct Pair { key: u64 }\ntrait Store { fn get(key: u32) Pair; }");
-    defer wider.arena.deinit();
-    try std.testing.expect(fs[0].hash != wider.of("Store").kind.trait.functions[0].hash);
-}
-
-test "the text a hash is of" {
-    var c: Checked = try .init("error Lost { gone }\ntrait Store { fn count() Lost!u32; static fn open(name: string) ?Store; }");
-    defer c.arena.deinit();
-    var out: Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try text(std.testing.allocator, &c.unit, .{ .decl = c.unit.find("Store").? }, &out.writer);
-    try std.testing.expectEqualStrings(
-        \\trait Store {
-        \\    fn count() Lost!u32;
-        \\    static fn open(name: string) ?Store;
-        \\}
-        \\error Lost: i32 {
-        \\    gone = 1;
-        \\}
-        \\
-    , out.written());
+test {
+    _ = tests;
 }

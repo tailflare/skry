@@ -334,128 +334,134 @@ const Link = struct {
     files: std.StringHashMapUnmanaged(u32),
 };
 
-const testing = std.testing;
+const tests = struct {
+    const testing = std.testing;
 
-/// Checks `own` as library `name`, using `theirs`, which is library `A`.
-fn checked(a: Allocator, name: []const u8, own: []const u8, theirs: ?[]const u8) !Unit {
-    var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
-    errdefer for (diagnostics.items) |d| std.debug.print("{d}: {s}\n", .{ d.file, d.message });
-    var libraries: std.ArrayList(check.Library) = .empty;
-    if (theirs) |t| {
-        const u = try a.create(Unit);
-        u.* = try checked(a, "A", t, null);
-        try libraries.append(a, .{ .name = "A", .unit = u });
+    /// Checks `own` as library `name`, using `theirs`, which is library `A`.
+    fn checked(a: Allocator, name: []const u8, own: []const u8, theirs: ?[]const u8) !Unit {
+        var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+        errdefer for (diagnostics.items) |d| std.debug.print("{d}: {s}\n", .{ d.file, d.message });
+        var libraries: std.ArrayList(check.Library) = .empty;
+        if (theirs) |t| {
+            const u = try a.create(Unit);
+            u.* = try checked(a, "A", t, null);
+            try libraries.append(a, .{ .name = "A", .unit = u });
+        }
+        return check.check(a, &.{.{ .path = "own.skry", .source = own }}, .{ .name = name, .libraries = libraries.items }, &diagnostics);
     }
-    return check.check(a, &.{.{ .path = "own.skry", .source = own }}, .{ .name = name, .libraries = libraries.items }, &diagnostics);
-}
 
-fn skbOf(a: Allocator, u: Unit) ![]const u8 {
-    var out: Writer.Allocating = .init(a);
-    try write(a, u, &out.writer);
-    return out.written();
-}
-
-fn zigOf(a: Allocator, u: *const Unit) ![]const u8 {
-    var out: Writer.Allocating = .init(a);
-    var note: []const u8 = "";
-    try @import("gen/zig.zig").write(a, u, .{}, &out.writer, &note);
-    return out.written();
-}
-
-const library_a =
-    \\namespace A;
-    \\targets Versions { Old, New }
-    \\struct Ring<T, N: usize> { items: [N]T, at: u32 }
-    \\struct Pos { x: f32, [Only(New)] y: f32 }
-    \\[Export("a.dll")] fn move(p: *Pos) void;
-;
-
-const library_b =
-    \\namespace B;
-    \\targets Modes { Quiet, Loud }
-    \\struct Mover { at: A.Pos, recent: A.Ring<A.Pos, 4>, [Only(Loud)] volume: u8 }
-    \\[Export("b.dll")] fn go(m: *Mover) void;
-;
-
-test "a library's .skb read back with those it uses, laid out as it was checked" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const lib = try checked(a, "A", library_a, null);
-    const whole = try checked(a, "B", library_b, library_a);
-    var problem: []const u8 = "";
-    errdefer std.debug.print("{s}\n", .{problem});
-    const u = try read(a, testing.allocator, try skbOf(a, whole), &.{.{ .name = "A", .text = try skbOf(a, lib) }}, &problem);
-    try testing.expectEqual(whole.decls.len, u.decls.len);
-    for (whole.decls, u.decls) |x, y| {
-        try testing.expectEqualStrings(x.name, y.name);
-        try testing.expectEqual(x.hash, y.hash);
-        try testing.expectEqual(x.layout.len, y.layout.len);
-        for (x.layout, y.layout) |p, q| try testing.expectEqual(if (p) |l| l.size else null, if (q) |l| l.size else null);
+    fn skbOf(a: Allocator, u: Unit) ![]const u8 {
+        var out: Writer.Allocating = .init(a);
+        try write(a, u, &out.writer);
+        return out.written();
     }
-    try testing.expectEqualStrings(try zigOf(a, &whole), try zigOf(a, &u));
-}
 
-test "a library read from its .skb gives its own hashes to those using it" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const lib = try checked(a, "A", library_a, null);
-    var problem: []const u8 = "";
-    errdefer std.debug.print("{s}\n", .{problem});
-    const back = try a.create(Unit);
-    back.* = try read(a, testing.allocator, try skbOf(a, lib), &.{}, &problem);
-    var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
-    const user = try check.check(a, &.{.{ .path = "own.skry", .source = library_b }}, .{ .name = "B", .libraries = &.{.{ .name = "A", .unit = back }} }, &diagnostics);
-    try testing.expectEqual(lib.decl(lib.find("A.Pos").?).hash, user.decl(user.find("A.Pos").?).hash);
-}
+    fn zigOf(a: Allocator, u: *const Unit) ![]const u8 {
+        var out: Writer.Allocating = .init(a);
+        var note: []const u8 = "";
+        try @import("gen/zig.zig").write(a, u, .{}, &out.writer, &note);
+        return out.written();
+    }
 
-test "a .skb says what it is and its version" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const text = try skbOf(a, try checked(a, "A", library_a, null));
-    try testing.expectEqualStrings("SKB", text[0..3]);
-    var problem: []const u8 = "";
-    const later = try a.dupe(u8, text);
-    later[3] = 1;
-    try testing.expectError(error.Failed, read(a, testing.allocator, later, &.{}, &problem));
-    try testing.expectEqualStrings("a .skb of version 1, not 0", problem);
-    try testing.expectError(error.Failed, read(a, testing.allocator, "{}", &.{}, &problem));
-    try testing.expectEqualStrings("not a .skb", problem);
-}
+    const library_a =
+        \\namespace A;
+        \\targets Versions { Old, New }
+        \\struct Ring<T, N: usize> { items: [N]T, at: u32 }
+        \\struct Pos { x: f32, [Only(New)] y: f32 }
+        \\[Export("a.dll")] fn move(p: *Pos) void;
+    ;
 
-test "a library's .skb isn't read with another version of one it uses" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const changed = try std.mem.replaceOwned(u8, a, library_a, "x: f32", "x: f64");
-    const whole = try checked(a, "B", library_b, library_a);
-    const other = try checked(a, "A", changed, null);
-    var problem: []const u8 = "";
-    try testing.expectError(error.Failed, read(a, testing.allocator, try skbOf(a, whole), &.{.{ .name = "A", .text = try skbOf(a, other) }}, &problem));
-    try testing.expectEqualStrings("A.Pos isn't as it was built with, in A", problem);
-    try testing.expectError(error.Failed, read(a, testing.allocator, try skbOf(a, whole), &.{}, &problem));
-    try testing.expectEqualStrings("no .skb for A", problem);
-}
+    const library_b =
+        \\namespace B;
+        \\targets Modes { Quiet, Loud }
+        \\struct Mover { at: A.Pos, recent: A.Ring<A.Pos, 4>, [Only(Loud)] volume: u8 }
+        \\[Export("b.dll")] fn go(m: *Mover) void;
+    ;
 
-test "only the unit is left once a .skb is read, with each text in it once" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const lib: Library = .{ .name = "A", .text = try skbOf(a, try checked(a, "A", library_a, null)) };
-    const user: Library = .{ .name = "B", .text = try skbOf(a, try checked(a, "B", library_b, library_a)) };
-    var read_into: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer read_into.deinit();
-    var problem: []const u8 = "";
-    const all = try readAll(read_into.allocator(), testing.allocator, &.{ user, lib }, &problem);
-    const text = all[1].decl(all[1].find("A.Pos").?).name;
-    try testing.expectEqualStrings("A.Pos", text);
-    try testing.expectEqual(text.ptr, all[0].decl(all[0].find("A.Pos").?).name.ptr);
-    // A copy of only the units is about as big
-    var again: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer again.deinit();
-    var copy: Copy = .{ .a = again.allocator(), .temp = a };
-    _ = try copy.value([]const *const Unit, all);
-    try testing.expect(read_into.queryCapacity() < again.queryCapacity() * 3 / 2);
+    test "a library's .skb read back with those it uses, laid out as it was checked" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const lib = try checked(a, "A", library_a, null);
+        const whole = try checked(a, "B", library_b, library_a);
+        var problem: []const u8 = "";
+        errdefer std.debug.print("{s}\n", .{problem});
+        const u = try read(a, testing.allocator, try skbOf(a, whole), &.{.{ .name = "A", .text = try skbOf(a, lib) }}, &problem);
+        try testing.expectEqual(whole.decls.len, u.decls.len);
+        for (whole.decls, u.decls) |x, y| {
+            try testing.expectEqualStrings(x.name, y.name);
+            try testing.expectEqual(x.hash, y.hash);
+            try testing.expectEqual(x.layout.len, y.layout.len);
+            for (x.layout, y.layout) |p, q| try testing.expectEqual(if (p) |l| l.size else null, if (q) |l| l.size else null);
+        }
+        try testing.expectEqualStrings(try zigOf(a, &whole), try zigOf(a, &u));
+    }
+
+    test "a library read from its .skb gives its own hashes to those using it" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const lib = try checked(a, "A", library_a, null);
+        var problem: []const u8 = "";
+        errdefer std.debug.print("{s}\n", .{problem});
+        const back = try a.create(Unit);
+        back.* = try read(a, testing.allocator, try skbOf(a, lib), &.{}, &problem);
+        var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+        const user = try check.check(a, &.{.{ .path = "own.skry", .source = library_b }}, .{ .name = "B", .libraries = &.{.{ .name = "A", .unit = back }} }, &diagnostics);
+        try testing.expectEqual(lib.decl(lib.find("A.Pos").?).hash, user.decl(user.find("A.Pos").?).hash);
+    }
+
+    test "a .skb says what it is and its version" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const text = try skbOf(a, try checked(a, "A", library_a, null));
+        try testing.expectEqualStrings("SKB", text[0..3]);
+        var problem: []const u8 = "";
+        const later = try a.dupe(u8, text);
+        later[3] = 1;
+        try testing.expectError(error.Failed, read(a, testing.allocator, later, &.{}, &problem));
+        try testing.expectEqualStrings("a .skb of version 1, not 0", problem);
+        try testing.expectError(error.Failed, read(a, testing.allocator, "{}", &.{}, &problem));
+        try testing.expectEqualStrings("not a .skb", problem);
+    }
+
+    test "a library's .skb isn't read with another version of one it uses" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const changed = try std.mem.replaceOwned(u8, a, library_a, "x: f32", "x: f64");
+        const whole = try checked(a, "B", library_b, library_a);
+        const other = try checked(a, "A", changed, null);
+        var problem: []const u8 = "";
+        try testing.expectError(error.Failed, read(a, testing.allocator, try skbOf(a, whole), &.{.{ .name = "A", .text = try skbOf(a, other) }}, &problem));
+        try testing.expectEqualStrings("A.Pos isn't as it was built with, in A", problem);
+        try testing.expectError(error.Failed, read(a, testing.allocator, try skbOf(a, whole), &.{}, &problem));
+        try testing.expectEqualStrings("no .skb for A", problem);
+    }
+
+    test "only the unit is left once a .skb is read, with each text in it once" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const lib: Library = .{ .name = "A", .text = try skbOf(a, try checked(a, "A", library_a, null)) };
+        const user: Library = .{ .name = "B", .text = try skbOf(a, try checked(a, "B", library_b, library_a)) };
+        var read_into: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer read_into.deinit();
+        var problem: []const u8 = "";
+        const all = try readAll(read_into.allocator(), testing.allocator, &.{ user, lib }, &problem);
+        const text = all[1].decl(all[1].find("A.Pos").?).name;
+        try testing.expectEqualStrings("A.Pos", text);
+        try testing.expectEqual(text.ptr, all[0].decl(all[0].find("A.Pos").?).name.ptr);
+        // A copy of only the units is about as big
+        var again: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer again.deinit();
+        var copy: Copy = .{ .a = again.allocator(), .temp = a };
+        _ = try copy.value([]const *const Unit, all);
+        try testing.expect(read_into.queryCapacity() < again.queryCapacity() * 3 / 2);
+    }
+};
+
+test {
+    _ = tests;
 }

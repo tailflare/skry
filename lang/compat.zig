@@ -383,122 +383,128 @@ fn kindName(k: Unit.Decl.Kind) []const u8 {
     };
 }
 
-const check = @import("check/check.zig");
+const tests = struct {
+    const check = @import("check/check.zig");
 
-/// Expects these `breaks` and `added`, one per line.
-fn expect(old: []const u8, new: []const u8, breaks: []const u8, added: []const u8) !void {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var units: [2]Unit = undefined;
-    for (&units, [_][]const u8{ old, new }) |*u, source| {
-        var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
-        u.* = check.check(a, &.{.{ .path = "test.skry", .source = source }}, .{}, &diagnostics) catch |err| {
-            for (diagnostics.items) |d| std.debug.print("{s}\n", .{d.message});
-            return err;
-        };
+    /// Expects these `breaks` and `added`, one per line.
+    fn expect(old: []const u8, new: []const u8, breaks: []const u8, added: []const u8) !void {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var units: [2]Unit = undefined;
+        for (&units, [_][]const u8{ old, new }) |*u, source| {
+            var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+            u.* = check.check(a, &.{.{ .path = "test.skry", .source = source }}, .{}, &diagnostics) catch |err| {
+                for (diagnostics.items) |d| std.debug.print("{s}\n", .{d.message});
+                return err;
+            };
+        }
+        const c = try compare(a, &units[0], &units[1]);
+        try std.testing.expectEqualStrings(breaks, try std.mem.join(a, "\n", c.breaks));
+        try std.testing.expectEqualStrings(added, try std.mem.join(a, "\n", c.added));
     }
-    const c = try compare(a, &units[0], &units[1]);
-    try std.testing.expectEqualStrings(breaks, try std.mem.join(a, "\n", c.breaks));
-    try std.testing.expectEqualStrings(added, try std.mem.join(a, "\n", c.added));
-}
 
-test "comparing what's shared leaves out what only one has" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var units: [2]Unit = undefined;
-    for (&units, [_][]const u8{ "struct S { a: u32 }\nstruct Mine { b: u32 }", "struct S { a: u32, c: u32 = 1 }\nstruct Theirs { d: u32 }" }) |*u, source| {
-        var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
-        u.* = try check.check(a, &.{.{ .path = "test.skry", .source = source }}, .{}, &diagnostics);
+    test "comparing what's shared leaves out what only one has" {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var units: [2]Unit = undefined;
+        for (&units, [_][]const u8{ "struct S { a: u32 }\nstruct Mine { b: u32 }", "struct S { a: u32, c: u32 = 1 }\nstruct Theirs { d: u32 }" }) |*u, source| {
+            var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+            u.* = try check.check(a, &.{.{ .path = "test.skry", .source = source }}, .{}, &diagnostics);
+        }
+        const c = try compareShared(a, &units[0], &units[1]);
+        try std.testing.expectEqual(0, c.breaks.len);
+        try std.testing.expectEqualStrings("S.c", try std.mem.join(a, "\n", c.added));
+        try std.testing.expectEqual(1, (try compareShared(a, &units[1], &units[0])).breaks.len);
     }
-    const c = try compareShared(a, &units[0], &units[1]);
-    try std.testing.expectEqual(0, c.breaks.len);
-    try std.testing.expectEqualStrings("S.c", try std.mem.join(a, "\n", c.added));
-    try std.testing.expectEqual(1, (try compareShared(a, &units[1], &units[0])).breaks.len);
-}
 
-test "two libraries with their own target sets compare what they share" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var units: [2]Unit = undefined;
-    const shared = "[Export(windows: \"a.dll!f\", linux: \"a.so!f\")] fn f() u32;\nstruct S { a: u32, [Only(x64)] b: u64 }";
-    for (&units, [_][]const u8{ shared, shared ++ "\ntargets Game { One: x64, Two: x64 }\n[Only(Two)] struct Mine { b: u32 }" }) |*u, source| {
-        var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
-        u.* = try check.check(a, &.{.{ .path = "test.skry", .source = source }}, .{}, &diagnostics);
+    test "two libraries with their own target sets compare what they share" {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var units: [2]Unit = undefined;
+        const shared = "[Export(windows: \"a.dll!f\", linux: \"a.so!f\")] fn f() u32;\nstruct S { a: u32, [Only(x64)] b: u64 }";
+        for (&units, [_][]const u8{ shared, shared ++ "\ntargets Game { One: x64, Two: x64 }\n[Only(Two)] struct Mine { b: u32 }" }) |*u, source| {
+            var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+            u.* = try check.check(a, &.{.{ .path = "test.skry", .source = source }}, .{}, &diagnostics);
+        }
+        try std.testing.expect(units[0].variants.len != units[1].variants.len);
+        try std.testing.expectEqual(0, (try compareShared(a, &units[0], &units[1])).breaks.len);
+        try std.testing.expectEqual(0, (try compareShared(a, &units[1], &units[0])).breaks.len);
     }
-    try std.testing.expect(units[0].variants.len != units[1].variants.len);
-    try std.testing.expectEqual(0, (try compareShared(a, &units[0], &units[1])).breaks.len);
-    try std.testing.expectEqual(0, (try compareShared(a, &units[1], &units[0])).breaks.len);
-}
 
-test "what isn't compared is the same" {
-    const old = "type Key = u32;\nstruct S { key: Key, n: u32 = 1 }\ntrait T { fn f(key: Key) Promise<S>; }";
-    try expect(old, "/// Said.\nstruct S { key: u32, n: u32 = 2 }\ntype Key = u32;\ntrait T { fn f(k: u32) Promise<S>; }", "", "");
-}
+    test "what isn't compared is the same" {
+        const old = "type Key = u32;\nstruct S { key: Key, n: u32 = 1 }\ntrait T { fn f(key: Key) Promise<S>; }";
+        try expect(old, "/// Said.\nstruct S { key: u32, n: u32 = 2 }\ntype Key = u32;\ntrait T { fn f(k: u32) Promise<S>; }", "", "");
+    }
 
-test "deprecating something isn't a break, nor is taking that back" {
-    const plain = "struct S { a: u32 }\nenum E { x }\ntrait T { fn f() void; [Parks] fn g() void; }";
-    const marked = "[Deprecated(\"Use R\")]\nstruct S { [Deprecated(\"b\")] a: u32 }\nenum E { [Deprecated(\"y\")] x }\n[Deprecated(\"U\")]\ntrait T { [Deprecated(\"g\")] fn f() void; [Parks, Deprecated(\"f\")] fn g() void; }";
-    try expect(plain, marked, "", "");
-    try expect(marked, plain, "", "");
-}
+    test "deprecating something isn't a break, nor is taking that back" {
+        const plain = "struct S { a: u32 }\nenum E { x }\ntrait T { fn f() void; [Parks] fn g() void; }";
+        const marked = "[Deprecated(\"Use R\")]\nstruct S { [Deprecated(\"b\")] a: u32 }\nenum E { [Deprecated(\"y\")] x }\n[Deprecated(\"U\")]\ntrait T { [Deprecated(\"g\")] fn f() void; [Parks, Deprecated(\"f\")] fn g() void; }";
+        try expect(plain, marked, "", "");
+        try expect(marked, plain, "", "");
+    }
 
-test "additions" {
-    try expect(
-        "struct S { a: u32 }\nenum E { x }\nerror F { gone }\nbitfield B: u32 { a: bool }\ntrait T { fn f() void; fn g() void; }",
-        "struct S { a: u32, b: ?S2, c: u32 = 3 }\nstruct S2 { a: u8 }\nenum E { x, y }\nerror F { gone, lost }\nbitfield B: u32 { a: bool, b: bool }\ntrait T { fn h() void; fn g() void; fn f() void; }",
-        "",
-        "S.b\nS.c\nE.y\nF.lost\nB.b\nT.h\nS2",
-    );
-}
+    test "additions" {
+        try expect(
+            "struct S { a: u32 }\nenum E { x }\nerror F { gone }\nbitfield B: u32 { a: bool }\ntrait T { fn f() void; fn g() void; }",
+            "struct S { a: u32, b: ?S2, c: u32 = 3 }\nstruct S2 { a: u8 }\nenum E { x, y }\nerror F { gone, lost }\nbitfield B: u32 { a: bool, b: bool }\ntrait T { fn h() void; fn g() void; fn f() void; }",
+            "",
+            "S.b\nS.c\nE.y\nF.lost\nB.b\nT.h\nS2",
+        );
+    }
 
-test "breaks" {
-    try expect(
-        \\struct S { a: u32, b: u32 }
-        \\struct Gone { a: u32 }
-        \\private struct Inner { a: u32 }
-        \\enum E { x, y }
-        \\union U { a: u32 }
-        \\const n: u32 = 1;
-        \\trait T { fn f(a: u32) void; fn g() u32; fn h() void; fn i() void; [Parks] fn j() void; }
-        \\trait Sink { fn put(list: []const S) void; }
-    ,
-        \\struct S { b: u64, a: u32, c: u32 }
-        \\enum E { y, x }
-        \\union U { a: u32, b: u32 }
-        \\const n: u32 = 2;
-        \\trait T { fn f(a: u64) void; fn g() u64; fn i(a: u32) u32; fn j() void; }
-        \\enum Sink { a }
-    ,
-        \\`S.a` has moved
-        \\`S.b` has moved
-        \\`S.b` is another type
-        \\`S` has a new `c` with no default
-        \\`Gone` is gone
-        \\`E.x` has another value
-        \\`E.y` has another value
-        \\`U` has a new `b`
-        \\`n` has another value
-        \\`T.f` takes other arguments
-        \\`T.g` gives something else
-        \\`T.h` is gone
-        \\`T.i` takes other arguments
-        \\`T.i` gives something else
-        \\`T.j` is called another way
-        \\`Sink` is an enum, not a trait
-    , "");
-}
+    test "breaks" {
+        try expect(
+            \\struct S { a: u32, b: u32 }
+            \\struct Gone { a: u32 }
+            \\private struct Inner { a: u32 }
+            \\enum E { x, y }
+            \\union U { a: u32 }
+            \\const n: u32 = 1;
+            \\trait T { fn f(a: u32) void; fn g() u32; fn h() void; fn i() void; [Parks] fn j() void; }
+            \\trait Sink { fn put(list: []const S) void; }
+        ,
+            \\struct S { b: u64, a: u32, c: u32 }
+            \\enum E { y, x }
+            \\union U { a: u32, b: u32 }
+            \\const n: u32 = 2;
+            \\trait T { fn f(a: u64) void; fn g() u64; fn i(a: u32) u32; fn j() void; }
+            \\enum Sink { a }
+        ,
+            \\`S.a` has moved
+            \\`S.b` has moved
+            \\`S.b` is another type
+            \\`S` has a new `c` with no default
+            \\`Gone` is gone
+            \\`E.x` has another value
+            \\`E.y` has another value
+            \\`U` has a new `b`
+            \\`n` has another value
+            \\`T.f` takes other arguments
+            \\`T.g` gives something else
+            \\`T.h` is gone
+            \\`T.i` takes other arguments
+            \\`T.i` gives something else
+            \\`T.j` is called another way
+            \\`Sink` is an enum, not a trait
+        , "");
+    }
 
-test "how it's laid out, and a table others call by place" {
-    try expect(
-        "[Align(8)]\nstruct S { a: u32 }\nstruct P { [Offset(4)] a: u32 }\n[Virtual]\ntrait V { fn a() void; }",
-        "struct S { a: u32 }\nstruct P { [Offset(8)] a: u32 }\n[Virtual]\ntrait V { fn b() void; fn a() void; }",
-        "`S` is laid out or called another way\n`P.a` is placed another way\n`V.a` has moved\n`V` has a new `b`",
-        "",
-    );
-    // Compared where the generic's declared
-    try expect("struct G<T> { a: T }\nstruct S { g: G<u32> }", "struct G<T> { a: T, b: ?T }\nstruct S { g: G<u32> }", "", "G.b");
-    try expect("struct G<T> { a: T }\nstruct S { g: G<u32> }", "struct G<T> { a: T }\nstruct S { g: G<u64> }", "`S.g` is another type", "");
+    test "how it's laid out, and a table others call by place" {
+        try expect(
+            "[Align(8)]\nstruct S { a: u32 }\nstruct P { [Offset(4)] a: u32 }\n[Virtual]\ntrait V { fn a() void; }",
+            "struct S { a: u32 }\nstruct P { [Offset(8)] a: u32 }\n[Virtual]\ntrait V { fn b() void; fn a() void; }",
+            "`S` is laid out or called another way\n`P.a` is placed another way\n`V.a` has moved\n`V` has a new `b`",
+            "",
+        );
+        // Compared where the generic's declared
+        try expect("struct G<T> { a: T }\nstruct S { g: G<u32> }", "struct G<T> { a: T, b: ?T }\nstruct S { g: G<u32> }", "", "G.b");
+        try expect("struct G<T> { a: T }\nstruct S { g: G<u32> }", "struct G<T> { a: T }\nstruct S { g: G<u64> }", "`S.g` is another type", "");
+    }
+};
+
+test {
+    _ = tests;
 }

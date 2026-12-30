@@ -251,28 +251,34 @@ pub fn empty(n: usize, v: anytype) bool {
     };
 }
 
-test "a unit as JSON" {
-    const check = @import("check/check.zig");
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
-    const u = try check.check(arena.allocator(), &.{.{ .path = "a.skry", .source = "[Only(windows-x64)] struct Pos { x: f32, y: i64 }" }}, .{}, &diagnostics);
-    var out: std.Io.Writer.Allocating = .init(arena.allocator());
-    try write(u, &out.writer);
-    const text = out.written();
-    // Only spot checks, as the whole thing has the prelude in it
-    try std.testing.expect(std.mem.indexOf(u8, text, "\"name\": \"Pos\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "\"written\": \"windows-x64\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "\"size\": 16") != null);
-    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{});
-    try std.testing.expect(parsed.object.get("decls").?.array.items.len > 0);
-    try std.testing.expectEqual(8, parsed.object.get("variants").?.array.items.len);
-    const back = try read(arena.allocator(), text, null);
-    try std.testing.expectEqualStrings("windows-x64", back.decl(back.find("Pos").?).only.written);
-    // One from another Skry says what it lacks
-    const at = std.mem.indexOf(u8, text, "\"name\": \"Pos\"").?;
-    var problem: []const u8 = "";
-    try std.testing.expectError(error.BadUnit, read(arena.allocator(), try std.mem.concat(arena.allocator(), u8, &.{ text[0..at], "\"nam\"", text[at + 6 ..] }), &problem));
-    try std.testing.expect(std.mem.startsWith(u8, problem, "decls["));
-    try std.testing.expect(std.mem.endsWith(u8, problem, "].name is missing or isn't what this Skry reads"));
+const tests = struct {
+    test "a unit as JSON" {
+        const check = @import("check/check.zig");
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+        const u = try check.check(arena.allocator(), &.{.{ .path = "a.skry", .source = "[Only(windows-x64)] struct Pos { x: f32, y: i64 }" }}, .{}, &diagnostics);
+        var out: std.Io.Writer.Allocating = .init(arena.allocator());
+        try write(u, &out.writer);
+        const text = out.written();
+        // Only spot checks, as the whole thing has the prelude in it
+        try std.testing.expect(std.mem.indexOf(u8, text, "\"name\": \"Pos\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, text, "\"written\": \"windows-x64\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, text, "\"size\": 16") != null);
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{});
+        try std.testing.expect(parsed.object.get("decls").?.array.items.len > 0);
+        try std.testing.expectEqual(8, parsed.object.get("variants").?.array.items.len);
+        const back = try read(arena.allocator(), text, null);
+        try std.testing.expectEqualStrings("windows-x64", back.decl(back.find("Pos").?).only.written);
+        // One from another Skry says what it lacks
+        const at = std.mem.indexOf(u8, text, "\"name\": \"Pos\"").?;
+        var problem: []const u8 = "";
+        try std.testing.expectError(error.BadUnit, read(arena.allocator(), try std.mem.concat(arena.allocator(), u8, &.{ text[0..at], "\"nam\"", text[at + 6 ..] }), &problem));
+        try std.testing.expect(std.mem.startsWith(u8, problem, "decls["));
+        try std.testing.expect(std.mem.endsWith(u8, problem, "].name is missing or isn't what this Skry reads"));
+    }
+};
+
+test {
+    _ = tests;
 }

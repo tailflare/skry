@@ -320,79 +320,85 @@ pub fn write(a: Allocator, unit: *const Unit, as: As, w: *std.Io.Writer, problem
     }
 }
 
-test "code's wrong where nothing runs it, and so are two of a name" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const files = [_]check.Input{
-        .{ .path = "a.skry", .source = "namespace A;\ncode js { }\nfn f() void lua { }\nstatic s: i32 = 1;\nprivate struct S { x: u8 }" },
-        .{ .path = "b.skry", .source = "namespace A;\nprivate struct S { x: u8 }" },
-    };
-    var problems: std.ArrayList(Problem) = .empty;
-    const unit = try unitOf(a, &files, .{}, &problems);
-    try std.testing.expectError(error.Failed, generable(a, &unit, &problems));
-    const wants = [_][]const u8{ "this js code can't run", "A.f's lua code can't run", "A.s has no type", "A.S is in a.skry too" };
-    try std.testing.expectEqual(wants.len, problems.items.len);
-    for (wants, problems.items) |want, p| try std.testing.expectStringStartsWith(p.message, want);
-    try std.testing.expectEqual(2, problems.items[0].line);
+const tests = struct {
+    test "code's wrong where nothing runs it, and so are two of a name" {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const files = [_]check.Input{
+            .{ .path = "a.skry", .source = "namespace A;\ncode js { }\nfn f() void lua { }\nstatic s: i32 = 1;\nprivate struct S { x: u8 }" },
+            .{ .path = "b.skry", .source = "namespace A;\nprivate struct S { x: u8 }" },
+        };
+        var problems: std.ArrayList(Problem) = .empty;
+        const unit = try unitOf(a, &files, .{}, &problems);
+        try std.testing.expectError(error.Failed, generable(a, &unit, &problems));
+        const wants = [_][]const u8{ "this js code can't run", "A.f's lua code can't run", "A.s has no type", "A.S is in a.skry too" };
+        try std.testing.expectEqual(wants.len, problems.items.len);
+        for (wants, problems.items) |want, p| try std.testing.expectStringStartsWith(p.message, want);
+        try std.testing.expectEqual(2, problems.items[0].line);
 
-    problems.clearRetainingCapacity();
-    const plain = try unitOf(a, files[1..], .{}, &problems);
-    try generable(a, &plain, &problems);
-}
-
-test "a library built with an older one is written as it'd be with the newer beside it" {
-    const io = std.testing.io;
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    for ([_][2][]const u8{
-        .{ "old/base.skry", "namespace B;\nstruct Options { a: u32 }" },
-        .{ "new/base.skry", "namespace B;\nstruct Options { a: u32, b: u32 = 1 }" },
-        .{ "broken/base.skry", "namespace B;\nstruct Options { a: u64 }" },
-        .{ "p/p.skry", "namespace P;\nstruct Holds { o: B.Options }" },
-        .{ "t/t.skry", "namespace T;\nstruct S { h: P.Holds }" },
-    }) |f| {
-        try tmp.dir.createDirPath(io, std.fs.path.dirname(f[0]).?);
-        try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+        problems.clearRetainingCapacity();
+        const plain = try unitOf(a, files[1..], .{}, &problems);
+        try generable(a, &plain, &problems);
     }
-    var problems: std.ArrayList(Problem) = .empty;
-    errdefer for (problems.items) |p| std.debug.print("{s}\n", .{p.message});
-    try run(a, io, .{
-        .root = .{ .given = "P" },
-        .libraries = &.{ .{ .name = "B", .from = .{ .folder = "old" }, .uses = &.{} }, .{ .name = "P", .from = .{ .folder = "p" }, .uses = &.{"B"} } },
-        .outputs = &.{.{ .path = "built", .as = .skb }},
-        .dir = tmp.dir,
-    }, &problems);
 
-    const p: library.Given = .{ .name = "P", .from = .{ .skb = "built/P.skb" } };
-    // It comes before what it uses, or after
-    for ([_][2][]const u8{ .{ "P", "B" }, .{ "B", "P" } }) |uses| {
+    test "a library built with an older one is written as it'd be with the newer beside it" {
+        const io = std.testing.io;
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        for ([_][2][]const u8{
+            .{ "old/base.skry", "namespace B;\nstruct Options { a: u32 }" },
+            .{ "new/base.skry", "namespace B;\nstruct Options { a: u32, b: u32 = 1 }" },
+            .{ "broken/base.skry", "namespace B;\nstruct Options { a: u64 }" },
+            .{ "p/p.skry", "namespace P;\nstruct Holds { o: B.Options }" },
+            .{ "t/t.skry", "namespace T;\nstruct S { h: P.Holds }" },
+        }) |f| {
+            try tmp.dir.createDirPath(io, std.fs.path.dirname(f[0]).?);
+            try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+        }
+        var problems: std.ArrayList(Problem) = .empty;
+        errdefer for (problems.items) |p| std.debug.print("{s}\n", .{p.message});
         try run(a, io, .{
-            .root = .{ .given = "T" },
-            .libraries = &.{ p, .{ .name = "B", .from = .{ .folder = "new" }, .uses = &.{} }, .{ .name = "T", .from = .{ .folder = "t" }, .uses = &uses } },
-            .outputs = &.{.{ .path = "out", .as = .skb }},
+            .root = .{ .given = "P" },
+            .libraries = &.{ .{ .name = "B", .from = .{ .folder = "old" }, .uses = &.{} }, .{ .name = "P", .from = .{ .folder = "p" }, .uses = &.{"B"} } },
+            .outputs = &.{.{ .path = "built", .as = .skb }},
             .dir = tmp.dir,
         }, &problems);
-        var why: []const u8 = "";
-        errdefer std.debug.print("{s}\n", .{why});
-        const t = try skb.readFolder(a, std.testing.allocator, io, tmp.dir, "out", "T", &why);
-        const its = try skb.readFolder(a, std.testing.allocator, io, tmp.dir, "out/deps", "P", &why);
-        try std.testing.expectEqual(t.decl(t.find("P.Holds").?).hash, its.decl(its.find("P.Holds").?).hash);
-        // And so is its generated code
-        const hashes = try text(a, io, .{ .root = .{ .given = "P" }, .libraries = &.{ p, .{ .name = "B", .from = .{ .folder = "new" }, .uses = &.{} } }, .dir = tmp.dir }, .hashes, &problems);
-        try std.testing.expect(std.mem.find(u8, hashes, try std.fmt.allocPrint(a, "{x:0>16} P.Holds\n", .{t.decl(t.find("P.Holds").?).hash})) != null);
-    }
 
-    // One that breaks it still says so
-    var wrong: std.ArrayList(Problem) = .empty;
-    try std.testing.expectError(error.Failed, run(a, io, .{
-        .root = .{ .given = "T" },
-        .libraries = &.{ p, .{ .name = "B", .from = .{ .folder = "broken" }, .uses = &.{} }, .{ .name = "T", .from = .{ .folder = "t" }, .uses = &.{ "P", "B" } } },
-        .outputs = &.{.{ .path = "out", .as = .skb }},
-        .dir = tmp.dir,
-    }, &wrong));
-    try std.testing.expectEqualStrings("P was built with another B: `B.Options.a` is another type", wrong.items[0].message);
+        const p: library.Given = .{ .name = "P", .from = .{ .skb = "built/P.skb" } };
+        // It comes before what it uses, or after
+        for ([_][2][]const u8{ .{ "P", "B" }, .{ "B", "P" } }) |uses| {
+            try run(a, io, .{
+                .root = .{ .given = "T" },
+                .libraries = &.{ p, .{ .name = "B", .from = .{ .folder = "new" }, .uses = &.{} }, .{ .name = "T", .from = .{ .folder = "t" }, .uses = &uses } },
+                .outputs = &.{.{ .path = "out", .as = .skb }},
+                .dir = tmp.dir,
+            }, &problems);
+            var why: []const u8 = "";
+            errdefer std.debug.print("{s}\n", .{why});
+            const t = try skb.readFolder(a, std.testing.allocator, io, tmp.dir, "out", "T", &why);
+            const its = try skb.readFolder(a, std.testing.allocator, io, tmp.dir, "out/deps", "P", &why);
+            try std.testing.expectEqual(t.decl(t.find("P.Holds").?).hash, its.decl(its.find("P.Holds").?).hash);
+            // And so is its generated code
+            const hashes = try text(a, io, .{ .root = .{ .given = "P" }, .libraries = &.{ p, .{ .name = "B", .from = .{ .folder = "new" }, .uses = &.{} } }, .dir = tmp.dir }, .hashes, &problems);
+            try std.testing.expect(std.mem.find(u8, hashes, try std.fmt.allocPrint(a, "{x:0>16} P.Holds\n", .{t.decl(t.find("P.Holds").?).hash})) != null);
+        }
+
+        // One that breaks it still says so
+        var wrong: std.ArrayList(Problem) = .empty;
+        try std.testing.expectError(error.Failed, run(a, io, .{
+            .root = .{ .given = "T" },
+            .libraries = &.{ p, .{ .name = "B", .from = .{ .folder = "broken" }, .uses = &.{} }, .{ .name = "T", .from = .{ .folder = "t" }, .uses = &.{ "P", "B" } } },
+            .outputs = &.{.{ .path = "out", .as = .skb }},
+            .dir = tmp.dir,
+        }, &wrong));
+        try std.testing.expectEqualStrings("P was built with another B: `B.Options.a` is another type", wrong.items[0].message);
+    }
+};
+
+test {
+    _ = tests;
 }

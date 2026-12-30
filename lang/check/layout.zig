@@ -63,12 +63,6 @@ fn fitAlign(natural: u64, offset: u64, size: u64) u64 {
     return a;
 }
 
-test fitAlign {
-    try std.testing.expectEqual(4, fitAlign(4, 8, 0));
-    try std.testing.expectEqual(1, fitAlign(4, 1, 0));
-    try std.testing.expectEqual(2, fitAlign(8, 2, 6));
-}
-
 const Layouter = struct {
     c: *Checker,
 
@@ -492,3 +486,15 @@ const Layouter = struct {
         };
     }
 };
+
+const tests = struct {
+    test fitAlign {
+        try std.testing.expectEqual(4, fitAlign(4, 8, 0));
+        try std.testing.expectEqual(1, fitAlign(4, 1, 0));
+        try std.testing.expectEqual(2, fitAlign(8, 2, 6));
+    }
+};
+
+test {
+    _ = tests;
+}

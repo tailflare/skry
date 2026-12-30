@@ -234,63 +234,69 @@ pub fn manifest(a: Allocator, io: std.Io, dir: std.Io.Dir, folder: []const u8, p
     return l.manifest(folder);
 }
 
-test "a library follows those it uses, given or found by path, and what's wrong is said" {
-    const io = std.testing.io;
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    for ([_][2][]const u8{
-        .{ "base/skry.json", "{ \"name\": \"Base\" }" },
-        .{ "base/base.skry", "namespace Base;" },
-        .{ "base/inner/more.skry", "namespace Base.More;" },
-        .{ "top/skry.json", "{ \"name\": \"Top\", \"libraries\": { \"Base\": { \"path\": \"../base\" } } }" },
-        .{ "top/top.skry", "namespace Top;" },
-        .{ "far/skry.json", "{ \"name\": \"Far\", \"libraries\": { \"Base\": {} } }" },
-        .{ "far/far.skry", "namespace Far;" },
-        .{ "loop/skry.json", "{ \"name\": \"Loop\", \"libraries\": { \"Loop\": { \"path\": \".\" } } }" },
-    }) |f| {
-        if (std.fs.path.dirname(f[0])) |d| try tmp.dir.createDirPath(io, d);
-        try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+const tests = struct {
+    test "a library follows those it uses, given or found by path, and what's wrong is said" {
+        const io = std.testing.io;
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        for ([_][2][]const u8{
+            .{ "base/skry.json", "{ \"name\": \"Base\" }" },
+            .{ "base/base.skry", "namespace Base;" },
+            .{ "base/inner/more.skry", "namespace Base.More;" },
+            .{ "top/skry.json", "{ \"name\": \"Top\", \"libraries\": { \"Base\": { \"path\": \"../base\" } } }" },
+            .{ "top/top.skry", "namespace Top;" },
+            .{ "far/skry.json", "{ \"name\": \"Far\", \"libraries\": { \"Base\": {} } }" },
+            .{ "far/far.skry", "namespace Far;" },
+            .{ "loop/skry.json", "{ \"name\": \"Loop\", \"libraries\": { \"Loop\": { \"path\": \".\" } } }" },
+        }) |f| {
+            if (std.fs.path.dirname(f[0])) |d| try tmp.dir.createDirPath(io, d);
+            try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+        }
+        var problem: []const u8 = "";
+        const top = try load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "top" }, &.{}, &problem);
+        try std.testing.expectEqual(2, top.libraries.len);
+        try std.testing.expectEqualStrings("Top", top.root().name);
+        try std.testing.expectEqualStrings("Base", top.libraries[0].name);
+        try std.testing.expectEqual(2, top.libraries[0].inputs.len);
+        try std.testing.expectEqualSlices(u32, &.{0}, top.root().uses);
+
+        try std.testing.expectError(error.Failed, load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "far" }, &.{}, &problem));
+        try std.testing.expectEqualStrings("Far uses Base, but there's no path to it", problem);
+        const far = try load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "far" }, &.{.{ .name = "Base", .from = .{ .folder = "base" } }}, &problem);
+        try std.testing.expectEqual(2, far.libraries.len);
+
+        try std.testing.expectError(error.Failed, load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "loop" }, &.{}, &problem));
+        try std.testing.expectEqualStrings("Loop uses itself, through what it uses", problem);
+
+        // Given as a unit, or as a folder
+        var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
+        const base = try a.create(Unit);
+        base.* = try check.check(a, &.{.{ .path = "base.skry", .source = "namespace Base;" }}, .{ .name = "Base" }, &diagnostics);
+        const held: []const Given = &.{
+            .{ .name = "Base", .from = .{ .unit = base } },
+            .{ .name = "Far", .from = .{ .folder = "far" } },
+            .{ .name = "Empty", .from = .{ .folder = "" }, .uses = &.{ "Base", "Far" } },
+        };
+        const plain = try load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Far" }, held, &problem);
+        try std.testing.expectEqualStrings("Far", plain.root().name);
+        try std.testing.expectEqual(base, plain.libraries[0].unit.?);
+        // What a folder uses can be given instead of its skry.json, and one can have no files
+        const empty = try load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Empty" }, held, &problem);
+        try std.testing.expectEqual(3, empty.libraries.len);
+        try std.testing.expectEqual(0, empty.root().inputs.len);
+        try std.testing.expectEqualSlices(u32, &.{ 0, 1 }, empty.root().uses);
+        try std.testing.expectEqualStrings("Far", (try manifest(a, io, tmp.dir, "far", &problem)).name);
+        // One checked already is its own root, to generate from
+        const given = try load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Base" }, held, &problem);
+        try std.testing.expectEqual(base, given.root().unit.?);
+        try std.testing.expectError(error.Failed, load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Top" }, held, &problem));
+        try std.testing.expectEqualStrings("Top wasn't given", problem);
     }
-    var problem: []const u8 = "";
-    const top = try load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "top" }, &.{}, &problem);
-    try std.testing.expectEqual(2, top.libraries.len);
-    try std.testing.expectEqualStrings("Top", top.root().name);
-    try std.testing.expectEqualStrings("Base", top.libraries[0].name);
-    try std.testing.expectEqual(2, top.libraries[0].inputs.len);
-    try std.testing.expectEqualSlices(u32, &.{0}, top.root().uses);
+};
 
-    try std.testing.expectError(error.Failed, load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "far" }, &.{}, &problem));
-    try std.testing.expectEqualStrings("Far uses Base, but there's no path to it", problem);
-    const far = try load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "far" }, &.{.{ .name = "Base", .from = .{ .folder = "base" } }}, &problem);
-    try std.testing.expectEqual(2, far.libraries.len);
-
-    try std.testing.expectError(error.Failed, load(a, std.testing.allocator, io, tmp.dir, .{ .folder = "loop" }, &.{}, &problem));
-    try std.testing.expectEqualStrings("Loop uses itself, through what it uses", problem);
-
-    // Given as a unit, or as a folder
-    var diagnostics: std.ArrayList(check.Diagnostic) = .empty;
-    const base = try a.create(Unit);
-    base.* = try check.check(a, &.{.{ .path = "base.skry", .source = "namespace Base;" }}, .{ .name = "Base" }, &diagnostics);
-    const held: []const Given = &.{
-        .{ .name = "Base", .from = .{ .unit = base } },
-        .{ .name = "Far", .from = .{ .folder = "far" } },
-        .{ .name = "Empty", .from = .{ .folder = "" }, .uses = &.{ "Base", "Far" } },
-    };
-    const plain = try load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Far" }, held, &problem);
-    try std.testing.expectEqualStrings("Far", plain.root().name);
-    try std.testing.expectEqual(base, plain.libraries[0].unit.?);
-    // What a folder uses can be given instead of its skry.json, and one can have no files
-    const empty = try load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Empty" }, held, &problem);
-    try std.testing.expectEqual(3, empty.libraries.len);
-    try std.testing.expectEqual(0, empty.root().inputs.len);
-    try std.testing.expectEqualSlices(u32, &.{ 0, 1 }, empty.root().uses);
-    try std.testing.expectEqualStrings("Far", (try manifest(a, io, tmp.dir, "far", &problem)).name);
-    // One checked already is its own root, to generate from
-    const given = try load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Base" }, held, &problem);
-    try std.testing.expectEqual(base, given.root().unit.?);
-    try std.testing.expectError(error.Failed, load(a, std.testing.allocator, io, tmp.dir, .{ .given = "Top" }, held, &problem));
-    try std.testing.expectEqualStrings("Top wasn't given", problem);
+test {
+    _ = tests;
 }

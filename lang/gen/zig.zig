@@ -2971,17 +2971,23 @@ fn alignText(a: Allocator, n: ?u64) Allocator.Error![]const u8 {
     return if (n) |x| std.fmt.allocPrint(a, " align({d})", .{x}) else "";
 }
 
-test "a layout that differs by tag is checked once for each on their platform" {
-    const testing = std.testing;
-    const run = @import("../run.zig");
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var problems: std.ArrayList(run.Problem) = .empty;
-    const unit = try run.unitOf(a, &.{.{ .path = "test.skry", .source = "targets Game { V1: x64, V2: x64, V3: x64, V4: x64 }\nstruct S { [Offset(V1: 0, V2: 4, V3: 8, V4: 4)] a: u32 }" }}, .{}, &problems);
-    var out: std.Io.Writer.Allocating = .init(a);
-    try run.write(a, &unit, .{ .zig = .{} }, &out.writer, &problems);
-    errdefer std.debug.print("{s}\n", .{out.written()});
-    for ([_][]const u8{ "skry.laidOut(S(.V1),", "skry.laidOut(S(.V2),", "skry.laidOut(S(.V3),", "skry.laidOut(S(.V4)," }) |one| try testing.expectEqual(1, std.mem.count(u8, out.written(), one));
-    try testing.expect(std.mem.indexOf(u8, out.written(), "  => {") == null);
+const tests = struct {
+    test "a layout that differs by tag is checked once for each on their platform" {
+        const testing = std.testing;
+        const run = @import("../run.zig");
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var problems: std.ArrayList(run.Problem) = .empty;
+        const unit = try run.unitOf(a, &.{.{ .path = "test.skry", .source = "targets Game { V1: x64, V2: x64, V3: x64, V4: x64 }\nstruct S { [Offset(V1: 0, V2: 4, V3: 8, V4: 4)] a: u32 }" }}, .{}, &problems);
+        var out: std.Io.Writer.Allocating = .init(a);
+        try run.write(a, &unit, .{ .zig = .{} }, &out.writer, &problems);
+        errdefer std.debug.print("{s}\n", .{out.written()});
+        for ([_][]const u8{ "skry.laidOut(S(.V1),", "skry.laidOut(S(.V2),", "skry.laidOut(S(.V3),", "skry.laidOut(S(.V4)," }) |one| try testing.expectEqual(1, std.mem.count(u8, out.written(), one));
+        try testing.expect(std.mem.indexOf(u8, out.written(), "  => {") == null);
+    }
+};
+
+test {
+    _ = tests;
 }

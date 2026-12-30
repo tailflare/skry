@@ -173,12 +173,6 @@ pub fn unescaped(a: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error
     return out;
 }
 
-test "escapes in a string's text" {
-    var buf: [16]u8 = undefined;
-    const n = unescape("a\\n\\x41\\\\\\q", &buf);
-    try std.testing.expectEqualStrings("a\nA\\q", buf[0..n]);
-}
-
 /// The line and column of byte `at`, from 1.
 pub fn location(source: []const u8, at: u32) Location {
     var loc: Location = .{ .line = 1, .column = 1 };
@@ -191,19 +185,31 @@ pub fn location(source: []const u8, at: u32) Location {
     return loc;
 }
 
-fn expectTags(source: []const u8, tags: []const Tag) !void {
-    var at: u32 = 0;
-    for (tags) |want| {
-        const t = next(source, at);
-        try std.testing.expectEqual(want, t.tag);
-        at = t.end;
+const tests = struct {
+    test "escapes in a string's text" {
+        var buf: [16]u8 = undefined;
+        const n = unescape("a\\n\\x41\\\\\\q", &buf);
+        try std.testing.expectEqualStrings("a\nA\\q", buf[0..n]);
     }
-}
 
-test "tokens" {
-    try expectTags("speed: f64 = 1,", &.{ .identifier, .colon, .identifier, .equal, .number, .comma, .eof });
-    try expectTags("[Offset(0FFh, Kai..: 0x10)]", &.{ .l_bracket, .identifier, .l_paren, .number, .comma, .identifier, .dot_dot, .colon, .number, .r_paren, .r_bracket, .eof });
-    try expectTags("fn f(a: [*]const u8, ...) i32;", &.{ .identifier, .identifier, .l_paren, .identifier, .colon, .l_bracket, .star, .r_bracket, .identifier, .identifier, .comma, .ellipsis, .r_paren, .identifier, .semicolon, .eof });
-    try expectTags("// plain\n/// doc\n//// plain\nx", &.{ .doc, .identifier, .eof });
-    try expectTags("\"a\\\"b\" 1.5 \"open", &.{ .string, .number, .invalid });
+    fn expectTags(source: []const u8, tags: []const Tag) !void {
+        var at: u32 = 0;
+        for (tags) |want| {
+            const t = next(source, at);
+            try std.testing.expectEqual(want, t.tag);
+            at = t.end;
+        }
+    }
+
+    test "tokens" {
+        try expectTags("speed: f64 = 1,", &.{ .identifier, .colon, .identifier, .equal, .number, .comma, .eof });
+        try expectTags("[Offset(0FFh, Kai..: 0x10)]", &.{ .l_bracket, .identifier, .l_paren, .number, .comma, .identifier, .dot_dot, .colon, .number, .r_paren, .r_bracket, .eof });
+        try expectTags("fn f(a: [*]const u8, ...) i32;", &.{ .identifier, .identifier, .l_paren, .identifier, .colon, .l_bracket, .star, .r_bracket, .identifier, .identifier, .comma, .ellipsis, .r_paren, .identifier, .semicolon, .eof });
+        try expectTags("// plain\n/// doc\n//// plain\nx", &.{ .doc, .identifier, .eof });
+        try expectTags("\"a\\\"b\" 1.5 \"open", &.{ .string, .number, .invalid });
+    }
+};
+
+test {
+    _ = tests;
 }

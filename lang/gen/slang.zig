@@ -589,132 +589,138 @@ const keywords = std.StaticStringMap(void).initComptime(.{
     .{"void"},     .{"volatile"},       .{"where"},        .{"while"},      .{"write"},
 });
 
-// Tests
+const tests = struct {
+    // Tests
 
-const testing = std.testing;
-const run = @import("../run.zig");
+    const testing = std.testing;
+    const run = @import("../run.zig");
 
-/// `source` as Slang, or the error.
-fn slangOf(a: Allocator, source: []const u8) ![]const u8 {
-    var problems: std.ArrayList(run.Problem) = .empty;
-    const unit = try run.unitOf(a, &.{.{ .path = "test.skry", .source = source }}, .{}, &problems);
-    var out: std.Io.Writer.Allocating = .init(a);
-    run.write(a, &unit, .{ .slang = .{} }, &out.writer, &problems) catch |err| switch (err) {
-        error.Failed => return problems.items[0].message,
-        else => |e| return e,
-    };
-    return out.written();
-}
+    /// `source` as Slang, or the error.
+    fn slangOf(a: Allocator, source: []const u8) ![]const u8 {
+        var problems: std.ArrayList(run.Problem) = .empty;
+        const unit = try run.unitOf(a, &.{.{ .path = "test.skry", .source = source }}, .{}, &problems);
+        var out: std.Io.Writer.Allocating = .init(a);
+        run.write(a, &unit, .{ .slang = .{} }, &out.writer, &problems) catch |err| switch (err) {
+            error.Failed => return problems.items[0].message,
+            else => |e| return e,
+        };
+        return out.written();
+    }
 
-test "what shaders can't share says which field, and why" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    for ([_][2][]const u8{
-        .{ "[ConstantBuffer] struct S { a: [3]u32, b: bool }", "S.b: a shader's bool" },
-        .{ "[ConstantBuffer] struct S { a: u64 }", "S.a: a shader's number has to be 32 bits" },
-        .{ "[StructuredBuffer] struct S { a: *u32 }", "S.a: shaders can only have" },
-        .{ "struct In { s: string }\n[StructuredBuffer] struct S { a: In }", "In.s: shaders can only have" },
-        .{ "enum E: u8 { x }\n[StructuredBuffer] struct S { a: E }", "S.a: a shader's enum" },
-        .{ "union U { a: u32, b: f32 }\n[StructuredBuffer] struct S { a: U }", "S.a: shaders can only have" },
-        .{ "[Shader] enum E: u16 { x }", "E: a shader's enum" },
-        .{ "[Shader] const s: cstring = \"x\";", "s: a shader's constant" },
-        // Some target would move each of these
-        .{ "[ConstantBuffer] struct S { a: f32, b: [2]f32, c: f32 }", "S.b: it's at 4, but has to be at a multiple of 8" },
-        .{ "[StructuredBuffer] struct S { a: f32, b: [4]f32 }", "S.b: it's at 4, but has to be at a multiple of 16" },
-        .{ "[ConstantBuffer] struct S { a: [8]f32 }", "S.a: its items are 4 bytes, but have to be 16" },
-        .{ "[ConstantBuffer] struct S { a: [3][3]f32, b: [3]f32 }", "S.a: its rows are 12 bytes, but have to be 16" },
-        .{ "[StructuredBuffer] struct S { a: [5][3]f32, b: f32 }", "S.a: its items are 12 bytes, but have to be 16" },
-        .{ "struct In { a: f32 }\n[ConstantBuffer] struct S { a: In }", "In: it's 4 bytes, but a constant buffer needs a multiple of 16" },
-        .{ "[ConstantBuffer] struct S { a: f32 }", "S: it's 4 bytes" },
-        .{ "[Shader] const s: [5]u32 = { 1, 2, 3, 4, 5 };", "s: a shader's constant" },
-        .{ "[VertexInput] struct S { a: f32 }", "S.a: a vertex's field needs a `Semantic`" },
-        .{ "[VertexInput] struct S { [Semantic(\"A\")] a: [3]u8 }", "S.a: no graphics API reads three 8-bit numbers" },
-        .{ "[VertexInput] struct S { [Semantic(\"A\"), Normalized] a: [2]f32 }", "S.a: only 8 and 16-bit numbers" },
-        .{ "[VertexInput] struct S { [Semantic(\"A\")] a: [5]f32 }", "S.a: a vertex can only have up to four" },
-        .{ "[VertexInput] struct S { [Semantic(\"A\")] a: u64 }", "S.a: a vertex can only have numbers" },
-        .{ "[VertexInput, StructuredBuffer] struct S { [Semantic(\"A\")] a: u32 }", "S: S is a vertex" },
-        .{ "[ConstantBuffer] struct S { [Offset(0, x86: 16)] a: [4]f32, [Offset(16, x86: 0)] b: [4]f32 }", "S: its layout differs" },
-    }) |case| {
-        const got = try slangOf(a, case[0]);
-        if (!std.mem.startsWith(u8, got, case[1])) {
-            std.debug.print("{s}\n-> {s}\n", .{ case[0], got });
-            return error.TestUnexpectedResult;
+    test "what shaders can't share says which field, and why" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        for ([_][2][]const u8{
+            .{ "[ConstantBuffer] struct S { a: [3]u32, b: bool }", "S.b: a shader's bool" },
+            .{ "[ConstantBuffer] struct S { a: u64 }", "S.a: a shader's number has to be 32 bits" },
+            .{ "[StructuredBuffer] struct S { a: *u32 }", "S.a: shaders can only have" },
+            .{ "struct In { s: string }\n[StructuredBuffer] struct S { a: In }", "In.s: shaders can only have" },
+            .{ "enum E: u8 { x }\n[StructuredBuffer] struct S { a: E }", "S.a: a shader's enum" },
+            .{ "union U { a: u32, b: f32 }\n[StructuredBuffer] struct S { a: U }", "S.a: shaders can only have" },
+            .{ "[Shader] enum E: u16 { x }", "E: a shader's enum" },
+            .{ "[Shader] const s: cstring = \"x\";", "s: a shader's constant" },
+            // Some target would move each of these
+            .{ "[ConstantBuffer] struct S { a: f32, b: [2]f32, c: f32 }", "S.b: it's at 4, but has to be at a multiple of 8" },
+            .{ "[StructuredBuffer] struct S { a: f32, b: [4]f32 }", "S.b: it's at 4, but has to be at a multiple of 16" },
+            .{ "[ConstantBuffer] struct S { a: [8]f32 }", "S.a: its items are 4 bytes, but have to be 16" },
+            .{ "[ConstantBuffer] struct S { a: [3][3]f32, b: [3]f32 }", "S.a: its rows are 12 bytes, but have to be 16" },
+            .{ "[StructuredBuffer] struct S { a: [5][3]f32, b: f32 }", "S.a: its items are 12 bytes, but have to be 16" },
+            .{ "struct In { a: f32 }\n[ConstantBuffer] struct S { a: In }", "In: it's 4 bytes, but a constant buffer needs a multiple of 16" },
+            .{ "[ConstantBuffer] struct S { a: f32 }", "S: it's 4 bytes" },
+            .{ "[Shader] const s: [5]u32 = { 1, 2, 3, 4, 5 };", "s: a shader's constant" },
+            .{ "[VertexInput] struct S { a: f32 }", "S.a: a vertex's field needs a `Semantic`" },
+            .{ "[VertexInput] struct S { [Semantic(\"A\")] a: [3]u8 }", "S.a: no graphics API reads three 8-bit numbers" },
+            .{ "[VertexInput] struct S { [Semantic(\"A\"), Normalized] a: [2]f32 }", "S.a: only 8 and 16-bit numbers" },
+            .{ "[VertexInput] struct S { [Semantic(\"A\")] a: [5]f32 }", "S.a: a vertex can only have up to four" },
+            .{ "[VertexInput] struct S { [Semantic(\"A\")] a: u64 }", "S.a: a vertex can only have numbers" },
+            .{ "[VertexInput, StructuredBuffer] struct S { [Semantic(\"A\")] a: u32 }", "S: S is a vertex" },
+            .{ "[ConstantBuffer] struct S { [Offset(0, x86: 16)] a: [4]f32, [Offset(16, x86: 0)] b: [4]f32 }", "S: its layout differs" },
+        }) |case| {
+            const got = try slangOf(a, case[0]);
+            if (!std.mem.startsWith(u8, got, case[1])) {
+                std.debug.print("{s}\n-> {s}\n", .{ case[0], got });
+                return error.TestUnexpectedResult;
+            }
         }
+        // Only what's marked, or used by what is
+        const some = try slangOf(a, "enum A: u32 { x }\n[Shader] enum B: u32 { x }\nenum C: u32 { x }\nconst n: u32 = 1;\n[Shader] const m: C = x;\nstruct S { a: u32 }");
+        for ([_][]const u8{ "enum B", "enum C", "C m = C.x" }) |there| try testing.expect(std.mem.indexOf(u8, some, there) != null);
+        for ([_][]const u8{ "enum A", " n ", "struct S" }) |gone| try testing.expect(std.mem.indexOf(u8, some, gone) == null);
+        const vertex = try slangOf(a, "struct V { x: f32, y: f32 }\n[VertexInput] struct S { [Semantic(\"POSITION\")] at: V, [Semantic(\"COLOR\"), Normalized] c: [4]u8, [Semantic(\"BONES\")] of: [4]u8, [Semantic(\"N\"), Normalized] n: [2]i16, [Semantic(\"I\")] i: i32 }\n[Shader] const size: [2]u32 = { 8, 4 };\n[Shader] const up: V = { y: 1 };");
+        for ([_][]const u8{ "float2 at : POSITION;", "float4 c : COLOR;", "uint4 of : BONES;", "float2 n : N;", "int i : I;", "const uint2 size = uint2(8u, 4u);", "const float2 up = float2(0, 1e0);" }) |there| {
+            errdefer std.debug.print("{s}\n{s}\n", .{ there, vertex });
+            try testing.expect(std.mem.indexOf(u8, vertex, there) != null);
+        }
+        // Fine in one kind of buffer, then in both
+        _ = try testing.expect(std.mem.indexOf(u8, try slangOf(a, "[StructuredBuffer] struct S { a: [8]f32 }"), "float a[8];") != null);
+        _ = try testing.expect(std.mem.indexOf(u8, try slangOf(a, "[StructuredBuffer, ConstantBuffer] struct S { a: [3][2][4]f32 }"), "row_major float2x4 a[3];") != null);
     }
-    // Only what's marked, or used by what is
-    const some = try slangOf(a, "enum A: u32 { x }\n[Shader] enum B: u32 { x }\nenum C: u32 { x }\nconst n: u32 = 1;\n[Shader] const m: C = x;\nstruct S { a: u32 }");
-    for ([_][]const u8{ "enum B", "enum C", "C m = C.x" }) |there| try testing.expect(std.mem.indexOf(u8, some, there) != null);
-    for ([_][]const u8{ "enum A", " n ", "struct S" }) |gone| try testing.expect(std.mem.indexOf(u8, some, gone) == null);
-    const vertex = try slangOf(a, "struct V { x: f32, y: f32 }\n[VertexInput] struct S { [Semantic(\"POSITION\")] at: V, [Semantic(\"COLOR\"), Normalized] c: [4]u8, [Semantic(\"BONES\")] of: [4]u8, [Semantic(\"N\"), Normalized] n: [2]i16, [Semantic(\"I\")] i: i32 }\n[Shader] const size: [2]u32 = { 8, 4 };\n[Shader] const up: V = { y: 1 };");
-    for ([_][]const u8{ "float2 at : POSITION;", "float4 c : COLOR;", "uint4 of : BONES;", "float2 n : N;", "int i : I;", "const uint2 size = uint2(8u, 4u);", "const float2 up = float2(0, 1e0);" }) |there| {
-        errdefer std.debug.print("{s}\n{s}\n", .{ there, vertex });
-        try testing.expect(std.mem.indexOf(u8, vertex, there) != null);
-    }
-    // Fine in one kind of buffer, then in both
-    _ = try testing.expect(std.mem.indexOf(u8, try slangOf(a, "[StructuredBuffer] struct S { a: [8]f32 }"), "float a[8];") != null);
-    _ = try testing.expect(std.mem.indexOf(u8, try slangOf(a, "[StructuredBuffer, ConstantBuffer] struct S { a: [3][2][4]f32 }"), "row_major float2x4 a[3];") != null);
-}
 
-test "a library's module has all that's used of it, and imports the rest" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var problems: std.ArrayList(run.Problem) = .empty;
-    const base = try a.create(Unit);
-    base.* = try run.unitOf(a, &.{.{ .path = "base.skry", .source = "namespace Base;\nstruct Vec { x: f32, y: f32 }\nenum Mode: u32 { one }\nenum Unused: u32 { one }" }}, .{ .name = "Base" }, &problems);
-    const wrong = try a.create(Unit);
-    wrong.* = try run.unitOf(a, &.{.{ .path = "wrong.skry", .source = "namespace Wrong;\n[StructuredBuffer] struct Bad { a: u64 }" }}, .{ .name = "Wrong" }, &problems);
-    const noise = try a.create(Unit);
-    noise.* = try run.unitOf(a, &.{.{ .path = "noise.skry", .source = "namespace Acme.Noise;\n[ConstantBuffer] struct Noise { at: Base.Vec, mode: Base.Mode, size: f32 }" }}, .{ .name = "Acme.Noise", .libraries = &.{.{ .name = "Base", .unit = base }} }, &problems);
-    const unit = try run.unitOf(a, &.{
-        .{ .path = "own.skry", .source = "namespace Own;\n[StructuredBuffer] struct Mine { of: Acme.Noise.Noise, at: Base.Vec }\n[Shader] const mode: Base.Mode = one;" },
-    }, .{ .libraries = &.{ .{ .name = "Base", .unit = base }, .{ .name = "Wrong", .unit = wrong }, .{ .name = "Acme.Noise", .unit = noise } } }, &problems);
-    const header = "// Generated by Skry.\n#pragma once\n";
-    for ([_]?u32{ 0, 2, null }, [_][]const u8{ header ++ "\nnamespace Base\n", header ++ "\nimport Base;\n\nnamespace Acme.Noise\n", header ++ "\nimport Base;\nimport Acme.Noise;\n\nnamespace Own\n" }, [_][2][]const u8{ .{ "enum Mode", "Unused" }, .{ "struct Noise", "enum" }, .{ "Acme.Noise.Noise of;", "struct Noise" } }) |library, starts, has| {
+    test "a library's module has all that's used of it, and imports the rest" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var problems: std.ArrayList(run.Problem) = .empty;
+        const base = try a.create(Unit);
+        base.* = try run.unitOf(a, &.{.{ .path = "base.skry", .source = "namespace Base;\nstruct Vec { x: f32, y: f32 }\nenum Mode: u32 { one }\nenum Unused: u32 { one }" }}, .{ .name = "Base" }, &problems);
+        const wrong = try a.create(Unit);
+        wrong.* = try run.unitOf(a, &.{.{ .path = "wrong.skry", .source = "namespace Wrong;\n[StructuredBuffer] struct Bad { a: u64 }" }}, .{ .name = "Wrong" }, &problems);
+        const noise = try a.create(Unit);
+        noise.* = try run.unitOf(a, &.{.{ .path = "noise.skry", .source = "namespace Acme.Noise;\n[ConstantBuffer] struct Noise { at: Base.Vec, mode: Base.Mode, size: f32 }" }}, .{ .name = "Acme.Noise", .libraries = &.{.{ .name = "Base", .unit = base }} }, &problems);
+        const unit = try run.unitOf(a, &.{
+            .{ .path = "own.skry", .source = "namespace Own;\n[StructuredBuffer] struct Mine { of: Acme.Noise.Noise, at: Base.Vec }\n[Shader] const mode: Base.Mode = one;" },
+        }, .{ .libraries = &.{ .{ .name = "Base", .unit = base }, .{ .name = "Wrong", .unit = wrong }, .{ .name = "Acme.Noise", .unit = noise } } }, &problems);
+        const header = "// Generated by Skry.\n#pragma once\n";
+        for ([_]?u32{ 0, 2, null }, [_][]const u8{ header ++ "\nnamespace Base\n", header ++ "\nimport Base;\n\nnamespace Acme.Noise\n", header ++ "\nimport Base;\nimport Acme.Noise;\n\nnamespace Own\n" }, [_][2][]const u8{ .{ "enum Mode", "Unused" }, .{ "struct Noise", "enum" }, .{ "Acme.Noise.Noise of;", "struct Noise" } }) |library, starts, has| {
+            var out: Writer.Allocating = .init(a);
+            var note: []const u8 = "";
+            try write(a, &unit, .{ .module = .{ .library = library } }, &out.writer, &note);
+            errdefer std.debug.print("{s}\n", .{out.written()});
+            try testing.expectStringStartsWith(out.written(), starts);
+            try testing.expect(std.mem.indexOf(u8, out.written(), has[0]) != null);
+            try testing.expect(std.mem.indexOf(u8, out.written(), has[1]) == null);
+        }
         var out: Writer.Allocating = .init(a);
         var note: []const u8 = "";
-        try write(a, &unit, .{ .module = .{ .library = library } }, &out.writer, &note);
-        errdefer std.debug.print("{s}\n", .{out.written()});
-        try testing.expectStringStartsWith(out.written(), starts);
-        try testing.expect(std.mem.indexOf(u8, out.written(), has[0]) != null);
-        try testing.expect(std.mem.indexOf(u8, out.written(), has[1]) == null);
+        try testing.expectError(error.Unsupported, write(a, &unit, .{ .module = .{ .library = 1 } }, &out.writer, &note));
+        try testing.expectStringStartsWith(note, "Wrong.Bad.a: ");
     }
-    var out: Writer.Allocating = .init(a);
-    var note: []const u8 = "";
-    try testing.expectError(error.Unsupported, write(a, &unit, .{ .module = .{ .library = 1 } }, &out.writer, &note));
-    try testing.expectStringStartsWith(note, "Wrong.Bad.a: ");
-}
 
-test "a shader whose fields aren't where the unit's are is caught" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var problems: std.ArrayList(run.Problem) = .empty;
-    const unit = try run.unitOf(a, &.{.{ .path = "test.skry", .source = "namespace N;\nstruct In { c: [4]f32 }\n[ConstantBuffer] struct S { a: u32, [Align(16)] b: [2]In }" }}, .{}, &problems);
-    const reflection =
-        \\{"parameters": [{"type": {"kind": "constantBuffer", "elementType": {"kind": "struct", "name": "S", "fields": [
-        \\  {"name": "a", "type": {"kind": "scalar"}, "binding": {"offset": 0, "size": 4}},
-        \\  {"name": "_pad0", "type": {"kind": "scalar"}, "binding": {"offset": 4, "size": 4}},
-        \\  {"name": "b", "type": {"kind": "array", "uniformStride": 16, "elementType": {"kind": "struct", "name": "In", "fields": [
-        \\    {"name": "c", "type": {"kind": "vector"}, "binding": {"offset": 0, "size": 16}}
-        \\  ]}}, "binding": {"offset": 16, "size": 32}}
-        \\], "sizes": [{"kind": "uniform", "value": 48}]}}}]}
-    ;
-    var note: []const u8 = "";
-    try testing.expectEqual(1, try check(a, &unit, reflection, &note));
-    for ([_][3][]const u8{
-        .{ "\"offset\": 16, \"size\": 32", "\"offset\": 8, \"size\": 32", "N.S.b is 32 bytes at 16, but Slang has 32 at 8" },
-        .{ "\"offset\": 0, \"size\": 16", "\"offset\": 4, \"size\": 16", "N.In.c is 16 bytes at 0, but Slang has 16 at 4" },
-        .{ "\"uniformStride\": 16", "\"uniformStride\": 32", "an array's items are 16 bytes apart, but Slang has 32" },
-        .{ "\"value\": 48", "\"value\": 64", "N.S is 48 bytes, but Slang has 64" },
-        .{ "\"name\": \"a\"", "\"name\": \"old\"", "N.S has no old" },
-        .{ "\"name\": \"b\"", "\"name\": \"_pad9\"", "N.S has fields Slang doesn't" },
-    }) |case| {
-        const moved = try std.mem.replaceOwned(u8, a, reflection, case[0], case[1]);
-        try testing.expectError(error.Unsupported, check(a, &unit, moved, &note));
-        try testing.expectStringStartsWith(note, case[2]);
+    test "a shader whose fields aren't where the unit's are is caught" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var problems: std.ArrayList(run.Problem) = .empty;
+        const unit = try run.unitOf(a, &.{.{ .path = "test.skry", .source = "namespace N;\nstruct In { c: [4]f32 }\n[ConstantBuffer] struct S { a: u32, [Align(16)] b: [2]In }" }}, .{}, &problems);
+        const reflection =
+            \\{"parameters": [{"type": {"kind": "constantBuffer", "elementType": {"kind": "struct", "name": "S", "fields": [
+            \\  {"name": "a", "type": {"kind": "scalar"}, "binding": {"offset": 0, "size": 4}},
+            \\  {"name": "_pad0", "type": {"kind": "scalar"}, "binding": {"offset": 4, "size": 4}},
+            \\  {"name": "b", "type": {"kind": "array", "uniformStride": 16, "elementType": {"kind": "struct", "name": "In", "fields": [
+            \\    {"name": "c", "type": {"kind": "vector"}, "binding": {"offset": 0, "size": 16}}
+            \\  ]}}, "binding": {"offset": 16, "size": 32}}
+            \\], "sizes": [{"kind": "uniform", "value": 48}]}}}]}
+        ;
+        var note: []const u8 = "";
+        try testing.expectEqual(1, try check(a, &unit, reflection, &note));
+        for ([_][3][]const u8{
+            .{ "\"offset\": 16, \"size\": 32", "\"offset\": 8, \"size\": 32", "N.S.b is 32 bytes at 16, but Slang has 32 at 8" },
+            .{ "\"offset\": 0, \"size\": 16", "\"offset\": 4, \"size\": 16", "N.In.c is 16 bytes at 0, but Slang has 16 at 4" },
+            .{ "\"uniformStride\": 16", "\"uniformStride\": 32", "an array's items are 16 bytes apart, but Slang has 32" },
+            .{ "\"value\": 48", "\"value\": 64", "N.S is 48 bytes, but Slang has 64" },
+            .{ "\"name\": \"a\"", "\"name\": \"old\"", "N.S has no old" },
+            .{ "\"name\": \"b\"", "\"name\": \"_pad9\"", "N.S has fields Slang doesn't" },
+        }) |case| {
+            const moved = try std.mem.replaceOwned(u8, a, reflection, case[0], case[1]);
+            try testing.expectError(error.Unsupported, check(a, &unit, moved, &note));
+            try testing.expectStringStartsWith(note, case[2]);
+        }
+        // None of ours in it
+        try testing.expectEqual(0, try check(a, &unit, "{\"parameters\": []}", &note));
     }
-    // None of ours in it
-    try testing.expectEqual(0, try check(a, &unit, "{\"parameters\": []}", &note));
+};
+
+test {
+    _ = tests;
 }

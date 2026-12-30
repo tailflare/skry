@@ -76,21 +76,27 @@ fn fields(u: *const Unit, c: Unit.Container) bool {
     return true;
 }
 
-test "what crosses" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const lang = @import("skry_lang");
-    var diagnostics: std.ArrayList(lang.CheckDiagnostic) = .empty;
-    const u = try lang.check(arena.allocator(), &.{.{ .path = "r.skry", .source =
-        \\struct Item { name: string, tags: []string, count: ?u32 }
-        \\error Lost { gone }
-        \\trait Good { async fn find(name: string, changed: fn(count: u32) void) Lost!Item; async fn put(item: Item) void; }
-        \\trait Sync { fn find(name: string) Item; }
-        \\trait Pointing { async fn find(at: *u8) void; }
-        \\trait Holding { async fn find() Good; }
-    }}, .{}, &diagnostics);
-    try std.testing.expectEqual(null, check(&u, u.find("Good").?));
-    try std.testing.expectEqualStrings("a function isn't async", check(&u, u.find("Sync").?).?);
-    try std.testing.expectEqualStrings("a parameter is what can't cross", check(&u, u.find("Pointing").?).?);
-    try std.testing.expectEqualStrings("a function gives what can't cross", check(&u, u.find("Holding").?).?);
+const tests = struct {
+    test "what crosses" {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const lang = @import("skry_lang");
+        var diagnostics: std.ArrayList(lang.CheckDiagnostic) = .empty;
+        const u = try lang.check(arena.allocator(), &.{.{ .path = "r.skry", .source =
+            \\struct Item { name: string, tags: []string, count: ?u32 }
+            \\error Lost { gone }
+            \\trait Good { async fn find(name: string, changed: fn(count: u32) void) Lost!Item; async fn put(item: Item) void; }
+            \\trait Sync { fn find(name: string) Item; }
+            \\trait Pointing { async fn find(at: *u8) void; }
+            \\trait Holding { async fn find() Good; }
+        }}, .{}, &diagnostics);
+        try std.testing.expectEqual(null, check(&u, u.find("Good").?));
+        try std.testing.expectEqualStrings("a function isn't async", check(&u, u.find("Sync").?).?);
+        try std.testing.expectEqualStrings("a parameter is what can't cross", check(&u, u.find("Pointing").?).?);
+        try std.testing.expectEqualStrings("a function gives what can't cross", check(&u, u.find("Holding").?).?);
+    }
+};
+
+test {
+    _ = tests;
 }

@@ -663,14 +663,6 @@ pub const Indented = struct {
     }
 };
 
-test Indented {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    var o: Indented = .{ .w = &out.writer, .n = 2 };
-    for ([_][]const u8{ "a", "b\n", "\nc {\n", "", "}\n" }) |text| try o.write(text);
-    try std.testing.expectEqualStrings("  ab\n\n  c {\n  }\n", out.written());
-}
-
 /// Makes `g.a` the generator's scratch, for one declaration's text. What lasts goes in `g.all`.
 pub fn enterScratch(g: anytype) Allocator {
     const was = g.a;
@@ -878,4 +870,18 @@ pub fn link(a: Allocator, u: *const Unit, ours: []const u8, theirs: []const u8, 
         try std.fmt.allocPrint(a, "SKRY_LINK(\"{s}{s}\")", .{ theirs, labelled });
     if (p.os() != .windows) return .{ .label = label, .pragma = "" };
     return .{ .label = label, .pragma = try std.fmt.allocPrint(a, "#ifdef SKRY_LINK_MSVC\n#  pragma comment(linker, \"/alternatename:{s}{s}{s}={s}{s}{s}\")\n#endif\n", .{ before, ours, after, before, theirs, after }) };
+}
+
+const tests = struct {
+    test Indented {
+        var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer out.deinit();
+        var o: Indented = .{ .w = &out.writer, .n = 2 };
+        for ([_][]const u8{ "a", "b\n", "\nc {\n", "", "}\n" }) |text| try o.write(text);
+        try std.testing.expectEqualStrings("  ab\n\n  c {\n  }\n", out.written());
+    }
+};
+
+test {
+    _ = tests;
 }

@@ -110,29 +110,35 @@ fn isPlain(p: @FieldType(Unit.Type, "pointer")) bool {
     return !p.many and !p.constant and !p.@"volatile";
 }
 
-test "a base's functions, on each type that comes from it" {
-    const testing = std.testing;
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var problems: std.ArrayList(@import("run.zig").Problem) = .empty;
-    const checked = try @import("run.zig").unitOf(a, &.{.{ .path = "t.skry", .source =
-        \\opaque Object { [Export("e.dll")] fn name() u32; [Export("e.dll")] static fn count() u32; }
-        \\opaque Component: Object { [Export("e.dll")] fn owner() *Object; }
-        \\opaque Transform: Component { [Export("e.dll")] fn name() u32; }
-        \\struct Box { x: u32, [Export("e.dll")] fn grow(by: u32) void; }
-        \\struct Big: Box { y: u32 }
-    }}, .{}, &problems);
-    // The unit has them once
-    for ([_][]const u8{ "Component.name", "Transform.owner", "Big.grow" }) |name| try testing.expectEqual(null, checked.find(name));
-    const u = try inherited(a, &checked);
-    const owner = u.decl(u.find("Transform.owner").?);
-    try testing.expectEqual(u.find("Transform").?, u.typeOf(u.typeOf(owner.kind.function.signature.params[0].type).pointer.child).decl);
-    try testing.expectEqual(u.find("Transform").?, owner.owner.?);
-    try testing.expectEqual(u.find("Component.owner").?, owner.kind.function.base.?);
-    try testing.expectEqual(u.find("Object.name").?, u.decl(u.find("Component.name").?).kind.function.base.?);
-    try testing.expect(u.find("Big.grow") != null);
-    try testing.expectEqual(null, u.find("Component.count"));
-    // Its own comes first
-    try testing.expectEqual(null, u.decl(u.find("Transform.name").?).kind.function.base);
+const tests = struct {
+    test "a base's functions, on each type that comes from it" {
+        const testing = std.testing;
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var problems: std.ArrayList(@import("run.zig").Problem) = .empty;
+        const checked = try @import("run.zig").unitOf(a, &.{.{ .path = "t.skry", .source =
+            \\opaque Object { [Export("e.dll")] fn name() u32; [Export("e.dll")] static fn count() u32; }
+            \\opaque Component: Object { [Export("e.dll")] fn owner() *Object; }
+            \\opaque Transform: Component { [Export("e.dll")] fn name() u32; }
+            \\struct Box { x: u32, [Export("e.dll")] fn grow(by: u32) void; }
+            \\struct Big: Box { y: u32 }
+        }}, .{}, &problems);
+        // The unit has them once
+        for ([_][]const u8{ "Component.name", "Transform.owner", "Big.grow" }) |name| try testing.expectEqual(null, checked.find(name));
+        const u = try inherited(a, &checked);
+        const owner = u.decl(u.find("Transform.owner").?);
+        try testing.expectEqual(u.find("Transform").?, u.typeOf(u.typeOf(owner.kind.function.signature.params[0].type).pointer.child).decl);
+        try testing.expectEqual(u.find("Transform").?, owner.owner.?);
+        try testing.expectEqual(u.find("Component.owner").?, owner.kind.function.base.?);
+        try testing.expectEqual(u.find("Object.name").?, u.decl(u.find("Component.name").?).kind.function.base.?);
+        try testing.expect(u.find("Big.grow") != null);
+        try testing.expectEqual(null, u.find("Component.count"));
+        // Its own comes first
+        try testing.expectEqual(null, u.decl(u.find("Transform.name").?).kind.function.base);
+    }
+};
+
+test {
+    _ = tests;
 }

@@ -705,14 +705,6 @@ pub const Guid = struct {
     }
 };
 
-test "a GUID from its text" {
-    const g = Guid.parse("00000000-0000-0000-C000-000000000046").?;
-    try std.testing.expectEqual(0, g.data1);
-    try std.testing.expectEqual(0xC0, g.data4[0]);
-    try std.testing.expectEqual(0x46, g.data4[7]);
-    try std.testing.expectEqual(null, Guid.parse("not-a-guid"));
-}
-
 /// An attribute's declaration.
 pub const AttributeDecl = struct {
     fields: []const Field,
@@ -1078,7 +1070,21 @@ pub fn attribute(u: *const @This(), on: []const Attribute, name: []const u8) ?*c
     return null;
 }
 
-test "platform names" {
-    try std.testing.expectEqualStrings("windows-x64", Platform.windows_x64.name());
-    try std.testing.expectEqual(4, Platform.linux_x86.pointerSize());
+const tests = struct {
+    test "a GUID from its text" {
+        const g = Guid.parse("00000000-0000-0000-C000-000000000046").?;
+        try std.testing.expectEqual(0, g.data1);
+        try std.testing.expectEqual(0xC0, g.data4[0]);
+        try std.testing.expectEqual(0x46, g.data4[7]);
+        try std.testing.expectEqual(null, Guid.parse("not-a-guid"));
+    }
+
+    test "platform names" {
+        try std.testing.expectEqualStrings("windows-x64", Platform.windows_x64.name());
+        try std.testing.expectEqual(4, Platform.linux_x86.pointerSize());
+    }
+};
+
+test {
+    _ = tests;
 }

@@ -310,10 +310,16 @@ pub fn parseInt(text: []const u8) ?i128 {
     return std.fmt.parseInt(i128, text, 10) catch null;
 }
 
-test parseInt {
-    try std.testing.expectEqual(0x10, parseInt("0x10"));
-    try std.testing.expectEqual(0xFF, parseInt("0FFh"));
-    try std.testing.expectEqual(5, parseInt("0b101"));
-    try std.testing.expectEqual(1000, parseInt("1_000"));
-    try std.testing.expectEqual(null, parseInt("8B"));
+const tests = struct {
+    test parseInt {
+        try std.testing.expectEqual(0x10, parseInt("0x10"));
+        try std.testing.expectEqual(0xFF, parseInt("0FFh"));
+        try std.testing.expectEqual(5, parseInt("0b101"));
+        try std.testing.expectEqual(1000, parseInt("1_000"));
+        try std.testing.expectEqual(null, parseInt("8B"));
+    }
+};
+
+test {
+    _ = tests;
 }

@@ -58,17 +58,23 @@ pub fn unused(s: *const Scope, a: Allocator) Allocator.Error![]const []const u8 
     return out.items;
 }
 
-test "a name taken outside takes a `_`, and use is seen where it's declared" {
-    var r: Scope = .root(std.testing.allocator);
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    r.a = arena.allocator();
-    try r.reserve("format");
-    const f = try r.child(r.a);
-    try std.testing.expectEqualStrings("format_", try f.declare("format"));
-    try std.testing.expectEqualStrings("n", try f.declare("n"));
-    const inner = try f.child(r.a);
-    _ = inner.use("n");
-    try std.testing.expectEqual(1, (try f.unused(r.a)).len);
-    try std.testing.expectEqualStrings("format_", (try f.unused(r.a))[0]);
+const tests = struct {
+    test "a name taken outside takes a `_`, and use is seen where it's declared" {
+        var r: Scope = .root(std.testing.allocator);
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        r.a = arena.allocator();
+        try r.reserve("format");
+        const f = try r.child(r.a);
+        try std.testing.expectEqualStrings("format_", try f.declare("format"));
+        try std.testing.expectEqualStrings("n", try f.declare("n"));
+        const inner = try f.child(r.a);
+        _ = inner.use("n");
+        try std.testing.expectEqual(1, (try f.unused(r.a)).len);
+        try std.testing.expectEqualStrings("format_", (try f.unused(r.a))[0]);
+    }
+};
+
+test {
+    _ = tests;
 }

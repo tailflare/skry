@@ -89,13 +89,6 @@ pub fn platformsNamed(name: []const u8) ?Unit.Platforms {
     return if (out.count() == 0) null else out;
 }
 
-test platformsNamed {
-    try std.testing.expectEqual(3, platformsNamed("windows").?.count());
-    try std.testing.expectEqual(2, platformsNamed("x86").?.count());
-    try std.testing.expect(platformsNamed("linux-arm64").?.contains(.linux_arm64));
-    try std.testing.expectEqual(null, platformsNamed("V2"));
-}
-
 // Sets of variants
 
 fn words(c: *Checker) usize {
@@ -246,4 +239,17 @@ pub fn variantName(c: *Checker, i: usize) Error![]const u8 {
         try out.appendSlice(c.a, set.tags[t].name);
     }
     return out.items;
+}
+
+const tests = struct {
+    test platformsNamed {
+        try std.testing.expectEqual(3, platformsNamed("windows").?.count());
+        try std.testing.expectEqual(2, platformsNamed("x86").?.count());
+        try std.testing.expect(platformsNamed("linux-arm64").?.contains(.linux_arm64));
+        try std.testing.expectEqual(null, platformsNamed("V2"));
+    }
+};
+
+test {
+    _ = tests;
 }

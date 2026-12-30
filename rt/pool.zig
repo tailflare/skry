@@ -134,44 +134,50 @@ fn back(p: *Pool) void {
     if (last) p.gpa.destroy(p);
 }
 
-const testing = std.testing;
+const tests = struct {
+    const testing = std.testing;
 
-test "a freed block is the next as big, and one can outlast the pool" {
-    var counting: std.testing.FailingAllocator = .init(testing.allocator, .{});
-    const p: *Pool = try .create(counting.allocator());
-    const a = p.allocator();
-    const first = try a.alloc(u8, 100);
-    const at = first.ptr;
-    a.free(first);
-    const made = counting.alloc_index;
-    for (65..129) |len| {
-        const again = try a.alloc(u8, len);
-        try testing.expectEqual(at, again.ptr);
-        a.free(again);
+    test "a freed block is the next as big, and one can outlast the pool" {
+        var counting: std.testing.FailingAllocator = .init(testing.allocator, .{});
+        const p: *Pool = try .create(counting.allocator());
+        const a = p.allocator();
+        const first = try a.alloc(u8, 100);
+        const at = first.ptr;
+        a.free(first);
+        const made = counting.alloc_index;
+        for (65..129) |len| {
+            const again = try a.alloc(u8, len);
+            try testing.expectEqual(at, again.ptr);
+            a.free(again);
+        }
+        try testing.expectEqual(made, counting.alloc_index);
+
+        // Was too big or too aligned to pool, and has outgrown its size
+        const big = try a.alloc(u8, spare_limit + 1);
+        const page = try a.alignedAlloc(u8, .@"64", 10);
+        var grown = try a.alloc(u8, 10);
+        grown[9] = 7;
+        grown = try a.realloc(grown, 5000);
+        try testing.expectEqual(7, grown[9]);
+        a.free(big);
+        a.free(page);
+
+        p.close();
+        @memset(grown, 1);
+        a.free(grown);
     }
-    try testing.expectEqual(made, counting.alloc_index);
 
-    // Was too big or too aligned to pool, and has outgrown its size
-    const big = try a.alloc(u8, spare_limit + 1);
-    const page = try a.alignedAlloc(u8, .@"64", 10);
-    var grown = try a.alloc(u8, 10);
-    grown[9] = 7;
-    grown = try a.realloc(grown, 5000);
-    try testing.expectEqual(7, grown[9]);
-    a.free(big);
-    a.free(page);
+    test "past the limit, blocks go back" {
+        const p: *Pool = try .create(testing.allocator);
+        const a = p.allocator();
+        var held: [5][]u8 = undefined;
+        for (&held) |*h| h.* = try a.alloc(u8, 1 << 20);
+        for (held) |h| a.free(h);
+        try testing.expectEqual(spare_limit, p.spare_bytes);
+        p.close();
+    }
+};
 
-    p.close();
-    @memset(grown, 1);
-    a.free(grown);
-}
-
-test "past the limit, blocks go back" {
-    const p: *Pool = try .create(testing.allocator);
-    const a = p.allocator();
-    var held: [5][]u8 = undefined;
-    for (&held) |*h| h.* = try a.alloc(u8, 1 << 20);
-    for (held) |h| a.free(h);
-    try testing.expectEqual(spare_limit, p.spare_bytes);
-    p.close();
+test {
+    _ = tests;
 }
