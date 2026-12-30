@@ -218,6 +218,26 @@ test "an extend can't clash, move anything or reach another library" {
     try fails("extend struct Skry.Done { [Offset(0)] b: u32 }", "another library's");
 }
 
+test "an extend adds attributes and a doc to a field by its name" {
+    const marked = "[On(field)] attribute Mark { n: u32 }\n[On(field)] attribute Other {}\n";
+    var whole = try ok(marked ++ "struct S {\n/// Its first.\n[Other, Mark(3)] a: u32, b: u32 }");
+    defer whole.deinit();
+    var parts = try ok(marked ++ "struct S { [Other] a: u32, b: u32 }\nextend struct S {\n/// Its first.\n[Mark(3)] a }");
+    defer parts.deinit();
+    const field = parts.decl("S").kind.@"struct".fields[0];
+    try testing.expectEqual(2, field.attributes.len);
+    try testing.expectEqualStrings("Its first.", field.doc.?);
+    try testing.expectEqual(whole.decl("S").hash, parts.decl("S").hash);
+    try testing.expectEqual(whole.decl("S").kind.@"struct".fields.len, parts.decl("S").kind.@"struct".fields.len);
+
+    const s = marked ++ "struct S { [Mark(1)] a: u32, b: u32 }\n";
+    try fails(s ++ "extend struct S { [Mark(2)] a }", "a has a Mark already");
+    try fails(s ++ "extend struct S { [Offset(8)] b }", "Offset can't be added to b, only a tool's own attributes");
+    try fails(s ++ "extend struct S { [Mark(2)] c }", "S has no c, so it needs a type and an Offset");
+    try fails(s ++ "extend struct S { b }", "S has a b already, so this adds nothing");
+    try fails(marked ++ "targets T { V1, V2 }\nstruct S { b: u32 }\nextend struct S { [Only(V1), Mark(2)] b }", "Only can't be added to b");
+}
+
 test "an extend in a private file is shared, unless its struct is private to it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
