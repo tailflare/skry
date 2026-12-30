@@ -238,6 +238,21 @@ test "an extend adds attributes and a doc to a field by its name" {
     try fails(marked ++ "targets T { V1, V2 }\nstruct S { b: u32 }\nextend struct S { [Only(V1), Mark(2)] b }", "Only can't be added to b");
 }
 
+test "an extend adds a tool's attributes to its struct" {
+    const marked = "[On(struct)] attribute Mark { n: u32 }\n[On(struct)] attribute Other {}\n[On(field)] attribute Else {}\n";
+    var parts = try ok(marked ++ "[Mark(3)] extend struct S {}\n[Other] struct S { a: u32 }");
+    defer parts.deinit();
+    try testing.expectEqual(2, parts.decl("S").attributes.len);
+
+    const s = marked ++ "targets T { V1, V2 }\n[Mark(1)] struct S { a: u32 }\n";
+    try fails(s ++ "[Mark(2)] extend struct S {}", "S has a Mark already");
+    try fails(s ++ "[Other] extend struct S {}\n[Other] extend struct S {}", "S has a Other already");
+    try fails(s ++ "[Size(8)] extend struct S {}", "Size can't be added to S, only a tool's own attributes");
+    try fails(s ++ "[Else] extend struct S {}", "Else doesn't go on a struct");
+    try fails(s ++ "[Only(V1), Other] extend struct S {}", "Only can't be added to S");
+    try fails(s ++ "[Only(V1)] namespace Some { [Other] extend struct S {} }", "attributes on only some of its targets");
+}
+
 test "an extend in a private file is shared, unless its struct is private to it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

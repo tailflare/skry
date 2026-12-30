@@ -1116,9 +1116,14 @@ pub const Checker = struct {
                 q.file = e.file;
                 q.scope = e.scope;
                 const around = try targets.both(c, c.here(), e.scope.only);
+                if (e.item.attributes.len > 0) {
+                    const d = c.decls.items[@backingInt(c.current)];
+                    const its = try c.withAdded(q, e.item, d.name, .@"struct", around, d.attributes);
+                    c.decls.items[@backingInt(c.current)].attributes = its;
+                }
                 var added: std.ArrayList(Ast.Item) = .empty;
                 for (e.item.kind.container.members) |m| {
-                    if (m.kind == .field and m.kind.field.type == null) try c.addAttributes(q, m, around, fields.items[0..count]) else try added.append(c.a, m);
+                    if (m.kind == .field and m.kind.field.type == null) try c.addToField(q, m, around, fields.items[0..count]) else try added.append(c.a, m);
                 }
                 try c.lowerFields(q, x, base, big, added.items, all, around, &fields);
             }
@@ -1143,25 +1148,33 @@ pub const Checker = struct {
         };
     }
 
-    /// Puts the attributes of `m`, a field with no type, on the one of its name in `fields`.
-    fn addAttributes(c: *Checker, p: Pending, m: Ast.Item, around: Unit.Variants, fields: []Unit.Field) Error!void {
-        const f = m.kind.field;
+    /// Puts what's on `m`, a field with no type, on the one of its name in `fields`.
+    fn addToField(c: *Checker, p: Pending, m: Ast.Item, around: Unit.Variants, fields: []Unit.Field) Error!void {
+        const name = m.kind.field.name;
         const d = c.decls.items[@backingInt(c.current)];
-        const lowered = try attributes.lower(c, p.file, p.scope, m.attributes, .field, around);
         const to = for (fields) |*x| {
-            if (std.mem.eql(u8, x.name, f.name)) break x;
-        } else return c.fail(p.file, m.at, "{s} has no {s}, so it needs a type and an Offset", .{ d.name, f.name });
-        if (m.attributes.len == 0) return c.fail(p.file, m.at, "{s} has a {s} already, so this adds nothing", .{ d.name, f.name });
-        if (!std.meta.eql(lowered.only, around)) return c.fail(p.file, m.at, "Only can't be added to {s}", .{f.name});
-        for (lowered.list) |a| {
-            const name = c.decls.items[@backingInt(a.decl)].name;
-            if (std.mem.startsWith(u8, name, "Skry.")) try c.fail(a.source.file, a.source.at, "{s} can't be added to {s}, only a tool's own attributes", .{ name["Skry.".len..], f.name });
-            for (to.attributes) |b| if (a.decl == b.decl) try c.fail(a.source.file, a.source.at, "{s} has a {s} already", .{ f.name, name });
-        }
-        to.attributes = try std.mem.concat(c.a, Unit.Attribute, &.{ to.attributes, lowered.list });
+            if (std.mem.eql(u8, x.name, name)) break x;
+        } else return c.fail(p.file, m.at, "{s} has no {s}, so it needs a type and an Offset", .{ d.name, name });
+        if (m.attributes.len == 0) return c.fail(p.file, m.at, "{s} has a {s} already, so this adds nothing", .{ d.name, name });
+        to.attributes = try c.withAdded(p, &m, name, .field, around, to.attributes);
         if (m.doc) |doc| if (to.doc == null) {
             to.doc = doc;
-        } else try c.fail(p.file, m.at, "{s} has a doc already", .{f.name});
+        } else try c.fail(p.file, m.at, "{s} has a doc already", .{name});
+    }
+
+    /// `had`, what `name` has, and the attributes an `extend` puts on it with `m`.
+    fn withAdded(c: *Checker, p: Pending, m: *const Ast.Item, name: []const u8, where: Unit.Place, around: Unit.Variants, had: []const Unit.Attribute) Error![]const Unit.Attribute {
+        const lowered = try attributes.lower(c, p.file, p.scope, m.attributes, where, around);
+        if (!std.mem.eql(u64, lowered.only.words, c.here().words)) {
+            try c.fail(p.file, m.at, "Only can't be added to {s}, or attributes on only some of its targets", .{name});
+            return had;
+        }
+        for (lowered.list) |a| {
+            const its = c.decls.items[@backingInt(a.decl)].name;
+            if (std.mem.startsWith(u8, its, "Skry.")) try c.fail(a.source.file, a.source.at, "{s} can't be added to {s}, only a tool's own attributes", .{ its["Skry.".len..], name });
+            for (had) |b| if (a.decl == b.decl) try c.fail(a.source.file, a.source.at, "{s} has a {s} already", .{ name, its });
+        }
+        return std.mem.concat(c.a, Unit.Attribute, &.{ had, lowered.list });
     }
 
     /// Checks what `extend`s add to the current struct, whose own `count` fields come first.

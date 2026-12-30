@@ -207,7 +207,7 @@ const Parser = struct {
             const kind = try p.item();
             if (kind == .container and kind.container.extends) {
                 if (visibility != null) return p.fail(word, "an extend is seen by what sees its struct, so it can't be public, internal or private", .{});
-                if (!h.empty()) return p.fail(h.at, "a struct's doc and attributes go where it's declared, not on an extend", .{});
+                if (h.doc != null) return p.fail(h.at, "a struct's doc goes where it's declared, not on an extend", .{});
             }
             if (visibility != null) switch (kind) {
                 .use, .define, .targets, .code => return p.fail(word, "public, internal and private can only go on a declaration or a namespace", .{}),
@@ -918,7 +918,7 @@ const tests = struct {
         try testing.expect(ast.items[2].kind.enumeration.external);
     }
 
-    test "an extend has only a name and members" {
+    test "an extend has only attributes, a name and members" {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
         const ast = try parseText(&arena, "extend struct A.B { [Offset(8)] x: u32, fn f() void; }\nstruct C { extend: u32 }");
@@ -927,7 +927,7 @@ const tests = struct {
         try testing.expectEqualStrings("B", x.name[1]);
         try testing.expectEqual(2, x.members.len);
         try testing.expect(!ast.items[1].kind.container.extends);
-        for ([_][]const u8{ "extend union A {}", "extend struct A;", "extend struct A: B {}", "public extend struct A {}", "/// Doc.\nextend struct A {}", "[Size(8)] extend struct A {}" }) |source|
+        for ([_][]const u8{ "extend union A {}", "extend struct A;", "extend struct A: B {}", "public extend struct A {}", "/// Doc.\nextend struct A {}" }) |source|
             try testing.expectError(error.ParseFailed, parse(arena.allocator(), source, null));
     }
 };
