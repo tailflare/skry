@@ -130,7 +130,7 @@ fn names(t: *const Ast.Type, name: []const u8) bool {
         .function => |x| names(x.ret, name) or for (x.params) |y| {
             if (names(y.type, name)) break true;
         } else false,
-        .container => false,
+        .container, .enumeration => false,
     };
 }
 

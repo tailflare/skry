@@ -560,7 +560,10 @@ const Parser = struct {
     }
 
     fn enumeration(p: *Parser, keyword: @FieldType(Ast.Enumeration, "keyword")) Error!Ast.Kind {
-        const n = try p.path();
+        return .{ .enumeration = try p.enumerationNamed(keyword, try p.path()) };
+    }
+
+    fn enumerationNamed(p: *Parser, keyword: @FieldType(Ast.Enumeration, "keyword"), n: Ast.Path) Error!Ast.Enumeration {
         const backing = if (p.eat(.colon)) try p.typeExpr() else null;
         _ = try p.expect(.l_brace, "'{'");
         var list: std.ArrayList(Ast.Enumeration.Member) = .empty;
@@ -576,7 +579,7 @@ const Parser = struct {
             try list.append(p.arena, m);
             if (p.tok.tag != .r_brace) _ = try p.expect(.comma, "',' or '}'");
         }
-        return .{ .enumeration = .{ .keyword = keyword, .name = n, .backing = backing, .members = try list.toOwnedSlice(p.arena) } };
+        return .{ .keyword = keyword, .name = n, .backing = backing, .members = try list.toOwnedSlice(p.arena) };
     }
 
     // Types
@@ -626,6 +629,11 @@ const Parser = struct {
                     const ps = try p.paramList();
                     return p.new(Ast.Type{ .at = at, .kind = .{ .function = .{ .params = ps.list, .variadic = ps.variadic, .ret = try p.typeExpr() } } });
                 }
+                if (p.startsInline("enum")) {
+                    p.advance();
+                    const e = try p.new(try p.enumerationNamed(.enum_, &.{}));
+                    return p.new(Ast.Type{ .at = at, .kind = .{ .enumeration = e } });
+                }
                 if (p.inlineKeyword()) |keyword| {
                     p.advance();
                     const base = if (p.eat(.colon)) try p.typeExpr() else null;
@@ -663,12 +671,16 @@ const Parser = struct {
 
     /// Whether an inline `struct`, `union` or `bitfield` starts here.
     fn inlineKeyword(p: *Parser) ?Ast.Container.Keyword {
-        const following = p.peek().tag;
-        if (following != .l_brace and following != .colon) return null;
-        if (p.isWord("struct")) return .struct_;
-        if (p.isWord("union")) return .union_;
-        if (p.isWord("bitfield")) return .bitfield;
+        if (p.startsInline("struct")) return .struct_;
+        if (p.startsInline("union")) return .union_;
+        if (p.startsInline("bitfield")) return .bitfield;
         return null;
+    }
+
+    fn startsInline(p: *Parser, keyword: []const u8) bool {
+        if (!p.isWord(keyword)) return false;
+        const following = p.peek().tag;
+        return following == .l_brace or following == .colon;
     }
 
     // Expressions
@@ -883,10 +895,10 @@ const tests = struct {
         try testing.expectError(error.ParseFailed, parse(arena.allocator(), "fn f<T: enum>(a: T) void;", null));
     }
 
-    test "inline structs and unions in fields" {
+    test "inline types in fields" {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
-        const ast = try parseText(&arena, "struct Event { kind: u32, data: union { key: u32, pos: struct { x: f32, y: f32 } }, flags: bitfield: u32 { on: bool }, items: [0]u32 }");
+        const ast = try parseText(&arena, "struct Event { kind: u32, data: union { key: u32, pos: struct { x: f32, y: f32 } }, flags: bitfield: u32 { on: bool }, items: [0]u32, how: enum: u8 { slow, fast = 4 }, why: enum { none } }");
         const data = fieldType(ast, 1).kind.container;
         try testing.expectEqual(.union_, data.keyword);
         try testing.expectEqual(0, data.name.len);
@@ -895,6 +907,10 @@ const tests = struct {
         try testing.expectEqual(.bitfield, flags.keyword);
         try testing.expect(flags.base != null);
         try testing.expectEqualStrings("0", fieldType(ast, 3).kind.array.len.kind.number);
+        const how = fieldType(ast, 4).kind.enumeration;
+        try testing.expectEqualStrings("fast", how.members[1].name);
+        try testing.expect(how.backing != null);
+        try testing.expectEqual(null, fieldType(ast, 5).kind.enumeration.backing);
     }
 
     test "a thin type over a number or a struct, an alias, and an opaque with a size" {

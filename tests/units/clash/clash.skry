@@ -37,7 +37,7 @@ trait Setting { fn set(unset: isize) void; }
 fn clear(unset: isize) void;
 
 /// Inline types, one inside another.
-struct Signal { info: struct { bits: bitfield: u32 { standard: u32: 16, divider: u32: 6 }, rate: u32 }, value: union { whole: u32, half: u16 } }
+struct Signal { kind: enum: u8 { none, class = 4 }, info: struct { bits: bitfield: u32 { standard: u32: 16, divider: u32: 6 }, rate: u32 }, value: union { whole: u32, half: u16 } }
 
 /// An array of pointers to itself, which C# can't load as a generic.
 struct Node { children: [2]*Node, value: u32 }

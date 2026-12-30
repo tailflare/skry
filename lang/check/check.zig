@@ -196,7 +196,7 @@ pub const Pending = struct {
         item: *const Ast.Item,
 
         /// An inline struct or union in a field.
-        inline_container: struct { container: *const Ast.Container, at: u32 },
+        inline_type: *const Ast.Type,
 
         /// A namespace's `[Loads(loader)]`.
         table: Ast.Attribute,
@@ -786,7 +786,7 @@ pub const Checker = struct {
                     break;
                 };
             },
-            .inline_container, .table => {},
+            .inline_type, .table => {},
             .substitute, .imported => unreachable,
         }
         c.decls.items[@backingInt(id)].only = lowered.only;
@@ -997,7 +997,11 @@ pub const Checker = struct {
     fn lowerKind(c: *Checker, p: Pending) Error!Unit.Decl.Kind {
         const item = switch (p.item) {
             .item => |item| item,
-            .inline_container => |x| return c.container(p, x.container),
+            .inline_type => |t| return switch (t.kind) {
+                .container => |x| c.container(p, x),
+                .enumeration => |x| c.enumeration(p, x.*),
+                else => unreachable,
+            },
             .table => |a| return calls.table(c, p, a),
             .instance => |of| return .{ .static = .{ .type = try c.intern(.{ .decl = of }), .found = .{ .located = 0 }, .instance = true } },
             .trait_table => |of| return .{ .static = .{ .type = try c.intern(.{ .decl = of }), .found = .{ .located = 0 }, .instance = true, .table = true } },
@@ -1656,17 +1660,17 @@ pub const Checker = struct {
                 return c.intern(.{ .array = .{ .len = @intCast(@max(len, 0)), .child = try c.typeOf(p, arr.child, field) } });
             },
             .function => |f| c.intern(.{ .function = try c.signature(p, f.params, f.variadic, f.ret, .c) }),
-            .container => |x| {
+            .container, .enumeration => {
                 for (p.scope.env) |b| if (b.value == .param) {
-                    try c.fail(p.file, t.at, "an inline struct or union can't go in a generic", .{});
+                    try c.fail(p.file, t.at, "an inline type can't go in a generic", .{});
                     return c.intern(.void);
                 };
                 const name = field orelse {
-                    try c.fail(p.file, t.at, "an inline struct or union can only go in a field", .{});
+                    try c.fail(p.file, t.at, "an inline type can only go in a field", .{});
                     return c.intern(.void);
                 };
                 const full = try std.fmt.allocPrint(c.a, "{s}.{s}", .{ c.decls.items[@backingInt(c.current)].name, name });
-                const id = try c.addAs(full, .{ .inline_container = .{ .container = x, .at = t.at } }, p.file, p.scope, &.{name}, t.at, null);
+                const id = try c.addAs(full, .{ .inline_type = t }, p.file, p.scope, &.{name}, t.at, null);
                 return c.intern(.{ .decl = id });
             },
             .slice => |sl| c.intern(.{ .slice = .{ .child = try c.typeOf(p, sl.child, field), .constant = sl.constant } }),
@@ -1696,7 +1700,7 @@ pub const Checker = struct {
         if (path.len == 1) if (builtin(path[0])) |b| return c.intern(b);
         const id = try c.lookup(p.file, p.scope, at, path) orelse return c.intern(.void);
         const is_type = switch (c.pending.items[@backingInt(id)].item) {
-            .inline_container, .substitute => true,
+            .inline_type, .substitute => true,
             .table, .instance, .trait_table, .field, .field_place, .field_set => false,
             .imported => switch (c.decls.items[@backingInt(id)].kind) {
                 .constant, .function, .static, .attribute, .table => false,

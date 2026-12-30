@@ -96,6 +96,7 @@ type Id: u32;
     items: [count]Order,
 }
 [BigEndian] union Word { whole: u32, half: u16, bytes: [4]u8 }
+[BigEndian] struct Mode { power: enum: u16 { off, on = 4 }, level: enum { low, high } }
 struct Half { little: u32, [BigEndian] big: u32, written: Skry.Big<i32> }
 const header: Header = { magic: 5, order: second, wide: 7 };
 

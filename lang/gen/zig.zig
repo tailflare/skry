@@ -617,7 +617,7 @@ const helpers =
     \\
 ;
 
-/// The parent and field an inline struct or union is written in.
+/// The parent and field an inline type is written in.
 const Inline = struct {
     parent: Unit.DeclId,
     field: []const u8,
@@ -807,7 +807,7 @@ const Gen = struct {
         return out.items;
     }
 
-    /// Finds inline structs and unions, like `S.u` for `S`'s `u`.
+    /// Finds inline types, like `S.u` for `S`'s `u`.
     fn findInline(g: *Gen) Error!void {
         for (g.u.decls, 0..) |p, i| switch (p.kind) {
             .@"struct", .@"union" => |c| for (c.fields) |f| {
@@ -1568,7 +1568,7 @@ const Gen = struct {
         return out.items;
     }
 
-    /// A field's type. Inline structs and unions are written in place.
+    /// A field's type. Inline ones are written in place.
     fn fieldType(g: *Gen, f: Unit.Field, v: usize) Error![]const u8 {
         if (g.u.bigOf(f.type.?)) |held| {
             var alone = f;

@@ -279,13 +279,18 @@ test "types are interned, and pointers keep what they are" {
     try fails("struct P { a: [*]fn() void }", "write a function pointer as `*fn`, without `[*]`, `const` or `volatile`");
 }
 
-test "an inline struct or union is a declaration named for its field" {
+test "an inline type is a declaration named for its field" {
     var c = try ok("struct Event { kind: u32, data: union { key: u32, pos: struct { x: f32, y: f32 } } }");
     defer c.deinit();
     const data = c.decl("Event.data");
     try testing.expect(data.kind == .@"union");
     try testing.expect(c.decl("Event.data.pos").kind == .@"struct");
     try testing.expectEqual(c.unit.find("Event.data").?, c.typeOf(c.decl("Event").kind.@"struct".fields[1].type.?).decl);
+
+    var e = try ok("struct Event { kind: enum: u8 { key = 3, mouse } }");
+    defer e.deinit();
+    try testing.expectEqual(4, e.decl("Event.kind").kind.@"enum".members[1].value);
+    try fails("type Kinds = [2]enum { a };", "can only go in a field");
 }
 
 test "enums count on from the last value, and must fit" {

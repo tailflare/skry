@@ -336,6 +336,9 @@ pub const Type = struct {
 
         /// A field's inline `struct { ... }`, `union { ... }` or `bitfield: u32 { ... }`.
         container: *Container,
+
+        /// A field's inline `enum: u32 { ... }`.
+        enumeration: *Enumeration,
     },
 };
 
