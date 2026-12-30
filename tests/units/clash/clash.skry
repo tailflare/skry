@@ -58,3 +58,7 @@ fn found(holder: *Holder) u32;
 
 /// Functions and statics named as the namespace's.
 struct Mob { hp: u32, [Export("example.dll")] fn echo(by: u32) u32; [Export("example.dll")] static apply: u32; }
+
+/// Given by code, with parameters named like each other and themselves.
+fn degrees(radians: f32) f32;
+fn radians(degrees: f32, radians: f32) f32;

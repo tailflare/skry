@@ -773,7 +773,8 @@ const Gen = struct {
             "table", "vtable",
         };
         for (reserved) |n| try g.scope.reserve(n);
-        for (g.u.decls, 0..) |x, i| if (shared.written(g.u, x)) {
+        // Functions the tool's code gives are written too, as what gives them
+        for (g.u.decls, 0..) |x, i| if (shared.written(g.u, x) or (x.kind == .function and shared.isGiven(x.kind.function.found))) {
             for (try g.parts(@fromBackingInt(@intCast(i)))) |p| {
                 try g.scope.reserve(p);
                 try g.scope.reserve(try g.print("{s}_find", .{p}));

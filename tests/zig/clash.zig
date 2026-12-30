@@ -10,6 +10,16 @@ comptime {
         &Clash.Point.move, &Clash.Thing.poke,               &Clash.Empty.load, &Clash.Full.load,
         &Clash.Full.has,   &Clash.Thing.Impl(Poker).vtable, &Clash.Mob.echo,   &Clash.Mob.apply,
     }) |f| _ = f;
+    Clash.degrees.give(degrees);
+    Clash.radians.give(radians);
+}
+
+fn degrees(angle: f32) f32 {
+    return angle * 180;
+}
+
+fn radians(angle: f32, by: f32) f32 {
+    return angle * by;
 }
 
 const Poker = extern struct {

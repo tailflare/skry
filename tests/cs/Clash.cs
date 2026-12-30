@@ -8,3 +8,13 @@ static class Test
         return 0;
     }
 }
+
+namespace Clash
+{
+    public static partial class Entry
+    {
+        public static partial float degrees(float radians) => radians * 180;
+
+        public static partial float radians(float degrees, float radians) => degrees * radians;
+    }
+}

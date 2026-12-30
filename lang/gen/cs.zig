@@ -2163,7 +2163,7 @@ const Gen = struct {
         try sp.types.append(g.all, try g.all.dupe(u8, out.items));
     }
 
-    /// Writes a partial function for the code to write, and its export.
+    /// Writes a partial function for the code to write, and its export, which names it whole as a parameter can have its name.
     fn givenFn(g: *Gen, x: Unit.DeclId, n: []const u8, f: Unit.Function) Error!void {
         const c = try g.conv(f.signature.convention);
         const convs = if (c.len == 0) "" else try g.print(", CallConvs = new[] {{ typeof(global::System.Runtime.CompilerServices.CallConv{s}) }}", .{c});
@@ -2172,7 +2172,7 @@ const Gen = struct {
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(g.a, "/// What a binary built with this gives whoever loads it.\npublic static unsafe partial class Entry\n{\n");
         try shared.docs(g.a, &out, g.d(x).doc, "    ");
-        try out.print(g.a, "    public static partial {s} {s}({s});\n\n    [{s}(EntryPoint = {s}{s})]\n    static {s} {s}_export({s}) => {s}({s});\n}}\n\n", .{
+        try out.print(g.a, "    public static partial {s} {s}({s});\n\n    [{s}(EntryPoint = {s}{s})]\n    static {s} {s}_export({s}) => Entry.{s}({s});\n}}\n\n", .{
             ret, n, params.decls, ucs, try quoted(g.a, f.found.given), convs, ret, n, params.decls, n, params.names,
         });
         const sp = try g.space((try g.place(x)).ns);
