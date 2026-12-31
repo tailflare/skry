@@ -565,6 +565,43 @@ const helpers =
     \\        return @call(.auto, f, .{ this, &result } ++ rest).*;
     \\    }
     \\
+    \\    /// `x` as a call passes it: an integer, enum or bool under 32 bits as 32, as Zig leaves the rest of its register as it was
+    \\    /// and some callees read it. Apple's ARM64 packs them on the stack, so there it's as it is.
+    \\    pub inline fn wide(x: anytype) Wide(@TypeOf(x)) {
+    \\        if (Wide(@TypeOf(x)) == @TypeOf(x)) return x;
+    \\        return switch (@typeInfo(@TypeOf(x))) {
+    \\            .bool => @intFromBool(x),
+    \\            .@"enum" => @backingInt(x),
+    \\            else => x,
+    \\        };
+    \\    }
+    \\
+    \\    /// `f`, taking what `wide` gives.
+    \\    pub inline fn widely(f: anytype) *const Widely(@typeInfo(@TypeOf(f)).pointer.child) {
+    \\        return @ptrCast(f);
+    \\    }
+    \\
+    \\    fn Wide(comptime T: type) type {
+    \\        if (builtin.cpu.arch == .aarch64 and builtin.os.tag.isDarwin()) return T;
+    \\        const I = switch (@typeInfo(T)) {
+    \\            .bool => u8,
+    \\            .int => T,
+    \\            .@"enum" => |e| e.tag_type,
+    \\            else => return T,
+    \\        };
+    \\        const int = @typeInfo(I).int;
+    \\        if (int.bits >= 32) return T;
+    \\        return if (int.signedness == .signed) i32 else u32;
+    \\    }
+    \\
+    \\    fn Widely(comptime F: type) type {
+    \\        const info = @typeInfo(F).@"fn";
+    \\        var params: [info.param_types.len]type = undefined;
+    \\        for (info.param_types, &params) |p, *w| w.* = Wide(p.?);
+    \\        const all = params;
+    \\        return @Fn(&all, &@splat(.{}), info.return_type.?, info.attrs);
+    \\    }
+    \\
     \\    /// Says `name` is missing, and stops.
     \\    pub fn missing(comptime name: []const u8) noreturn {
     \\        @branchHint(.cold);
@@ -1807,6 +1844,9 @@ const Gen = struct {
         declared: []const u8,
         passed: []const u8,
 
+        /// `passed` with what's narrow made wide, for `skry.widely`. Null if nothing is.
+        wide: ?[]const u8,
+
         /// What `declared` starts with, if it takes `this`.
         this: []const u8 = "",
 
@@ -1823,18 +1863,25 @@ const Gen = struct {
     fn paramsOf(g: *Gen, sig: Unit.Signature) Error!Params {
         var declared: std.ArrayList(u8) = .empty;
         var passed: std.ArrayList(u8) = .empty;
+        var wide: std.ArrayList(u8) = .empty;
+        var any_wide = false;
         var this: usize = 0;
         for (sig.params, 0..) |p, i| {
             if (i > 0) {
                 try declared.appendSlice(g.a, ", ");
                 try passed.appendSlice(g.a, ", ");
+                try wide.appendSlice(g.a, ", ");
             }
             const n = try g.scope.declare(p.name);
             try declared.print(g.a, "{s}: {s}", .{ try g.id(n), try g.typeText(p.type) });
-            try passed.appendSlice(g.a, try g.id(g.scope.use(n)));
+            const used = try g.id(g.scope.use(n));
+            try passed.appendSlice(g.a, used);
+            const narrow = shared.wide(g.u, p.type) != null;
+            any_wide = any_wide or narrow;
+            try wide.print(g.a, "{s}{s}{s}", .{ if (narrow) "skry.wide(" else "", used, if (narrow) ")" else "" });
             if (i == 0 and std.mem.eql(u8, p.name, "this")) this = declared.items.len;
         }
-        return .{ .declared = declared.items, .passed = passed.items, .this = declared.items[0..this] };
+        return .{ .declared = declared.items, .passed = passed.items, .wide = if (any_wide) wide.items else null, .this = declared.items[0..this] };
     }
 
     /// A signature as it's written, with its generic's type by value.
@@ -2133,10 +2180,13 @@ const Gen = struct {
             const ret = try g.typeText(f.signature.ret);
             const this = ps.passed[0 .. std.mem.findScalar(u8, ps.passed, ',') orelse ps.passed.len];
             const args = if (try g.tagArgs(d)) |a| try g.print("{s}, {s}", .{ this, a }) else this;
+            const found = try g.print("{s}{s}({s})", .{ g.inType(d), find, args });
+            const called = if (ps.wide != null) try g.print("skry.widely({s})", .{found}) else found;
+            const passed = ps.wide orelse ps.passed;
             const call = if (f.after != null)
-                try g.print("skry.method({s}, {s}{s}({s}), {s}, .{{{s}}})", .{ ret, g.inType(d), find, args, this, std.mem.trimStart(u8, ps.passed[this.len..], ", ") })
+                try g.print("skry.method({s}, {s}, {s}, .{{{s}}})", .{ ret, called, this, std.mem.trimStart(u8, passed[this.len..], ", ") })
             else
-                try g.print("{s}{s}({s})({s})", .{ g.inType(d), find, args, ps.passed });
+                try g.print("{s}({s})", .{ called, passed });
             try o.print(g.a, "pub fn {s}({s}) {s} {{\n    return {s};\n}}\n\n", .{ try g.id(n), try ps.with(g, tags), ret, call });
         }
         const sc = try g.enter();
@@ -2177,16 +2227,18 @@ const Gen = struct {
         const args = try g.tagArgs(d) orelse "";
         const ps = try g.paramsOf(sig);
         var declared = try ps.with(g, tags);
-        var call = try g.print("@\"skry.f\"({s})", .{ps.passed});
+        const called = if (ps.wide != null) "skry.widely(@\"skry.f\")" else "@\"skry.f\"";
+        const passed = ps.wide orelse ps.passed;
+        var call = try g.print("{s}({s})", .{ called, passed });
         if (f.after != null) {
             const this = ps.passed[0 .. std.mem.findScalar(u8, ps.passed, ',') orelse ps.passed.len];
-            call = try g.print("skry.method({s}, @\"skry.f\", {s}, .{{{s}}})", .{ try g.typeText(sig.ret), this, std.mem.trimStart(u8, ps.passed[this.len..], ", ") });
+            call = try g.print("skry.method({s}, {s}, {s}, .{{{s}}})", .{ try g.typeText(sig.ret), called, this, std.mem.trimStart(u8, passed[this.len..], ", ") });
         }
         if (sig.variadic) {
             // Zig takes `...` as a tuple
             const rest = try g.param("rest");
             declared = try g.print("{s}{s}{s}: anytype", .{ declared, if (declared.len > 0) ", " else "", rest });
-            call = try g.print("@call(.auto, @\"skry.f\", .{{{s}}} ++ {s})", .{ ps.passed, rest });
+            call = try g.print("@call(.auto, {s}, .{{{s}}} ++ {s})", .{ called, passed, rest });
         }
         try o.print(g.a, "pub fn {s}({s}) {s} {{\n    if ({s}{s}({s})) |@\"skry.f\"| return {s};\n    {s}\n}}\n\n", .{
             try g.id(n), declared, try g.typeText(sig.ret), g.inType(d), find, args, call, try g.missing(d, sig.ret),

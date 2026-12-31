@@ -27,6 +27,11 @@ static int32_t sum(uint32_t count, ...) {
     return total;
 }
 
+/* narrow, whose callers have to pass whole registers */
+static int32_t narrow(uint32_t a, int32_t b, uint32_t c, uint32_t d, uint32_t e, int32_t f) {
+    return a == 0xFFFE && b == -2 && c == 200 && d == 1 && e == 255 && f == -3;
+}
+
 /* Manager.range, as each platform's C++ makes it */
 #if defined(_WIN32)
 static Located_Range *SKRY_THISCALL range(Located_Manager *m, Located_Range *out, uint32_t by) {
@@ -66,6 +71,7 @@ static uintptr_t by_sig(void *context, const char *name, const Located_Sig *wher
         CHECK(!strcmp(name, "Located.Manager.range"));
         return *slot = (uintptr_t)range;
     }
+    if (!strcmp(where->pattern.ptr, "narrow")) return *slot = (uintptr_t)narrow;
     *slot = 1;
     return 0;
 }
@@ -155,6 +161,10 @@ int main(void) {
     CHECK(Located_Missing_instance_find() == NULL && Located_Missing_instance() == NULL);
 
     CHECK(Located_sum(3, 1, 2, 3) == 6);
+
+    /* With junk above each */
+    volatile uint64_t junk = 0xDEADBEEFCAFE0000;
+    CHECK(Located_narrow((uint16_t)(junk | 0xFFFE), (int8_t)(junk | 0xFE), (Located_Small)(uint8_t)(junk | 200), (junk | 1) != 0, (uint8_t)(junk | 255), (int16_t)(junk | 0xFFFD)));
 
     fields();
 

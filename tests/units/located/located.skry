@@ -28,6 +28,11 @@ const written: Records = { scale: 1.5, count: 2 };
 [Rva(x86: 0x10, 0x20)] fn sum(count: u32, ...) i32;
 [Named("first", "second")] fn named() i32;
 
+enum Small: u8 { Low = 1, High = 200 }
+
+/// What it finds reads 32 bits of each.
+[Sig("narrow")] fn narrow(a: u16, b: i8, c: Small, d: bool, e: u8, f: i16) i32;
+
 /// Its size isn't known, so its fields are found.
 opaque Thing {
     /// How big it's drawn.

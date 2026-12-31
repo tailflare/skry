@@ -392,6 +392,19 @@ const finding =
     \\
 ++ loading ++
     \\
+    \\/* What a narrow argument is passed as, so the rest of its register isn't junk. Apple's ARM64 packs them on the stack. */
+    \\#if defined(__APPLE__) && defined(__aarch64__)
+    \\typedef uint8_t Skry_WideU8;
+    \\typedef int8_t Skry_WideI8;
+    \\typedef uint16_t Skry_WideU16;
+    \\typedef int16_t Skry_WideI16;
+    \\#else
+    \\typedef uint32_t Skry_WideU8;
+    \\typedef int32_t Skry_WideI8;
+    \\typedef uint32_t Skry_WideU16;
+    \\typedef int32_t Skry_WideI16;
+    \\#endif
+    \\
     \\/* Finds symbol in library and saves it in slot. 0 if it isn't there. */
     \\SKRY_COLD static inline uintptr_t Skry_find(uintptr_t *slot, const SKRY_OSCHAR *library, const char *symbol) {
     \\    uintptr_t at = SKRY_GET(slot);
@@ -1093,6 +1106,30 @@ const Gen = struct {
         });
     }
 
+    /// `f`, called as `sig`, taking its narrow arguments wide.
+    fn widely(g: *Gen, sig: Unit.Signature, f: []const u8) Error![]const u8 {
+        if (!shared.anyWide(g.u, sig)) return f;
+        var params: std.ArrayList(u8) = .empty;
+        for (sig.params, 0..) |p, i| {
+            if (i > 0) try params.appendSlice(g.a, ", ");
+            if (shared.wide(g.u, p.type)) |to| try params.print(g.a, "Skry_Wide{s}", .{to}) else try params.appendSlice(g.a, try g.declare(p.type, "", ""));
+        }
+        if (sig.variadic) try params.appendSlice(g.a, ", ...");
+        const to = try g.declare(sig.ret, try std.fmt.allocPrint(g.a, "({s}*)({s})", .{ shared.cConvention(sig.convention), params.items }), "");
+        return std.fmt.allocPrint(g.a, "(({s})(uintptr_t){s})", .{ to, f });
+    }
+
+    /// `names` passed on for `widely`, marking them used.
+    fn wideArgs(g: *Gen, sig: Unit.Signature, names: []const []const u8) Error![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (sig.params, names, 0..) |p, n, i| {
+            if (i > 0) try out.appendSlice(g.a, ", ");
+            if (shared.wide(g.u, p.type)) |to| try out.print(g.a, "(Skry_Wide{s})", .{to});
+            try out.appendSlice(g.a, g.scope.use(n));
+        }
+        return out.items;
+    }
+
     /// Writes `X_fn`, `X_find` and `X` for a function in its object's table.
     fn slotOn(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
         const x = g.decl(d);
@@ -1110,11 +1147,12 @@ const Gen = struct {
         try w.print("typedef {s};\n", .{try g.function(called, try std.fmt.allocPrint(g.a, "({s}*{s}_fn)", .{ shared.cConvention(sig.convention), n }), false, null, null)});
         try w.print("static inline {s}_fn {s}_find({s}) {{\n    const uintptr_t *table;\n    uintptr_t at;\n    memcpy(&table, {s}, sizeof table);\n    memcpy(&at, table + {d}, sizeof at);\n    return ({s}_fn)at;\n}}\n", .{ n, n, try g.declare(sig.params[0].type, names[0], ""), names[0], at, n });
         const head = try g.function(plain(sig), n, true, null, names);
-        const passed = try shared.args(g.a, g.scope, names);
+        const passed = try g.wideArgs(sig, names);
+        const found = try g.widely(called, try std.fmt.allocPrint(g.a, "{s}_find({s})", .{ n, names[0] }));
         if (called.params.len == sig.params.len) {
-            try w.print("static inline {s} {{ {s}{s}_find({s})({s}); }}\n", .{ head, g.returns(sig.ret), n, names[0], passed });
+            try w.print("static inline {s} {{ {s}{s}({s}); }}\n", .{ head, g.returns(sig.ret), found, passed });
         } else {
-            try w.print("static inline {s} {{ {s}; {s}_find({s})({s}, &skry_result{s}); return skry_result; }}\n", .{ head, try g.declare(sig.ret, "skry_result", ""), n, names[0], names[0], passed[names[0].len..] });
+            try w.print("static inline {s} {{ {s}; {s}({s}, &skry_result{s}); return skry_result; }}\n", .{ head, try g.declare(sig.ret, "skry_result", ""), found, names[0], passed[names[0].len..] });
         }
         return out.written();
     }
@@ -1151,7 +1189,7 @@ const Gen = struct {
         if (sig.variadic) {
             // C can't pass on `...`, so use a macro
             try w.print("static inline {s} {s}_must(void) {{\n    {s} f = {s}_find();\n    if (!f) SKRY_MISSING({s});\n    return f;\n}}\n", .{ fn_type, n, fn_type, n, try quoted(g.a, g.decl(d).name) });
-            try w.print("#define {s}(...) ({s}_must()(__VA_ARGS__))\n", .{ n, n });
+            try w.print("#define {s}(...) ({s}(__VA_ARGS__))\n", .{ n, try g.widely(sig, try std.fmt.allocPrint(g.a, "{s}_must()", .{n})) });
         } else {
             const sc = try g.enter();
             defer g.leave(sc);
@@ -1159,11 +1197,12 @@ const Gen = struct {
             try sc.reserve("none");
             try sc.reserve("skry_result");
             const names = try g.paramNames(sig);
-            const passed = try shared.args(g.a, g.scope, names);
+            const passed = try g.wideArgs(sig, names);
+            const wide = try g.widely(g.u.called(f, v), "f");
             const call = if (after)
-                try std.fmt.allocPrint(g.a, "{s};\n    f({s}, &skry_result{s});\n    return skry_result;", .{ try g.declare(sig.ret, "skry_result", ""), names[0], passed[names[0].len..] })
+                try std.fmt.allocPrint(g.a, "{s};\n    {s}({s}, &skry_result{s});\n    return skry_result;", .{ try g.declare(sig.ret, "skry_result", ""), wide, names[0], passed[names[0].len..] })
             else
-                try std.fmt.allocPrint(g.a, "{s}f({s});", .{ g.returns(sig.ret), passed });
+                try std.fmt.allocPrint(g.a, "{s}{s}({s});", .{ g.returns(sig.ret), wide, passed });
             try w.print("static inline {s} {{\n    {s} f = {s}_find();\n    if (!f) {s}\n    {s}\n}}\n", .{
                 try g.function(plain(sig), n, true, null, names), fn_type, n, try g.missing(d, sig.ret), call,
             });

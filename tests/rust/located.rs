@@ -9,6 +9,11 @@ unsafe extern "C" fn twice(n: i32) -> i32 {
     2 * n
 }
 
+/// `narrow`, whose callers have to pass whole registers.
+unsafe extern "C" fn narrow(a: u32, b: i32, c: u32, d: u32, e: u32, f: i32) -> i32 {
+    (a == 0xFFFE && b == -2 && c == 200 && d == 1 && e == 255 && f == -3) as i32
+}
+
 unsafe extern "C" fn bump(manager: *mut Located::Manager, by: u32) -> u32 {
     unsafe {
         (*manager).id += by;
@@ -63,6 +68,11 @@ unsafe extern "C" fn by_sig(context: *mut c_void, name: *const c_char, at: *cons
         "counter" => {
             assert!(at.offset.get() == Some(4));
             (&raw mut DATA as usize) + 4
+        }
+        "narrow" => {
+            let found = narrow as *const () as usize;
+            unsafe { *slot = found };
+            found
         }
         "bump" => {
             assert!(name == c"Located.Manager.bump");
@@ -167,6 +177,12 @@ fn main() {
         assert!(Located::nowhere().is_null());
         assert!(Located::gone_find().is_none());
         assert!(LOOKED.load(Ordering::Relaxed) == 6);
+
+        // With junk above each
+        let junk = core::hint::black_box(0xDEADBEEFCAFE0000u64);
+        let small = Located::Small((junk | 200) as u8);
+        assert!(Located::narrow((junk | 0xFFFE) as u16, (junk | 0xFE) as i8, small, junk | 1 != 0, (junk | 255) as u8, (junk | 0xFFFD) as i16) == 1);
+        LOOKED.store(6, Ordering::Relaxed);
 
         CURRENT = &raw mut MANAGER;
         assert!(Located::Manager::instance().is_some_and(|m| m.id == 7));

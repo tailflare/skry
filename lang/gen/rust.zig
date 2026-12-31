@@ -590,6 +590,23 @@ const skry_crate =
     \\    at
     \\}
     \\
+    \\/// What a narrow argument is passed as, so the rest of its register isn't junk. Apple's ARM64 packs them on the stack.
+    \\#[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+    \\mod wide {
+    \\    pub type WideU8 = u32;
+    \\    pub type WideI8 = i32;
+    \\    pub type WideU16 = u32;
+    \\    pub type WideI16 = i32;
+    \\}
+    \\#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+    \\mod wide {
+    \\    pub type WideU8 = u8;
+    \\    pub type WideI8 = i8;
+    \\    pub type WideU16 = u16;
+    \\    pub type WideI16 = i16;
+    \\}
+    \\pub use wide::*;
+    \\
     \\/// Says `name` is missing, and stops.
     \\#[cold]
     \\pub fn missing(name: &str) -> ! {
@@ -862,17 +879,41 @@ const Gen = struct {
 
     /// `unsafe extern "ABI" fn(T, ...) -> R`, with `first` before its parameters.
     fn fnPointerType(g: *Gen, f: Unit.Signature, first: ?[]const u8) Error![]const u8 {
-        return g.fnPointerWith(f, first, try g.ret(f.ret));
+        return g.fnPointerWith(f, first, try g.ret(f.ret), false);
     }
 
-    /// Like `fnPointerType`, with the ` -> R` given.
-    fn fnPointerWith(g: *Gen, f: Unit.Signature, first: ?[]const u8, arrow: []const u8) Error![]const u8 {
+    /// `f`, an `X_fn` called as `sig`, taking its narrow arguments wide.
+    fn widely(g: *Gen, sig: Unit.Signature, n: []const u8, f: []const u8) Error![]const u8 {
+        if (!shared.anyWide(g.u, sig)) return f;
+        return g.print("::core::mem::transmute::<{s}_fn, {s}>({s})", .{ n, try g.fnPointerWith(sig, null, try g.ret(sig.ret), true), f });
+    }
+
+    /// `x`, a `t`, as `widely`'s function takes it.
+    fn toWide(g: *Gen, t: Unit.TypeId, x: []const u8) Error![]const u8 {
+        const to = shared.wide(g.u, t) orelse return x;
+        var in = x;
+        var at = g.resolved(t);
+        // What an enum or a thin type is of
+        while (at == .decl) {
+            in = try g.print("{s}.0", .{in});
+            at = g.resolved(switch (g.d(at.decl).kind) {
+                .@"enum" => |e| e.backing,
+                .thin => |th| th.backing,
+                else => unreachable,
+            });
+        }
+        return g.print("{s} as {s}::Wide{s}", .{ in, g.skryCrate(), to });
+    }
+
+    /// Like `fnPointerType`, with the ` -> R` given, and its narrow parameters wide if `is_wide`.
+    fn fnPointerWith(g: *Gen, f: Unit.Signature, first: ?[]const u8, arrow: []const u8, is_wide: bool) Error![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "unsafe extern \"{s}\" fn(", .{try g.abi(f.convention)});
         if (first) |x| try out.appendSlice(g.a, x);
         for (f.params, 0..) |p, i| {
             if (i > 0 or first != null) try out.appendSlice(g.a, ", ");
-            try out.appendSlice(g.a, try g.ty(p.type));
+            const to = if (is_wide) shared.wide(g.u, p.type) else null;
+            if (to) |w| try out.print(g.a, "{s}::Wide{s}", .{ g.skryCrate(), w }) else try out.appendSlice(g.a, try g.ty(p.type));
         }
         if (f.variadic) {
             if (f.convention != .c) return g.unsupported("Rust's variadic functions are C's");
@@ -1883,22 +1924,25 @@ const Gen = struct {
     }
 
     /// A signature's parameters as Rust's own types, as Skry's, and passed on either way.
-    const IdiomParams = struct { idioms: []const u8, raw: []const u8, to_abi: []const u8, from_abi: []const u8 };
+    const IdiomParams = struct { idioms: []const u8, raw: []const u8, to_abi: []const u8, from_abi: []const u8, wide: []const u8 };
 
     fn idiomParams(g: *Gen, sig: Unit.Signature, way: Way) Error!IdiomParams {
         var idioms: std.ArrayList(u8) = .empty;
         var raw: std.ArrayList(u8) = .empty;
         var to_abi: std.ArrayList(u8) = .empty;
         var from_abi: std.ArrayList(u8) = .empty;
+        var wide: std.ArrayList(u8) = .empty;
         for (sig.params, 0..) |p, i| {
             const comma: []const u8 = if (i > 0) ", " else "";
             const pn = try g.argName(p.name);
             try idioms.print(g.a, "{s}{s}: {s}", .{ comma, pn, try g.idiomType(p.type, "", way) });
             try raw.print(g.a, "{s}{s}: {s}", .{ comma, pn, try g.ty(p.type) });
-            try to_abi.print(g.a, "{s}{s}", .{ comma, try g.toAbi(p.type, pn, way) });
+            const abi_ = try g.toAbi(p.type, pn, way);
+            try to_abi.print(g.a, "{s}{s}", .{ comma, abi_ });
+            try wide.print(g.a, "{s}{s}", .{ comma, try g.toWide(p.type, abi_) });
             try from_abi.print(g.a, "{s}{s}", .{ comma, try g.fromAbi(p.type, pn, way) });
         }
-        return .{ .idioms = idioms.items, .raw = raw.items, .to_abi = to_abi.items, .from_abi = from_abi.items };
+        return .{ .idioms = idioms.items, .raw = raw.items, .to_abi = to_abi.items, .from_abi = from_abi.items, .wide = wide.items };
     }
 
     // Skry's own traits
@@ -2186,10 +2230,11 @@ const Gen = struct {
         rest.params = rest.params[1..];
         const ps = try g.idiomParams(rest, .takes);
         const comma: []const u8 = if (ps.to_abi.len > 0) ", " else "";
+        const found = try g.widely(called, n, try g.print("self.{s}_find()", .{mn}));
         const call = if (!g.u.isAfter(f, v))
-            try g.print("unsafe {{ self.{s}_find()(self as *mut Self as _{s}{s}) }}", .{ mn, comma, ps.to_abi })
+            try g.print("unsafe {{ {s}(self as *mut Self as _{s}{s}) }}", .{ found, comma, ps.wide })
         else
-            try g.print("{{\n        let mut out = ::core::mem::MaybeUninit::<{s}>::uninit();\n        unsafe {{ *self.{s}_find()(self as *mut Self as _, out.as_mut_ptr(){s}{s}) }}\n    }}", .{ try g.ty(rest.ret), mn, comma, ps.to_abi });
+            try g.print("{{\n        let mut out = ::core::mem::MaybeUninit::<{s}>::uninit();\n        unsafe {{ *{s}(self as *mut Self as _, out.as_mut_ptr(){s}{s}) }}\n    }}", .{ try g.ty(rest.ret), found, comma, ps.wide });
         const does = if (g.idiomKind(rest.ret) == .none) call else try g.print("let r = {s};\n    {s}", .{ call, try g.fromAbi(rest.ret, "r", .gives) });
         var items: std.ArrayList(u8) = .empty;
         try shared.docs(g.a, &items, g.d(x).doc, "");
@@ -2235,6 +2280,7 @@ const Gen = struct {
             , .{ mn, n, l.before, l.call, n });
         }
         const find = if (owner != null) try g.print("Self::{s}_find()", .{mn}) else try g.print("{s}_find()", .{n});
+        const wide = try g.widely(g.u.called(g.d(x).kind.function, v), n, "f");
         if (sig.variadic) {
             try items.print(g.a, "/// Gives the function, for you to call.\npub fn {s}() -> {s}_fn {{\n    match {s} {{\n        Some(f) => f,\n        None => {s}::missing({s}),\n    }}\n}}\n", .{ mn, n, find, g.skryCrate(), try quoted(g.a, g.d(x).name) });
         } else if (owner != null and shared.hasThis(sig)) {
@@ -2244,13 +2290,13 @@ const Gen = struct {
             const ps = try g.idiomParams(rest, .takes);
             const comma: []const u8 = if (ps.to_abi.len > 0) ", " else "";
             const with = if (after)
-                try g.print("{{ let mut out = ::core::mem::MaybeUninit::<{s}>::uninit(); *f(self as *mut Self as _, out.as_mut_ptr(){s}{s}) }}", .{ try g.ty(sig.ret), comma, ps.to_abi })
+                try g.print("{{ let mut out = ::core::mem::MaybeUninit::<{s}>::uninit(); *{s}(self as *mut Self as _, out.as_mut_ptr(){s}{s}) }}", .{ try g.ty(sig.ret), wide, comma, ps.wide })
             else
-                try g.print("f(self as *mut Self as _{s}{s})", .{ comma, ps.to_abi });
+                try g.print("{s}(self as *mut Self as _{s}{s})", .{ wide, comma, ps.wide });
             try items.print(g.a, "pub fn {s}(&mut self{s}{s}){s} {{\n    {s}\n}}\n", .{ mn, if (ps.idioms.len > 0) ", " else "", ps.idioms, try g.idiomRet(sig.ret, ""), try g.matching(x, sig, find, with) });
         } else {
             const ps = try g.idiomParams(sig, .takes);
-            try items.print(g.a, "pub fn {s}({s}){s} {{\n    {s}\n}}\n", .{ mn, ps.idioms, try g.idiomRet(sig.ret, "'static "), try g.calling(x, sig, find, ps.to_abi) });
+            try items.print(g.a, "pub fn {s}({s}){s} {{\n    {s}\n}}\n", .{ mn, ps.idioms, try g.idiomRet(sig.ret, "'static "), try g.matching(x, sig, find, try g.print("{s}({s})", .{ wide, ps.wide })) });
         }
         try out.appendSlice(g.a, if (owner) |o| try inImpl(g.a, try g.shortName(o), items.items) else items.items);
         return out.items;
@@ -2445,7 +2491,7 @@ const Gen = struct {
             const rt = try g.ty(m.signature.ret);
             // Through a pointer after `this`, and returned
             const ptr_type = if (after)
-                try g.fnPointerWith(m.signature, try g.print("{s}, *mut {s}", .{ this, rt }), try g.print(" -> *mut {s}", .{rt}))
+                try g.fnPointerWith(m.signature, try g.print("{s}, *mut {s}", .{ this, rt }), try g.print(" -> *mut {s}", .{rt}), false)
             else
                 try g.fnPointerType(m.signature, this);
             try shared.docs(g.a, &fields, m.doc, "    ");

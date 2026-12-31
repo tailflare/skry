@@ -17,6 +17,11 @@ static int32_t sum_found(uint32_t count, ...) {
     return total;
 }
 
+/// `narrow`, whose callers have to pass whole registers.
+static int32_t narrow_found(uint32_t a, int32_t b, uint32_t c, uint32_t d, uint32_t e, int32_t f) {
+    return a == 0xFFFE && b == -2 && c == 200 && d == 1 && e == 255 && f == -3;
+}
+
 static uint32_t bump_found(Located::Manager *self, uint32_t by) { return self->id += by; }
 
 /// `Manager::range`, as each platform's C++ makes it.
@@ -58,6 +63,7 @@ static uintptr_t by_sig(void *context, const char *name, const Located::Sig *whe
         CHECK(std::strcmp(name, "Located.Manager.range") == 0);
         return *slot = reinterpret_cast<uintptr_t>(range_found);
     }
+    if (where->pattern.view() == "narrow") return *slot = reinterpret_cast<uintptr_t>(narrow_found);
     *slot = 1;
     return 0;
 }
@@ -138,6 +144,11 @@ int main() {
     CHECK(Located::nowhere() == nullptr);
     CHECK(Located::gone_find() == nullptr);
     CHECK(looked == 6);
+
+    // With junk above each
+    volatile uint64_t junk = 0xDEADBEEFCAFE0000;
+    CHECK(Located::narrow(uint16_t(junk | 0xFFFE), int8_t(junk | 0xFE), Located::Small(uint8_t(junk | 200)), (junk | 1) != 0, uint8_t(junk | 255), int16_t(junk | 0xFFFD)));
+    looked = 6;
 
     CHECK(Located::Manager::instance()->id == 7 && Located::Manager::instance_find() == &manager);
     CHECK(looked == 8);

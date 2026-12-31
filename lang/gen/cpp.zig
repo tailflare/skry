@@ -538,6 +538,19 @@ const skry_header =
     \\    return at;
     \\}
     \\
+    \\/// What a narrow argument is passed as, so the rest of its register isn't junk. Apple's ARM64 packs them on the stack.
+    \\#if defined(__APPLE__) && defined(__aarch64__)
+    \\using WideU8 = uint8_t;
+    \\using WideI8 = int8_t;
+    \\using WideU16 = uint16_t;
+    \\using WideI16 = int16_t;
+    \\#else
+    \\using WideU8 = uint32_t;
+    \\using WideI8 = int32_t;
+    \\using WideU16 = uint32_t;
+    \\using WideI16 = int32_t;
+    \\#endif
+    \\
     \\/// Says `name` is missing, and stops.
     \\[[noreturn]] inline void missing(const char *name) {
     \\    SKRY_MISSING(name);
@@ -593,6 +606,9 @@ const FnOptions = struct {
 
     /// Gives `String` and `Slice` as their twins with no constructors, as it's called from or calls other code.
     raw: bool = false,
+
+    /// Gives its narrow parameters as `Wide` ones.
+    wide: bool = false,
 };
 
 const Gen = struct {
@@ -920,7 +936,8 @@ const Gen = struct {
         if (o.first) |x| try params.appendSlice(g.a, x);
         for (f.params, 0..) |p, i| {
             if (i > 0 or o.first != null) try params.appendSlice(g.a, ", ");
-            try params.appendSlice(g.a, try g.declare(p.type, if (names) |n| n[i] else "", ""));
+            const to = if (o.wide) shared.wide(g.u, p.type) else null;
+            if (to) |w| try params.print(g.a, "::Skry::Wide{s}", .{w}) else try params.appendSlice(g.a, try g.declare(p.type, if (names) |n| n[i] else "", ""));
         }
         if (f.variadic) {
             if (params.items.len > 0) try params.appendSlice(g.a, ", ");
@@ -1934,6 +1951,24 @@ const Gen = struct {
         });
     }
 
+    /// `f`, called as `sig`, taking its narrow arguments wide.
+    fn widely(g: *Gen, sig: Unit.Signature, f: []const u8) Error![]const u8 {
+        if (!shared.anyWide(g.u, sig)) return f;
+        const to = try g.function(sig, try g.print("({s}*)", .{shared.cConvention(sig.convention)}), .{ .names = .none, .raw = true, .wide = true });
+        return g.print("reinterpret_cast<{s}>(reinterpret_cast<uintptr_t>({s}))", .{ to, f });
+    }
+
+    /// `names` passed on for `widely`, marking them used.
+    fn wideArgs(g: *Gen, sig: Unit.Signature, names: []const []const u8) Error![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (sig.params, names, 0..) |p, n, i| {
+            if (i > 0) try out.appendSlice(g.a, ", ");
+            const used = g.scope.use(n);
+            if (shared.wide(g.u, p.type)) |to| try out.print(g.a, "static_cast<::Skry::Wide{s}>({s})", .{ to, used }) else try out.appendSlice(g.a, used);
+        }
+        return out.items;
+    }
+
     /// Writes `X_find` and `X` for a function in its object's table.
     fn slotOn(g: *Gen, d: Unit.DeclId, v: usize) Error!?[]const u8 {
         const x = g.decl(d);
@@ -1945,13 +1980,14 @@ const Gen = struct {
         defer g.leave(sc);
         try sc.reserve("skry_result");
         const names = try g.paramNames(call);
-        const passed = try shared.args(g.a, g.scope, names);
+        const passed = try g.wideArgs(call, names);
         const comma: []const u8 = if (passed.len > 0) ", " else "";
-        const find = try g.print("{s}_find", .{try g.memberName(d, shared.ownerOf(g.u, d).?)});
-        const does = if (g.u.called(f, v).params.len == f.signature.params.len)
-            try g.print("return this->{s}()(this{s}{s});", .{ find, comma, passed })
+        const called = g.u.called(f, v);
+        const found = try g.widely(called, try g.print("this->{s}_find()", .{try g.memberName(d, shared.ownerOf(g.u, d).?)}));
+        const does = if (called.params.len == f.signature.params.len)
+            try g.print("return {s}(this{s}{s});", .{ found, comma, passed })
         else
-            try g.print("{s}; this->{s}()(this, &skry_result{s}{s}); return skry_result;", .{ try g.declare(f.signature.ret, "skry_result", ""), find, comma, passed });
+            try g.print("{s}; {s}(this, &skry_result{s}{s}); return skry_result;", .{ try g.declare(f.signature.ret, "skry_result", ""), found, comma, passed });
         return try g.print("inline auto {s}_find() -> {s}_fn {{\n    const uintptr_t *table;\n    uintptr_t at;\n    std::memcpy(&table, static_cast<const void *>(this), sizeof table);\n    std::memcpy(&at, table + {d}, sizeof at);\n    return reinterpret_cast<{s}_fn>(at);\n}}\ninline {s} {{ {s} }}\n", .{
             n, n, at, n, try g.function(call, n, .{ .names = .{ .given = names } }), does,
         });
@@ -1997,15 +2033,17 @@ const Gen = struct {
         const rest = if (sig.variadic) try sc.declare("rest") else "";
         const call = if (owner != null) callOf(sig) else sig;
         const names = try g.paramNames(call);
-        const given = try shared.args(g.a, g.scope, names);
+        const is_found = std.mem.eql(u8, target, "f");
+        const given = if (is_found) try g.wideArgs(call, names) else try shared.args(g.a, g.scope, names);
+        if (is_found) target = try g.widely(g.u.called(g.decl(d).kind.function, v), target);
         const passed = if (owner != null and shared.hasThis(sig)) (if (given.len > 0) try g.print("this, {s}", .{given}) else "this") else given;
         const more = if (sig.variadic) try g.print("{s}{s}...", .{ if (passed.len > 0) ", " else "", rest }) else "";
         const head = try g.function(call, n, .{ .names = .{ .given = names }, .rest = if (sig.variadic) try g.print("SkryArgs... {s}", .{rest}) else null });
         const template: []const u8 = if (sig.variadic) "template <class... SkryArgs>\n" else "";
         if (after) {
-            try out.print(g.a, "inline {s} {{\n    {s} f = {s}_find();\n    if (!f) {s}\n    {s};\n    f(this, &skry_result{s});\n    return skry_result;\n}}\n", .{ head, fn_type, n, try g.missing(d, sig.ret), try g.declare(sig.ret, "skry_result", ""), passed["this".len..] });
-        } else if (std.mem.eql(u8, target, "f")) {
-            try out.print(g.a, "{s}inline {s} {{\n    {s} f = {s}_find();\n    if (!f) {s}\n    return f({s}{s});\n}}\n", .{ template, head, fn_type, n, try g.missing(d, sig.ret), passed, more });
+            try out.print(g.a, "inline {s} {{\n    {s} f = {s}_find();\n    if (!f) {s}\n    {s};\n    {s}(this, &skry_result{s});\n    return skry_result;\n}}\n", .{ head, fn_type, n, try g.missing(d, sig.ret), try g.declare(sig.ret, "skry_result", ""), target, passed["this".len..] });
+        } else if (is_found) {
+            try out.print(g.a, "{s}inline {s} {{\n    {s} f = {s}_find();\n    if (!f) {s}\n    return {s}({s}{s});\n}}\n", .{ template, head, fn_type, n, try g.missing(d, sig.ret), target, passed, more });
         } else {
             try out.print(g.a, "{s}inline {s} {{ return {s}({s}{s}); }}\n", .{ template, head, target, passed, more });
         }

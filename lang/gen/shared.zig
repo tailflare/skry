@@ -806,6 +806,32 @@ pub fn values(g: anytype, child: Unit.TypeId, items: []const Unit.Value) ![]cons
     return out.items;
 }
 
+/// What an integer, enum or bool under 32 bits is passed to a found function as, like `U16`, which each language's `Wide` types
+/// end with. Compilers can leave the rest of its register as it was, and some callees read it. Null for anything else.
+pub fn wide(u: *const Unit, t: Unit.TypeId) ?[]const u8 {
+    return switch (u.resolved(t)) {
+        .bool, .utf8 => "U8",
+        .utf16 => "U16",
+        .int => |i| switch (i.bits) {
+            8 => if (i.signed) "I8" else "U8",
+            16 => if (i.signed) "I16" else "U16",
+            else => null,
+        },
+        .decl => |d| switch (u.decl(d).kind) {
+            .@"enum" => |e| wide(u, e.backing),
+            .thin => |th| wide(u, th.backing),
+            else => null,
+        },
+        else => null,
+    };
+}
+
+pub fn anyWide(u: *const Unit, sig: Unit.Signature) bool {
+    return for (sig.params) |p| {
+        if (wide(u, p.type) != null) break true;
+    } else false;
+}
+
 /// Passes `given` on, marking them used in `scope`.
 pub fn args(a: Allocator, scope: *Scope, given: []const []const u8) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;

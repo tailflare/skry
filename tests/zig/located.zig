@@ -17,6 +17,16 @@ fn twice(n: i32) callconv(.c) i32 {
     return 2 * n;
 }
 
+/// `narrow`, whose callers have to pass whole registers.
+fn narrow(a: u32, b: i32, c: u32, d: u32, e: u32, f: i32) callconv(.c) i32 {
+    return if (a == 0xFFFE and b == -2 and c == 200 and d == 1 and e == 255 and f == -3) 1 else 0;
+}
+
+/// Leaves every register and stack slot `narrow` is passed in full.
+noinline fn dirty(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) callconv(.c) usize {
+    return a ^ b ^ c ^ d ^ e ^ f;
+}
+
 /// How `sum` gets found, for three arguments. Zig can't define `...` on most targets, so others use fixed ones.
 const sum = if (builtin.cpu.arch == .aarch64 and builtin.os.tag.isDarwin()) struct {
     fn f(count: u32, ...) callconv(.c) i32 {
@@ -71,6 +81,10 @@ fn bySig(context: ?*anyopaque, name: [*:0]const u8, where: *const Located.Sig, s
     if (std.mem.eql(u8, pattern, "range")) {
         check(std.mem.eql(u8, std.mem.span(name), "Located.Manager.range"), @src());
         slot.* = @intFromPtr(&range);
+        return slot.*;
+    }
+    if (std.mem.eql(u8, pattern, "narrow")) {
+        slot.* = @intFromPtr(&narrow);
         return slot.*;
     }
     slot.* = 1;
@@ -169,6 +183,13 @@ pub fn main() void {
     check(std.meta.eql(lead.range(3), .{ .lo = 2, .hi = 5 }) and looked == before, @src());
 
     check(Located.sum(3, .{ @as(i32, 1), @as(i32, 2), @as(i32, 3) }) == 6, @src());
+
+    var full: usize = std.math.maxInt(usize);
+    for (0..2) |_| {
+        std.mem.doNotOptimizeAway(dirty(full, full, full, full, full, full));
+        check(Located.narrow(0xFFFE, -2, .High, true, 255, -3) == 1, @src());
+        full = ~full;
+    }
 
     Located.Prop.setLocator(null, byProp);
     var parent: Widget = .{};
