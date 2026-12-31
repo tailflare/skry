@@ -254,6 +254,45 @@ pub const loading =
     \\
 ;
 
+/// C and C++ that makes `half`, the bits of the 16-bit float nearest to `x`. Ties go to the even one.
+pub const half_of =
+    \\
+    \\    uint32_t n, m, shift, rest;
+    \\    uint16_t half;
+    \\    memcpy(&n, &x, sizeof n);
+    \\    half = (uint16_t)(n >> 16 & 0x8000);
+    \\    n &= 0x7FFFFFFF;
+    \\    if (n > 0x7F800000) {
+    \\        half = (uint16_t)(half | 0x7E00 | (n >> 13 & 0x3FF));
+    \\    } else if (n >= 0x477FF000) {
+    \\        half = (uint16_t)(half | 0x7C00);
+    \\    } else if (n >= 0x38800000) {
+    \\        n -= 0x38000000;
+    \\        half = (uint16_t)(half | (n + 0xFFF + (n >> 13 & 1)) >> 13);
+    \\    } else if (n >= 0x33000000) {
+    \\        shift = 126 - (n >> 23);
+    \\        m = (n & 0x7FFFFF) | 0x800000;
+    \\        rest = m & ((1u << shift) - 1);
+    \\        m >>= shift;
+    \\        if (rest > 1u << (shift - 1) || (rest == 1u << (shift - 1) && (m & 1))) m++;
+    \\        half = (uint16_t)(half | m);
+    \\    }
+    \\
+;
+
+/// C and C++ that returns the 16-bit float `bits` as a float.
+pub const half_get =
+    \\
+    \\    const uint32_t sign = (uint32_t)(bits & 0x8000) << 16, exponent = bits >> 10 & 31, rest = bits & 0x3FF;
+    \\    uint32_t n;
+    \\    float out;
+    \\    if (!exponent) return (sign ? -1.0f : 1.0f) * (float)rest * 5.9604644775390625e-8f;
+    \\    n = sign | (exponent == 31 ? 0x7F800000 : (exponent + 112) << 23) | rest << 13;
+    \\    memcpy(&out, &n, sizeof out);
+    \\    return out;
+    \\
+;
+
 const prologue =
     \\#pragma once
     \\
@@ -305,6 +344,23 @@ const prologue =
     \\    Skry_String out = { s, 0 };
     \\    if (s) while (s[out.len]) out.len++;
     \\    return out;
+    \\}
+    \\
+    \\/* A 16-bit float's bits. */
+    \\typedef struct Skry_Half {
+    \\    uint16_t bits;
+    \\} Skry_Half;
+    \\
+    \\/* The nearest one to `x`. */
+    \\static inline Skry_Half Skry_Half_of(float x) {
+++ half_of ++
+    \\    Skry_Half out = { half };
+    \\    return out;
+    \\}
+    \\
+    \\static inline float Skry_Half_get(Skry_Half x) {
+    \\    const uint16_t bits = x.bits;
+++ half_get ++
     \\}
     \\
     \\/* Links an export under our own name, so it can't clash with other headers. */
@@ -623,7 +679,11 @@ const Gen = struct {
             .void => "void",
             .bool => "bool",
             .int => |i| try std.fmt.allocPrint(g.a, "{s}int{d}_t", .{ if (i.signed) "" else "u", i.bits }),
-            .float => |b| if (b == 32) "float" else "double",
+            .float => |b| switch (b) {
+                16 => "Skry_Half",
+                32 => "float",
+                else => "double",
+            },
             .usize => "size_t",
             .isize => "ptrdiff_t",
             .utf8 => "char",
@@ -1617,6 +1677,8 @@ const Gen = struct {
                 else => null,
             };
         }
+        // Its bits are in a struct
+        if (shared.halfOf(g.u, t, v) != null) return null;
         const cast = try g.declare(t, "", "");
         return switch (v) {
             .int => |i| switch (g.resolved(t)) {
@@ -1657,6 +1719,7 @@ const Gen = struct {
             const x = shared.swapped(g.u, held, v) orelse return g.unsupported("C writes a bitfield's value only where it's the same on every platform");
             return std.fmt.allocPrint(g.a, "{{ UINT{d}_C(0x{x}) }}", .{ x.bits, x.number });
         }
+        if (shared.halfOf(g.u, t, v)) |bits| return std.fmt.allocPrint(g.a, "{{ 0x{x} }}", .{bits});
         if (try g.literal(t, v)) |text| return text;
         if (g.resolved(t) == .optional) {
             const child = g.resolved(t).optional;

@@ -182,6 +182,8 @@ fn itemsIn(items: []const Ast.Item) usize {
     return n;
 }
 
+pub const ByValue = struct { type: Unit.TypeId, source: Unit.Source, only: Unit.Variants };
+
 /// A declaration waiting to be lowered.
 pub const Pending = struct {
     item: Item,
@@ -318,6 +320,9 @@ pub const Checker = struct {
     declared: std.AutoHashMapUnmanaged(Unit.DeclId, usize) = .empty,
 
     variants: []const Unit.Variant = &.{},
+
+    /// What functions take and return, checked once everything's laid out.
+    by_value: std.ArrayList(ByValue) = .empty,
     defines: []const []const u8 = &.{},
     defined: []const []const u8 = &.{},
 
@@ -1590,7 +1595,10 @@ pub const Checker = struct {
             try c.fnValue(p.file, param.type.at, o.type);
             // Also for instances, like `fn(value: T)` in `Promise<void>`
             if (c.throughAliases(o.type) == .void) try c.fail(p.file, param.type.at, "a parameter isn't void", .{});
-            const by = try generics.lent(c, p, param.type) orelse continue;
+            const by = try generics.lent(c, p, param.type) orelse {
+                try c.by_value.append(c.a, .{ .type = o.type, .source = .{ .file = p.file, .at = param.type.at }, .only = c.here() });
+                continue;
+            };
             o.lent = true;
             o.type = try c.pointerTo(if (by == .optional) try c.typeOf(p, param.type.kind.optional, null) else o.type, true);
             if (by == .optional) o.type = try c.intern(.{ .optional = o.type });
@@ -1611,6 +1619,7 @@ pub const Checker = struct {
         }
         const r = try c.typeOf(p, ret, null);
         try c.fnValue(p.file, ret.at, r);
+        try c.by_value.append(c.a, .{ .type = r, .source = .{ .file = p.file, .at = ret.at }, .only = c.here() });
         return .{ .params = out, .ret = r, .variadic = variadic, .convention = convention };
     }
 
@@ -1726,11 +1735,11 @@ pub const Checker = struct {
             .{ "u32", int(false, 32) },   .{ "u64", int(false, 64) },
             .{ "i8", int(true, 8) },      .{ "i16", int(true, 16) },
             .{ "i32", int(true, 32) },    .{ "i64", int(true, 64) },
-            .{ "f32", .{ .float = 32 } }, .{ "f64", .{ .float = 64 } },
-            .{ "usize", .usize },         .{ "isize", .isize },
-            .{ "cstring", .cstring },     .{ "osstring", .osstring },
-            .{ "utf8", .utf8 },           .{ "utf16", .utf16 },
-            .{ "string", .string },
+            .{ "f16", .{ .float = 16 } }, .{ "f32", .{ .float = 32 } },
+            .{ "f64", .{ .float = 64 } }, .{ "usize", .usize },
+            .{ "isize", .isize },         .{ "cstring", .cstring },
+            .{ "osstring", .osstring },   .{ "utf8", .utf8 },
+            .{ "utf16", .utf16 },         .{ "string", .string },
         });
         return map.get(name);
     }

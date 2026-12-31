@@ -857,6 +857,9 @@ test "layout: what can't be laid out" {
     try fails("struct S { items: [0]u8, n: u32 }", "items takes no room, so it has to be last or have an Offset");
     try fails("opaque Hidden;\nstruct S { h: Hidden }", "Hidden has no Size, so it can only go behind a pointer");
     try fails("[Size(40)] opaque Lock;", "an opaque with a Size needs an Align too");
+    try fails("fn f(x: f16) void;", "a function can't take or return an f16");
+    try fails("type T: f16; type A = T; fn f() A;", "a function can't take or return an f16");
+    try fails("struct S { x: [2]f16 } fn f(s: S) void;", "a function can't take or return a struct with an f16 on windows-arm64");
     try fails("struct S { v: void }", "void can only be a return type or behind a pointer");
     try fails("[Only(windows)] struct W { x: u8 }\nstruct S { w: W }", "W isn't on linux-x86");
     try fails("[Pack(3)] struct S { a: u8 }", "Skry.Pack has to be a power of two");

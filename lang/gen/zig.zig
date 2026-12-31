@@ -1435,6 +1435,8 @@ const Gen = struct {
             .error_set => |e| try g.enumeration(e, v, true),
             .thin => |t| switch (g.resolved(t.backing)) {
                 .decl => |b| if (g.decl(b).layout[v]) |lay| try g.body(b, lay, v) else null,
+                // Zig has no type of its own over a float
+                .float => try g.typeText(t.backing),
                 else => try g.print("enum({s}) {{\n    _,\n}}", .{try g.typeText(t.backing)}),
             },
             .alias => |t| try g.aliasText(t),
@@ -2802,7 +2804,8 @@ const Gen = struct {
             .name => unreachable,
             .int => |i| switch (r) {
                 .decl => |d| switch (g.decl(d).kind) {
-                    .thin, .@"enum", .error_set => g.print("@fromBackingInt(@intCast({d}))", .{i}),
+                    .thin => |x| if (g.resolved(x.backing) == .float) g.print("{d}", .{i}) else g.print("@fromBackingInt(@intCast({d}))", .{i}),
+                    .@"enum", .error_set => g.print("@fromBackingInt(@intCast({d}))", .{i}),
                     .bitfield => |b| g.print("@bitCast(@as({s}, 0x{x}))", .{ try g.typeText(b.base.?), shared.bitsNumber(g.u, d, i) }),
                     else => g.print("{d}", .{i}),
                 },

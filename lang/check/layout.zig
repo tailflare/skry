@@ -50,6 +50,8 @@ pub fn run(c: *Checker) Error!void {
         d.layout = layouts[i * n ..][0..n];
     }
     if (c.diagnostics.items.len > 0) return;
+    for (c.by_value.items) |x| try l.checkHalves(x);
+    if (c.diagnostics.items.len > 0) return;
     for (c.decls.items) |*d| if (d.layout.len > 0) switch (d.kind) {
         .@"struct", .@"union" => |x| d.layout = try l.spelled(d.*, x),
         else => {},
@@ -83,6 +85,53 @@ const Layouter = struct {
             .@"opaque" => for (d.attributes) |a| {
                 if (a.decl == l.attrs.size) break true;
             } else false,
+            else => false,
+        };
+    }
+
+    /// Only some languages have a 16-bit float, and those pass it in other registers than the rest.
+    fn checkHalves(l: *Layouter, x: check.ByValue) Error!void {
+        if (!l.hasHalf(x.type)) return;
+        if (l.isHalf(x.type)) return l.fail(x.source, "a function can't take or return an f16, so make it an f32 or a pointer", .{});
+        for (l.c.variants, 0..) |v, vi| if (x.only.contains(vi)) switch (v.platform) {
+            .windows_x86, .windows_x64, .linux_x86 => {},
+            else => |platform| {
+                const mem = try l.memOf(x.type, .{ .v = vi, .platform = platform }, x.source) orelse return;
+                if (mem.size <= 16) return l.fail(x.source, "a function can't take or return a struct with an f16 on {s}, so make it a pointer", .{try targets.variantName(l.c, vi)});
+            },
+        };
+    }
+
+    fn isHalf(l: *Layouter, t: Unit.TypeId) bool {
+        return switch (l.typeOf(t)) {
+            .float => |width| width == 16,
+            .decl => |d| switch (l.decl(d).kind) {
+                .alias => |a| l.isHalf(a),
+                .thin => |th| l.isHalf(th.backing),
+                else => false,
+            },
+            else => false,
+        };
+    }
+
+    /// Whether `t` is or holds one. Nothing here holds itself, as it's laid out.
+    fn hasHalf(l: *Layouter, t: Unit.TypeId) bool {
+        return switch (l.typeOf(t)) {
+            .float => |width| width == 16,
+            .array => |x| l.hasHalf(x.child),
+            .optional => |x| l.hasHalf(x),
+            .error_union => |x| l.hasHalf(x.payload),
+            .decl => |d| switch (l.decl(d).kind) {
+                .alias => |a| l.hasHalf(a),
+                .thin => |th| l.hasHalf(th.backing),
+                .@"struct", .@"union" => |x| {
+                    if (x.base) |b| if (l.hasHalf(b)) return true;
+                    return for (x.fields) |f| {
+                        if (f.type) |ft| if (l.hasHalf(ft)) break true;
+                    } else false;
+                },
+                else => false,
+            },
             else => false,
         };
     }

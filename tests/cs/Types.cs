@@ -43,6 +43,7 @@ static unsafe class Test
         if (header.magic.Get() != 0x01020304 || header.magic.swapped != 0x04030201 || header.id.Get().Value != 3 || header.sizes[1].Get() != -2) return 15;
         if (header.scale.Get() != 1.5f || header.order.Get() != Order.first || !header.flags.Get().last || header.bits.Get().low != 0) return 16;
         if (Example.Globals.header.magic.Get() != 5 || Example.Globals.header.order.Get() != Order.second || Example.Globals.header.wide.Get() != 7) return 17;
+        if (Example.Globals.half != (System.Half)(-1.5f) || Example.Globals.halves.color[2] != System.Half.MaxValue || Example.Globals.halves.big.Get() != (System.Half)1.5f || Example.Globals.tile.Value != (System.Half)3) return 18;
         if (tree.as_branches() is not { } branches || branches.AsSpan()[1].as_leaf() != 7) return 11;
         return 0;
     }

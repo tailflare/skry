@@ -2639,7 +2639,7 @@ const Gen = struct {
             .name => unreachable,
             .int => |i| switch (r) {
                 .int => |int| intLiteral(g.a, i, int),
-                .float => |b| g.print("{d}{s}", .{ i, floatSuffix(b) }),
+                .float => |b| if (b == 16) g.print("(global::System.Half)({d})", .{i}) else g.print("{d}{s}", .{ i, floatSuffix(b) }),
                 .usize, .isize, .utf8, .utf16 => g.cast(try g.ty(t), i),
                 .pointer => if (i == 0) "null" else g.cast(try g.ty(t), i),
                 .decl => |x| switch (g.d(x).kind) {
@@ -2652,7 +2652,7 @@ const Gen = struct {
             },
             .float => |f| switch (r) {
                 .decl => |x| g.print("new {s}({s})", .{ try g.path(x), try g.expr(g.d(x).kind.thin.backing, val) }),
-                .float => |b| if (b == 16) g.print("(global::System.Half){e}f", .{f}) else g.print("{e}{s}", .{ f, floatSuffix(b) }),
+                .float => |b| if (b == 16) g.print("(global::System.Half)({e}f)", .{f}) else g.print("{e}{s}", .{ f, floatSuffix(b) }),
                 else => g.print("{e}", .{f}),
             },
             .bool => |b| if (b) "true" else "false",

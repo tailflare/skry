@@ -127,6 +127,62 @@ const skry_crate =
     \\    }
     \\}
     \\
+    \\/// A 16-bit float's bits.
+    \\#[repr(transparent)]
+    \\#[derive(Clone, Copy, Default)]
+    \\pub struct Half(pub u16);
+    \\
+    \\/// The nearest one. Ties go to the even one.
+    \\impl From<f32> for Half {
+    \\    fn from(x: f32) -> Half {
+    \\        let sign = (x.to_bits() >> 16 & 0x8000) as u16;
+    \\        let n = x.to_bits() & 0x7FFF_FFFF;
+    \\        Half(sign | match n {
+    \\            0x7F80_0001.. => 0x7E00 | (n >> 13 & 0x3FF) as u16,
+    \\            0x477F_F000.. => 0x7C00,
+    \\            0x3880_0000.. => {
+    \\                let n = n - 0x3800_0000;
+    \\                ((n + 0xFFF + (n >> 13 & 1)) >> 13) as u16
+    \\            }
+    \\            0x3300_0000.. => {
+    \\                let shift = 126 - (n >> 23);
+    \\                let whole = (n & 0x7F_FFFF) | 0x80_0000;
+    \\                let (m, rest, tie) = (whole >> shift, whole & ((1 << shift) - 1), 1 << (shift - 1));
+    \\                (m + (rest > tie || (rest == tie && m & 1 == 1)) as u32) as u16
+    \\            }
+    \\            _ => 0,
+    \\        })
+    \\    }
+    \\}
+    \\
+    \\impl From<Half> for f32 {
+    \\    fn from(x: Half) -> f32 {
+    \\        let (sign, exponent, rest) = ((x.0 as u32 & 0x8000) << 16, x.0 as u32 >> 10 & 31, x.0 as u32 & 0x3FF);
+    \\        if exponent == 0 {
+    \\            return (if sign != 0 { -1.0 } else { 1.0 }) * rest as f32 * 5.9604644775390625e-8;
+    \\        }
+    \\        f32::from_bits(sign | (if exponent == 31 { 0x7F80_0000 } else { (exponent + 112) << 23 }) | rest << 13)
+    \\    }
+    \\}
+    \\
+    \\impl PartialEq for Half {
+    \\    fn eq(&self, other: &Half) -> bool {
+    \\        f32::from(*self) == f32::from(*other)
+    \\    }
+    \\}
+    \\
+    \\impl PartialOrd for Half {
+    \\    fn partial_cmp(&self, other: &Half) -> Option<core::cmp::Ordering> {
+    \\        f32::from(*self).partial_cmp(&f32::from(*other))
+    \\    }
+    \\}
+    \\
+    \\impl core::fmt::Debug for Half {
+    \\    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    \\        core::fmt::Debug::fmt(&f32::from(*self), f)
+    \\    }
+    \\}
+    \\
     \\/// Any type that isn't a trait, for generic functions.
     \\pub unsafe trait Named {
     \\    const SKRY_TYPE: TypeId;
@@ -369,7 +425,7 @@ const skry_crate =
     \\}
     \\
     \\values!(int: bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
-    \\values!(float: f32, f64);
+    \\values!(float: Half, f32, f64);
     \\values!(aggregate: Str);
     \\
     \\unsafe impl Value for () {
@@ -726,7 +782,8 @@ const Gen = struct {
             .void => "()",
             .bool => "bool",
             .int => |i| try g.print("{c}{d}", .{ @as(u8, if (i.signed) 'i' else 'u'), i.bits }),
-            .float => |b| try g.print("f{d}", .{b}),
+            // Rust's own isn't stable
+            .float => |b| if (b == 16) try g.print("{s}::Half", .{g.skryCrate()}) else try g.print("f{d}", .{b}),
             .usize => "usize",
             .isize => "isize",
             .utf8 => "u8",
@@ -1532,7 +1589,7 @@ const Gen = struct {
             .name => unreachable,
             .int => |i| switch (r) {
                 .int => |int| intLiteral(g.a, i, int),
-                .float => g.print("{d}.0", .{i}),
+                .float => if (shared.halfOf(g.u, t, val)) |bits| g.print("{s}::Half(0x{x})", .{ g.skryCrate(), bits }) else g.print("{d}.0", .{i}),
                 .pointer => |p| if (i == 0)
                     (if (p.constant) "::core::ptr::null()" else "::core::ptr::null_mut()")
                 else
@@ -1547,7 +1604,7 @@ const Gen = struct {
             },
             .float => |f| switch (r) {
                 .decl => |x| g.print("{s}({s})", .{ try g.path(x), try g.expr(g.d(x).kind.thin.backing, val) }),
-                else => g.print("{e}", .{f}),
+                else => if (shared.halfOf(g.u, t, val)) |bits| g.print("{s}::Half(0x{x})", .{ g.skryCrate(), bits }) else g.print("{e}", .{f}),
             },
             .bool => |b| if (b) "true" else "false",
             .null => switch (r) {

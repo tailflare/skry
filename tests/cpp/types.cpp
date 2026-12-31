@@ -13,7 +13,11 @@ static_assert(Example::Header{}.order.get() == Example::Order::first && Example:
 static_assert(Example::Header{}.sizes[1].get() == -2);
 static_assert(Example::header.magic.get() == 5 && Example::header.order.get() == Example::Order::second && Example::header.wide.get() == 7);
 
+// A 16-bit float's bits
+static_assert(Example::half.bits == 0xBE00 && Example::Halves{}.color[2].bits == 0x7BFF && Example::Halves{}.big.get().bits == 0x3E00);
+
 int example_use() {
+    if (Example::half != -1.5f || Skry::Half::of(65520).bits != 0x7C00) return 102;
     Example::Half half{};
     half.big.set(3);
     if (half.big.swapped != 3u << 24 || half.little != 0) return 101;

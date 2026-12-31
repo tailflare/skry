@@ -85,7 +85,9 @@ pub fn isAny(u: *const Unit, d: Unit.DeclId) bool {
 pub fn isNamed(u: *const Unit, d: Unit.DeclId) bool {
     const x = u.decl(d);
     return x.generics.len == 0 and x.instance == null and switch (x.kind) {
-        .@"struct", .@"union", .bitfield, .@"enum", .thin, .@"opaque" => !isAny(u, d),
+        .@"struct", .@"union", .bitfield, .@"enum", .@"opaque" => !isAny(u, d),
+        // Zig and C++ have only the float itself
+        .thin => |t| u.resolved(t.backing) != .float,
         else => false,
     };
 }
@@ -570,6 +572,22 @@ pub fn bitsOf(u: *const Unit, d: Unit.DeclId, fields: Fields) ?u128 {
     return got;
 }
 
+/// `val`'s bits, if `t` is an `f16`, for languages without one.
+pub fn halfOf(u: *const Unit, t: Unit.TypeId, val: Unit.Value) ?u16 {
+    return switch (u.resolved(t)) {
+        .float => |bits| if (bits != 16) null else @bitCast(@as(f16, switch (val) {
+            .int => |i| @floatFromInt(i),
+            .float => |f| @floatCast(f),
+            else => return null,
+        })),
+        .decl => |d| switch (u.decl(d).kind) {
+            .thin => |th| halfOf(u, th.backing, val),
+            else => null,
+        },
+        else => null,
+    };
+}
+
 /// `val`, a `t`, as a big-endian file has it, and its size in bits. Null if variants differ.
 pub fn swapped(u: *const Unit, t: Unit.TypeId, val: Unit.Value) ?struct { bits: u16, number: u64 } {
     const bits: u16 = @intCast(u.mem(t, 0).size * 8);
@@ -579,7 +597,11 @@ pub fn swapped(u: *const Unit, t: Unit.TypeId, val: Unit.Value) ?struct { bits: 
                 .int => |i| @floatFromInt(i),
                 else => val.float,
             };
-            break :blk if (width == 32) @as(u32, @bitCast(@as(f32, @floatCast(f)))) else @as(u64, @bitCast(f));
+            break :blk switch (width) {
+                16 => @as(u16, @bitCast(@as(f16, @floatCast(f)))),
+                32 => @as(u32, @bitCast(@as(f32, @floatCast(f)))),
+                else => @as(u64, @bitCast(f)),
+            };
         },
         .decl => |d| switch (u.decl(d).kind) {
             .thin => |th| return swapped(u, th.backing, val),

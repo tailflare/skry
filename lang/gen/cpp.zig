@@ -175,6 +175,23 @@ const skry_header =
     \\using Utf16 = char16_t;
     \\#endif
     \\
+    \\/// A 16-bit float's bits, which read as a float.
+    \\struct Half {
+    \\    uint16_t bits;
+    \\
+    \\    /// The nearest one to `x`.
+    \\    static Half of(float x) {
+    \\        using std::memcpy;
+++ c.half_of ++
+    \\        return { half };
+    \\    }
+    \\
+    \\    operator float() const {
+    \\        using std::memcpy;
+++ c.half_get ++
+    \\    }
+    \\};
+    \\
     \\/// A type's `id`, for generic functions.
     \\template <class T> struct Named;
     \\
@@ -929,7 +946,11 @@ const Gen = struct {
             .void => "void",
             .bool => "bool",
             .int => |i| try g.print("{s}int{d}_t", .{ if (i.signed) "" else "u", i.bits }),
-            .float => |b| if (b == 32) "float" else "double",
+            .float => |b| switch (b) {
+                16 => "::Skry::Half",
+                32 => "float",
+                else => "double",
+            },
             .usize => "size_t",
             .isize => "ptrdiff_t",
             .utf8 => "char",
@@ -1614,6 +1635,7 @@ const Gen = struct {
             if (val == .null) return g.print("{s}{{}}", .{try g.typeId(t)});
             return g.print("{s}{{ {s}, true }}", .{ try g.typeId(t), try g.expr(child, val) });
         }
+        if (shared.halfOf(g.u, t, val)) |bits| return g.print("{s}{{ 0x{x} }}", .{ try g.typeId(t), bits });
         return switch (val) {
             // Only in attributes
             .name => unreachable,

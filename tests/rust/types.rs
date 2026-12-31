@@ -12,6 +12,8 @@ const _: () = assert!(Example::header.magic.get() == 5 && Example::header.order.
 // A type parameter no field uses takes no room
 const _: () = assert!(size_of::<Example::Link<Example::Category, u8>>() == 1);
 
+const _: () = assert!(Example::half.0 == 0xBE00 && Example::halves.big.get().0 == 0x3E00 && Example::tile.0.0 == 0x4200);
+
 pub fn example_use() -> i64 {
     let mut flags = Example::Flags::default();
     flags.set_level(5);
@@ -42,6 +44,8 @@ pub fn example_use() -> i64 {
     let joined = Example::Flags_top | Example::Flags_enabled;
     flags.level() as i64
         + joined.0 as i64
+        + f32::from(Example::half) as i64
+        + skry::Half::from(65520.0).0 as i64
         + flags.job().0 as i64
         + held as i64
         + got

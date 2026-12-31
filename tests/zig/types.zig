@@ -33,6 +33,12 @@ comptime {
     if (half.big.swapped != 3 << 24) @compileError("one field");
 }
 
+// A 16-bit float is Zig's own
+comptime {
+    const h = Example.halves;
+    if (Example.half != -1.5 or h.one != 1 or h.color[2] != 65504 or h.big.get() != 1.5 or h.maybe.get().? != 0.25) @compileError("a half");
+}
+
 // Links to different rows are different types, and say which row
 comptime {
     const To = @FieldType(Example.Item, "category");

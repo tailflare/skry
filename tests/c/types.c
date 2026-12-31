@@ -12,6 +12,7 @@ struct wide_after_byte { char byte; uint64_t wide; };
 _Static_assert(sizeof(Example_Header) == (offsetof(struct wide_after_byte, wide) == 4 ? 44 : 48), "a big-endian struct is as big as another");
 
 int example_use(void) {
+    if (Skry_Half_get(Example_half) != -1.5f || Skry_Half_of(65520).bits != 0x7C00 || Skry_Big_f16_get(Example_halves.big).bits != 0x3E00) return -1;
     Example_Flags flags = 0;
     flags = Example_Flags_set_level(flags, 5);
     Example_Tagged tagged = { Example_Kind_float, { .float_ = 1.0 } };

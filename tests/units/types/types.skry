@@ -95,6 +95,14 @@ type Id: u32;
     count: u16,
     items: [count]Order,
 }
+
+/// 16-bit floats, which not every language has.
+type Tile: f16;
+struct Halves { one: f16 = 1, color: [3]f16 = { 0.5, -2, 65504 }, tile: Tile = 0.1, big: Skry.Big<f16> = 1.5, maybe: ?f16 = 0.25 }
+const halves: Halves = { one: 1, color: { 0.5, -2, 65504 }, tile: 0.1, big: 1.5, maybe: 0.25 };
+const half: f16 = -1.5;
+const tile: Tile = 3;
+
 [BigEndian] union Word { whole: u32, half: u16, bytes: [4]u8 }
 [BigEndian] struct Mode { power: enum: u16 { off, on = 4 }, level: enum { low, high } }
 struct Half { little: u32, [BigEndian] big: u32, written: Skry.Big<i32> }

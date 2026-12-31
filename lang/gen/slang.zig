@@ -280,7 +280,7 @@ const Gen = struct {
                 t = arr.child;
             },
             .decl => |d| if (u.decl(d).kind == .@"struct") if (vector(u, u.decl(d))) |v| {
-                if (is_normalized) return g.fail(where, "only 8 and 16-bit numbers can be `Normalized`", .{});
+                if (is_normalized) return g.fail(where, "only 8 and 16-bit whole numbers can be `Normalized`", .{});
                 return g.print("{s}{d}", .{ v.of, v.len });
             },
             else => {},
@@ -288,13 +288,18 @@ const Gen = struct {
         const of = switch (u.resolved(t)) {
             .int => |i| of: {
                 if (i.bits != 8 and i.bits != 16) {
-                    if (is_normalized) return g.fail(where, "only 8 and 16-bit numbers can be `Normalized`", .{});
+                    if (is_normalized) return g.fail(where, "only 8 and 16-bit whole numbers can be `Normalized`", .{});
                     break :of number(u, t);
                 }
                 if (len == 3) return g.fail(where, "no graphics API reads three {d}-bit numbers, so make it four", .{i.bits});
                 break :of if (is_normalized) "float" else if (i.signed) "int" else "uint";
             },
-            else => if (is_normalized) return g.fail(where, "only 8 and 16-bit numbers can be `Normalized`", .{}) else number(u, t),
+            else => |r| of: {
+                if (is_normalized) return g.fail(where, "only 8 and 16-bit whole numbers can be `Normalized`", .{});
+                if (r != .float or r.float != 16) break :of number(u, t);
+                if (len == 3) return g.fail(where, "no graphics API reads three 16-bit numbers, so make it four", .{});
+                break :of "float";
+            },
         } orelse return g.fail(where, "a vertex can only have numbers of up to 32 bits, or up to four of them", .{});
         if (len < 1 or len > 4) return g.fail(where, "a vertex can only have up to four of a number", .{});
         return if (len == 1) of else g.print("{s}{d}", .{ of, len });
@@ -631,7 +636,9 @@ const tests = struct {
             .{ "[Shader] const s: [5]u32 = { 1, 2, 3, 4, 5 };", "s: a shader's constant" },
             .{ "[VertexInput] struct S { a: f32 }", "S.a: a vertex's field needs a `Semantic`" },
             .{ "[VertexInput] struct S { [Semantic(\"A\")] a: [3]u8 }", "S.a: no graphics API reads three 8-bit numbers" },
-            .{ "[VertexInput] struct S { [Semantic(\"A\"), Normalized] a: [2]f32 }", "S.a: only 8 and 16-bit numbers" },
+            .{ "[VertexInput] struct S { [Semantic(\"A\"), Normalized] a: [2]f32 }", "S.a: only 8 and 16-bit whole numbers" },
+            .{ "[VertexInput] struct S { [Semantic(\"A\")] a: [3]f16 }", "S.a: no graphics API reads three 16-bit numbers" },
+            .{ "[ConstantBuffer] struct S { a: f16 }", "S.a: a shader's number has to be 32 bits" },
             .{ "[VertexInput] struct S { [Semantic(\"A\")] a: [5]f32 }", "S.a: a vertex can only have up to four" },
             .{ "[VertexInput] struct S { [Semantic(\"A\")] a: u64 }", "S.a: a vertex can only have numbers" },
             .{ "[VertexInput, StructuredBuffer] struct S { [Semantic(\"A\")] a: u32 }", "S: S is a vertex" },
