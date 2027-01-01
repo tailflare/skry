@@ -196,3 +196,55 @@ test "a constant's struct has the defaults of what it leaves out, inside others 
     try testing.expectEqual(4, try (try code.get("n")).int());
     try testing.expectEqual(0, try (try code.get("plain")).int());
 }
+
+/// Writes a `Dep`'s id as `its <id>`, and has no `gone`.
+const Its = struct {
+    read_count: usize = 0,
+
+    fn hook(x: *Its) json.Hook {
+        return .{ .context = x, .write = write, .read = read, .after = after };
+    }
+
+    fn isDep(x: Value) bool {
+        return x.kind() == .@"struct" and std.mem.eql(u8, x.unit.decl(x.decl().?).name, "J.Dep");
+    }
+
+    fn write(_: *anyopaque, s: *std.json.Stringify, x: Value) json.WriteError!?Value {
+        if (!isDep(x)) return x;
+        try s.print("\"its {s}\"", .{(try (try x.get("id")).text()).?});
+        return null;
+    }
+
+    fn read(_: *anyopaque, a: std.mem.Allocator, x: Value, j: std.json.Value) json.HookError!bool {
+        if (!isDep(x) or j != .string) return false;
+        if (std.mem.eql(u8, j.string, "its gone")) return error.Gone;
+        try fill.text(a, try x.get("id"), j.string["its ".len..]);
+        return true;
+    }
+
+    fn after(context: *anyopaque, _: Value) json.HookError!void {
+        @as(*Its, @ptrCast(@alignCast(context))).read_count += 1;
+    }
+};
+
+test "a hook reads and writes values its own way, and what's gone is left out of its list" {
+    if (platform == null) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const u = try check(a);
+    const variant = u.variant(platform.?, &.{}).?;
+    const t = typeNamed(&u, "J.Manifest");
+    var its: Its = .{};
+    const hook = its.hook();
+    const tree = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"format\": 1, \"id\": \"a\", \"code\": \"x86\", \"flags\": {}, \"depends\": [\"its b\", \"its gone\", \"its c\"]}", .{});
+    const x = try fill.make(a, &u, variant, t);
+    try json.readHooked(a, x, tree, &hook, null);
+    try testing.expectEqual(1, its.read_count);
+    var out: std.Io.Writer.Allocating = .init(a);
+    var s: std.json.Stringify = .{ .writer = &out.writer };
+    try json.writeHooked(&s, try x.get("depends"), &hook);
+    try testing.expectEqualStrings("[\"its b\",\"its c\"]", out.written());
+    // Nothing around it can be left out
+    try testing.expectError(error.Gone, json.readHooked(a, try fill.make(a, &u, variant, typeNamed(&u, "J.Dep")), .{ .string = "its gone" }, &hook, null));
+}

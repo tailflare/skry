@@ -22,6 +22,25 @@ pub const Problem = struct {
     line: u64 = 0,
 };
 
+/// Reads and writes some values its own way, like ids that mean nothing elsewhere.
+pub const Hook = struct {
+    context: *anyopaque,
+
+    /// Writes `x` and returns null, or returns what to write instead, which can be `x`.
+    write: *const fn (context: *anyopaque, s: *Stringify, x: Value) WriteError!?Value,
+
+    /// Reads `x` and returns true, or returns false to read it as usual.
+    read: *const fn (context: *anyopaque, a: Allocator, x: Value, j: std.json.Value) HookError!bool,
+
+    /// Called after each struct is read.
+    after: *const fn (context: *anyopaque, x: Value) HookError!void,
+};
+
+pub const HookError = Error || error{
+    /// What it stands for isn't here. Leaves out the list item or optional struct it's in, if any.
+    Gone,
+};
+
 /// Reads JSON into a new `t`. Use an arena for `a`.
 pub fn read(a: Allocator, u: *const Unit, variant: usize, t: Unit.TypeId, text: []const u8, problem: ?*Problem) Error!Value {
     const x = try fill.make(a, u, variant, t);
@@ -42,11 +61,7 @@ pub fn readInto(a: Allocator, x: Value, text: []const u8, problem: ?*Problem) Er
             return error.Syntax;
         },
     };
-    var r: Reader = .{ .a = a };
-    r.value(x, tree) catch |err| {
-        if (problem) |p| p.* = .{ .path = r.path.items };
-        return err;
-    };
+    return readWith(.{ .a = a }, x, tree, problem);
 }
 
 /// Like `readInto`, from parsed JSON.
@@ -59,7 +74,20 @@ pub fn readKnown(a: Allocator, x: Value, j: std.json.Value, problem: ?*Problem) 
     return readWith(.{ .a = a, .ignores_unknown = true }, x, j, problem);
 }
 
+/// Like `readKnown`, with `hook`.
+pub fn readHooked(a: Allocator, x: Value, j: std.json.Value, hook: *const Hook, problem: ?*Problem) HookError!void {
+    return readAny(.{ .a = a, .ignores_unknown = true, .hook = hook }, x, j, problem);
+}
+
 fn readWith(reader: Reader, x: Value, j: std.json.Value, problem: ?*Problem) Error!void {
+    return readAny(reader, x, j, problem) catch |err| switch (err) {
+        // Only from a hook
+        error.Gone => unreachable,
+        else => |e| e,
+    };
+}
+
+fn readAny(reader: Reader, x: Value, j: std.json.Value, problem: ?*Problem) HookError!void {
     var r = reader;
     r.value(x, j) catch |err| {
         if (problem) |p| p.* = .{ .path = r.path.items };
@@ -73,10 +101,13 @@ const Reader = struct {
     /// Whether fields a struct doesn't have are fine.
     ignores_unknown: bool = false,
 
+    hook: ?*const Hook = null,
+
     /// The path being read, left as it was on failure.
     path: std.ArrayList(u8) = .empty,
 
-    fn value(r: *Reader, x: Value, j: std.json.Value) Error!void {
+    fn value(r: *Reader, x: Value, j: std.json.Value) HookError!void {
+        if (r.hook) |h| if (try h.read(h.context, r.a, x, j)) return;
         switch (x.kind()) {
             .void => if (j != .null) return error.WrongKind,
             .bool => try x.setBool(switch (j) {
@@ -99,7 +130,15 @@ const Reader = struct {
                 .null => try fill.fill(r.a, x, .null),
                 else => return error.WrongKind,
             },
-            .optional => if (j == .null) try x.setNone() else try r.value(try x.setSome(), j),
+            .optional => if (j == .null) try x.setNone() else {
+                const y = try x.setSome();
+                const before = r.path.items.len;
+                r.value(y, j) catch |err| {
+                    if (err != error.Gone or y.kind() != .@"struct") return err;
+                    r.path.shrinkRetainingCapacity(before);
+                    try x.setNone();
+                };
+            },
             .thin => try r.value(try x.inner(), j),
             .array => {
                 const arr = x.unit.resolved(x.type).array;
@@ -113,7 +152,7 @@ const Reader = struct {
                 const list = try array(j);
                 const mem = try fill.items(r.a, x, x.unit.resolved(x.type).slice.child, list.len);
                 try x.setSlice(@intFromPtr(mem), list.len);
-                try r.elements(x, list);
+                try x.setSlice(@intFromPtr(mem), try r.items(x, list));
             },
             .pointer => {
                 const p = x.unit.resolved(x.type).pointer;
@@ -131,6 +170,7 @@ const Reader = struct {
                 const obj = try object(j);
                 var used: usize = 0;
                 try r.members(x, obj, &used);
+                if (r.hook) |h| try h.after(h.context, x);
                 if (used != obj.count() and !r.ignores_unknown) {
                     for (obj.keys()) |k| if (try field(x, k) == null) {
                         try r.enter(".{s}", .{k});
@@ -171,7 +211,7 @@ const Reader = struct {
     }
 
     /// Reads any struct. A type that isn't here only keeps its name.
-    fn any(r: *Reader, x: Value, obj: std.json.ObjectMap) Error!void {
+    fn any(r: *Reader, x: Value, obj: std.json.ObjectMap) HookError!void {
         const name = switch (obj.get("type") orelse return error.Required) {
             .string => |s| s,
             else => return error.WrongKind,
@@ -185,7 +225,7 @@ const Reader = struct {
     }
 
     /// Reads base64 into byte slice `x`.
-    fn bytes(r: *Reader, x: Value, text: []const u8) Error!void {
+    fn bytes(r: *Reader, x: Value, text: []const u8) HookError!void {
         const decoder = std.base64.standard.Decoder;
         const n = decoder.calcSizeForSlice(text) catch return error.WrongKind;
         const mem = try r.a.alloc(u8, n);
@@ -193,7 +233,7 @@ const Reader = struct {
         try x.setSlice(@intFromPtr(mem.ptr), n);
     }
 
-    fn members(r: *Reader, x: Value, obj: std.json.ObjectMap, used: *usize) Error!void {
+    fn members(r: *Reader, x: Value, obj: std.json.ObjectMap, used: *usize) HookError!void {
         if (try x.base()) |b| if (b.kind() == .@"struct") try r.members(b, obj, used);
         for (try x.fields(), 0..) |f, i| {
             if (!f.only.contains(x.variant)) continue;
@@ -212,13 +252,31 @@ const Reader = struct {
         }
     }
 
-    fn elements(r: *Reader, x: Value, list: []const std.json.Value) Error!void {
+    fn elements(r: *Reader, x: Value, list: []const std.json.Value) HookError!void {
         for (list, 0..) |j, i| {
             const before = r.path.items.len;
             try r.enter("[{d}]", .{i});
             try r.value(try x.element(i), j);
             r.path.shrinkRetainingCapacity(before);
         }
+    }
+
+    /// Like `elements`, without those that are gone. Returns how many are left.
+    fn items(r: *Reader, x: Value, list: []const std.json.Value) HookError!usize {
+        var n: usize = 0;
+        for (list, 0..) |j, i| {
+            const before = r.path.items.len;
+            try r.enter("[{d}]", .{i});
+            const to = try x.element(n);
+            if (r.value(to, j)) {
+                n += 1;
+            } else |err| {
+                if (err != error.Gone) return err;
+                @memset(to.ptr[0..@intCast(to.size())], 0);
+            }
+            r.path.shrinkRetainingCapacity(before);
+        }
+        return n;
     }
 
     fn enter(r: *Reader, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
@@ -265,10 +323,16 @@ pub const WriteError = std.Io.Writer.Error || Value.Error;
 /// Writes `x` as JSON. Empty optionals are left out, unless their default isn't empty.
 pub fn write(w: *std.Io.Writer, x: Value, options: Stringify.Options) WriteError!void {
     var s: Stringify = .{ .writer = w, .options = options };
-    try put(&s, x);
+    try put(&s, x, null);
 }
 
-fn put(s: *Stringify, x: Value) WriteError!void {
+/// Like `write`, into `s` with `hook`.
+pub fn writeHooked(s: *Stringify, x: Value, hook: *const Hook) WriteError!void {
+    return put(s, x, hook);
+}
+
+fn put(s: *Stringify, given: Value, hook: ?*const Hook) WriteError!void {
+    const x = if (hook) |h| try h.write(h.context, s, given) orelse return else given;
     switch (x.kind()) {
         .void => try s.write(null),
         .bool => try s.write(try x.boolean()),
@@ -290,22 +354,22 @@ fn put(s: *Stringify, x: Value) WriteError!void {
             try s.writer.writeByte('"');
             s.endWriteRaw();
         } else try s.write(null),
-        .optional => if (try x.some()) |v| try put(s, v) else try s.write(null),
-        .thin => try put(s, try x.inner()),
+        .optional => if (try x.some()) |v| try put(s, v, hook) else try s.write(null),
+        .thin => try put(s, try x.inner(), hook),
         .array, .slice => {
             if (isBytes(x)) return putBytes(s, x);
             try s.beginArray();
-            for (0..@intCast(try x.len())) |i| try put(s, try x.element(i));
+            for (0..@intCast(try x.len())) |i| try put(s, try x.element(i), hook);
             try s.endArray();
         },
         .pointer => if (try x.deref()) |v| {
             if (x.unit.resolved(x.type).pointer.many) return error.WrongKind;
-            try put(s, v);
+            try put(s, v, hook);
         } else try s.write(null),
         .@"struct" => {
             if (isBlob(x)) return putBytes(s, try x.get("bytes"));
             try s.beginObject();
-            try members(s, x);
+            try members(s, x, hook);
             try s.endObject();
         },
         .any => if (try x.heldName()) |name| {
@@ -314,7 +378,7 @@ fn put(s: *Stringify, x: Value) WriteError!void {
             try s.write(name);
             if (try x.held()) |v| {
                 try s.objectField("value");
-                try put(s, v);
+                try put(s, v, hook);
             }
             try s.endObject();
         } else try s.write(null),
@@ -335,7 +399,7 @@ fn put(s: *Stringify, x: Value) WriteError!void {
             if ((try x.fields())[i].type == null) return s.write(name);
             try s.beginObject();
             try s.objectField(name);
-            try put(s, try x.field(i));
+            try put(s, try x.field(i), hook);
             try s.endObject();
         },
         .error_union, .function, .@"opaque", .trait => return error.WrongKind,
@@ -380,8 +444,8 @@ fn putBytes(s: *Stringify, x: Value) WriteError!void {
     s.endWriteRaw();
 }
 
-fn members(s: *Stringify, x: Value) WriteError!void {
-    if (try x.base()) |b| if (b.kind() == .@"struct") try members(s, b);
+fn members(s: *Stringify, x: Value, hook: ?*const Hook) WriteError!void {
+    if (try x.base()) |b| if (b.kind() == .@"struct") try members(s, b, hook);
     for (try x.fields(), 0..) |f, i| {
         if (!f.only.contains(x.variant)) continue;
         if (f.type == null) continue;
@@ -390,6 +454,6 @@ fn members(s: *Stringify, x: Value) WriteError!void {
             if (f.default == null or f.default.? == .null) continue;
         }
         try s.objectField(f.name);
-        try put(s, v);
+        try put(s, v, hook);
     }
 }
