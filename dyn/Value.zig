@@ -316,7 +316,7 @@ pub fn field(x: Value, i: u32) Error!Value {
         const at_ = (try x.fieldIndex(sibling)) orelse return error.Missing;
         const n = try (try x.field(at_)).int();
         out.count = std.math.cast(u64, n) orelse return error.OutOfRange;
-    };
+    }
     return out;
 }
 

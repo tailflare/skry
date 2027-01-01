@@ -139,7 +139,7 @@ const Gen = struct {
             .@"struct" => {
                 for (std.enums.values(Buffer)) |buffer| if (marked(u, x, buffer)) {
                     _ = try g.structIn(d, buffer, x.name);
-                };
+                }
                 if (isVertex(u, x)) try g.vertexIn(d);
             },
             .@"enum" => if (u.attribute(x.attributes, "Skry.Shader") != null) try g.enumIn(d, x.name),
@@ -183,7 +183,7 @@ const Gen = struct {
                         const alignment = if (buffer == .constant) 16 else vectorAlignment(row.array.len);
                         if ((row.array.len * 4) % alignment != 0) return g.fail(where, "its rows are {d} bytes, but have to be {d} in a {t} buffer", .{ row.array.len * 4, std.mem.alignForward(u64, row.array.len * 4, alignment), buffer });
                         return .{ .text = try g.print("row_major {s}{d}x{d}", .{ n, arr.len, row.array.len }), .alignment = alignment, .size = arr.len * row.array.len * 4 };
-                    };
+                    }
                 }
                 var item = try g.place(arr.child, buffer, where);
                 if (buffer == .constant) item.alignment = 16;

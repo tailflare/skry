@@ -89,7 +89,7 @@ fn exported(c: *Checker, d: Unit.Decl, a: Unit.Attribute) Error!?Unit.Export {
     if (a.args.len > 1) for (a.args) |arg| if (arg.when == null) {
         try c.fail(a.source.file, a.source.at, "name each library's platform, like Export(windows: \"a.dll\", linux: \"liba.so\")", .{});
         return null;
-    };
+    }
     const names = try c.a.alloc(Unit.Export.Name, a.args.len);
     const short = d.name[if (std.mem.lastIndexOfScalar(u8, d.name, '.')) |dot| dot + 1 else 0..];
     for (a.args, names) |arg, *n| {

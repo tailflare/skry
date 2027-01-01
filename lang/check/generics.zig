@@ -250,7 +250,7 @@ pub fn made(c: *Checker, id: Unit.DeclId, args: []const Unit.Instance.Arg, file:
     var open = false;
     for (args) |arg| if (arg == .type) {
         open = open or c.mentionsParam(arg.type);
-    };
+    }
     var full: std.Io.Writer.Allocating = .init(c.a);
     spellInstance(c, &full.writer, c.decls.items[@backingInt(id)].name, args) catch return error.OutOfMemory;
     const generic = c.pending.items[@backingInt(id)];

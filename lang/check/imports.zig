@@ -102,7 +102,7 @@ pub fn Copy(comptime Target: type) type {
                 @memset(words, 0);
                 for (c.variants, 0..) |from, i| if (from != null and v.contains(from.?)) {
                     words[i / 64] |= @as(u64, 1) << @intCast(i % 64);
-                };
+                }
                 return .{ .words = words, .written = v.written };
             }
             if (T == []const ?Unit.Layout) {
@@ -193,7 +193,7 @@ const Chosen = struct {
         for (libraries, keys, 0..) |l, k, li| for (l.unit.decls, k.decls, 0..) |d, key, i| {
             const got = try out.decls.getOrPut(a, key);
             if (!got.found_existing or l.unit.files[d.source.file].library == null) got.value_ptr.* = .{ .library = @intCast(li), .decl = @intCast(i) };
-        };
+        }
         for (libraries, keys, 0..) |l, k, li| for (l.unit.decls, k.decls, 0..) |d, key, i| {
             const at = out.decls.getPtr(key).?;
             const u = libraries[at.library].unit;
@@ -207,7 +207,7 @@ const Chosen = struct {
             if (!is_owners and d.visibility == .public) if (indexIn(libraries, libraryName(l.unit, l.name, d.source.file))) |owner| {
                 try out.conflict(a, @intCast(li), owner, &.{try std.fmt.allocPrint(a, "`{s}` is gone", .{d.name})});
                 continue;
-            };
+            }
             if (x.hash == d.hash) continue;
             out.mixed = true;
             const changes = try compat.compareDecl(a, l.unit, i, u, at.decl);
@@ -217,7 +217,7 @@ const Chosen = struct {
                 continue;
             }
             try out.conflict(a, @intCast(li), at.library, changes.breaks);
-        };
+        }
         return out;
     }
 
@@ -225,7 +225,7 @@ const Chosen = struct {
         for (c.conflicts.items) |*x| if (x.library == library and x.with == with) {
             x.breaks = try std.mem.concat(a, []const u8, &.{ x.breaks, breaks });
             return;
-        };
+        }
         try c.conflicts.append(a, .{ .library = library, .with = with, .breaks = try a.dupe([]const u8, breaks) });
     }
 };
@@ -372,7 +372,7 @@ pub fn fill(c: *Checker, im: *const Imports) Error!void {
         const tags = try a.dupe(Unit.Tag, set.tags);
         for (tags, from.tags) |*tag, given| tag.attributes = try copies[t.library].value([]const Unit.Attribute, given.attributes);
         set.tags = tags;
-    };
+    }
     c.targets = sets;
 }
 
@@ -386,7 +386,7 @@ pub fn renew(c: *Checker, im: *const Imports) Error!void {
     try hash.fill(c.a, &unit, decls, 0);
     for (decls, was) |*d, h| if (d.hash != h) {
         d.layout = &.{};
-    };
+    }
 }
 
 fn among(names: []const []const u8, name: []const u8) bool {

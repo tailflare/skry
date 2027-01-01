@@ -113,7 +113,7 @@ fn byProp(_: ?*anyopaque, name: [*:0]const u8, where: *const Located.Prop, slot:
         if (comptime std.mem.eql(u8, n, "scale")) check(std.mem.eql(u8, std.mem.span(name), "Located.Thing.scale_place"), @src());
         slot.* = @intFromPtr(&@field(places, n));
         return slot.*;
-    };
+    }
     slot.* = 1;
     return 0;
 }

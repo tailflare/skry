@@ -1861,7 +1861,7 @@ test "half typed text is refused, not crashed on" {
                 error.CheckFailed => try testing.expect(diagnostics.items.len > 0),
                 else => return err,
             };
-        };
+        }
         at = end;
     }
 }

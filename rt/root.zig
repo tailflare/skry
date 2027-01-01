@@ -224,7 +224,7 @@ pub const Runtime = struct {
                     const at = lang.location(f.source, d.at);
                     try rt.problems.print(rt.gpa, "{s}:{d}:{d}: {s}\n", .{ f.path, at.line, at.column, d.message });
                 }
-            };
+            }
             return err;
         };
         const names = try a.alloc([]const u8, tags.len);
@@ -264,7 +264,7 @@ pub const Unit = struct {
         for (rt.units.items, 0..) |x, i| if (x == u) {
             _ = rt.units.orderedRemove(i);
             break;
-        };
+        }
         var arena = u.arena;
         rt.gpa.destroy(u);
         arena.deinit();

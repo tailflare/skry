@@ -64,8 +64,8 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
             if (g.guarded(d)) try w.print("#ifndef SKRY_OBJECT_{s}\n#define SKRY_OBJECT_{s}\n", .{ n, n });
             try w.print("struct {s} {{\n    void *self;\n    const struct {s}_Table *table;\n}};\n", .{ n, n });
             if (g.guarded(d)) try w.writeAll("#endif\n");
-        };
-    };
+        }
+    }
     try w.writeAll("\n");
     for (0..u.decls.len) |i| try g.emit(id(i));
     // After every type, as they're measured
@@ -530,7 +530,7 @@ const Gen = struct {
         for (g.u.targets, g.u.variants[g.v].tags, 0..) |set, t, i| if ((rel >> @intCast(i)) & 1 != 0) {
             try out.append(g.a, '_');
             try appendIdent(g.a, &out, set.tags[t].name);
-        };
+        }
         return out.items;
     }
 
@@ -861,7 +861,7 @@ const Gen = struct {
         for (0..g.u.variants.len) |v| if (x.only.contains(v)) {
             g.v = v;
             try g.needs(d);
-        };
+        }
         try shared.perVariant(g, d, declOn);
     }
 
@@ -1335,7 +1335,7 @@ const Gen = struct {
             const sig = g.decl(f).kind.function.signature;
             try w.print("typedef {s};\n", .{try g.function(sig, try std.fmt.allocPrint(g.a, "({s}*{s}_fn)", .{ shared.cConvention(sig.convention), try g.name(f) }), false, null, null)});
             count += 1;
-        };
+        }
         try w.print("typedef struct {s} {{\n", .{n});
         for (t.functions) |f| if (g.decl(f).only.contains(v)) try w.print("    {s}_fn {s};\n", .{ try g.name(f), try g.member(g.lastName(f)) });
         if (count == 0) try w.writeAll("    uint8_t _none;\n");
@@ -1359,7 +1359,7 @@ const Gen = struct {
                 var passed: std.ArrayList(u8) = .empty;
                 for (names) |each| try passed.print(g.a, "{s}, ", .{sc.use(each)});
                 try loads.print(g.a, "    {s}->{s} = ({s}_fn)(uintptr_t){s}({s}{s});\n", .{ sc.use(self), try g.member(short), try g.name(f), try g.name(t.loader), passed.items, try quoted(g.a, short) });
-            };
+            }
             try w.print("static inline void {s}_load({s} *{s}{s}) {{\n{s}{s}}}\n", .{ n, n, self, params.items, try g.discards(sc), loads.items });
         }
         for (t.functions) |f| if (g.decl(f).only.contains(v)) {
@@ -1378,7 +1378,7 @@ const Gen = struct {
             try w.print("static inline {s} {{\n    if (!self->{s}) {s}\n    {s}self->{s}({s});\n}}\n", .{
                 try g.function(plain(sig), fname, true, try std.fmt.allocPrint(g.a, "const {s} *self", .{n}), names), field, try g.missing(f, sig.ret), g.returns(sig.ret), field, try shared.args(g.a, g.scope, names),
             });
-        };
+        }
         return out.written();
     }
 
@@ -1633,7 +1633,7 @@ const Gen = struct {
                     try w.print("/* NULL if it's another. */\nstatic inline {s} {{ return u->tag == {s}_{s} ? &u->{s} : NULL; }}\n", .{
                         got, try g.name(g.resolved(b).decl), f.name, try g.member(f.name),
                     });
-                };
+                }
             },
             else => unreachable,
         }
@@ -1656,7 +1656,7 @@ const Gen = struct {
             if (shared.counted(g.u, f) != null) continue;
             const m = try g.member(f.name);
             try w.print("SKRY_ASSERT(offsetof({s}, {s}) == {d}, \"{s}.{s}'s offset\");\n", .{ n, m, pl.offset, n, m });
-        };
+        }
         return out.written();
     }
 

@@ -819,7 +819,7 @@ const Gen = struct {
                 try g.scope.reserve(try g.print("as{s}", .{p}));
             }
             if (x.kind == .trait) for (x.kind.trait.functions) |m| try g.scope.reserve(m.name);
-        };
+        }
     }
 
     /// Declares a parameter and gives its name.
@@ -867,7 +867,7 @@ const Gen = struct {
         for (0..g.u.decls.len) |i| try tops.put(g.a, (try g.parts(@fromBackingInt(@intCast(i))))[0], {});
         for (0..g.u.decls.len) |i| for ((try g.parts(@fromBackingInt(@intCast(i))))[1..]) |p| {
             if (tops.contains(p)) try g.hidden_tops.put(g.a, p, {});
-        };
+        }
     }
 
     /// The parts of its path. An instance uses its generic's.
@@ -1258,7 +1258,7 @@ const Gen = struct {
             const text = try g.body(@fromBackingInt(@intCast(at)), l, v);
             if (std.mem.indexOf(u8, text, "_pad") != null or std.mem.indexOf(u8, text, " align(") != null)
                 return g.unsupported("Zig writes a generic only where its instances are laid out as their fields say");
-        };
+        }
         const sc = try g.enter();
         defer g.leave(sc);
         // A trait object's functions use these, so parameters can't
@@ -1304,7 +1304,7 @@ const Gen = struct {
                 for (0..g.u.variants.len) |v| if (x.only.contains(v)) {
                     first = first orelse v;
                     for (t.functions) |m| if (!m.only.contains(v)) return g.unsupported("Zig doesn't write a generic trait whose functions differ between variants");
-                };
+                }
                 try text.appendSlice(g.a, try g.object(d, first orelse return g.unsupported("a generic trait on no variant")));
             },
             else => return g.unsupported("Zig writes generic structs, unions and object traits only"),
@@ -1335,7 +1335,7 @@ const Gen = struct {
         var out: std.ArrayList(u8) = .empty;
         for (g.u.decls, 0..) |x, i| if (x.instance) |inst| if (!inst.open) {
             try out.appendSlice(g.a, try g.checksOf(@fromBackingInt(@intCast(i))));
-        };
+        }
         return out.items;
     }
 
@@ -1358,7 +1358,7 @@ const Gen = struct {
             for (Unit.Platform.all) |q| if (!done.contains(q) and std.mem.eql(u8, try g.tagsOn(set, q), text)) {
                 done.insert(q);
                 try out.print(g.a, " .{t},", .{q});
-            };
+            }
             out.items.len -= 1;
             try out.print(g.a, " => {s},\n", .{text});
         }
@@ -1442,7 +1442,7 @@ const Gen = struct {
                 if (level == 0) {
                     try out.print(g.a, " .{t},", .{Unit.Platform.all[j]});
                 } else try out.print(g.a, " .{s},", .{try g.id(g.u.targets[sets[level - 1]].tags[j].name)});
-            };
+            }
             out.items.len -= 1;
             try out.print(g.a, " => {s},\n", .{try shared.indentRest(g.a, text, 4)});
         }
@@ -1505,7 +1505,7 @@ const Gen = struct {
                 if (c.base) |b| most = g.u.mem(b, v).alignment;
                 for (lay.fields) |pl| if (shared.counted(g.u, c.fields[pl.field]) == null) {
                     most = @max(most, pl.alignment);
-                };
+                }
                 // Raise the alignment through the first field
                 var raise: ?u64 = if (lay.alignment > most) lay.alignment else null;
                 if (c.base) |b| {
@@ -1671,7 +1671,7 @@ const Gen = struct {
             first.value_ptr.* = m.name;
             try g.memberDocs(&out, m.doc);
             try out.print(g.a, "    {s} = {d},\n", .{ try g.id(m.name), m.value });
-        };
+        }
         const count = firsts.count();
         if (int.bits >= 64 or count < (@as(u64, 1) << @intCast(int.bits))) try out.appendSlice(g.a, "    _,\n");
         try out.appendSlice(g.a, aliases.items);
@@ -1686,7 +1686,7 @@ const Gen = struct {
                 try names.print(g.a, "{s}, ", .{try g.id(m.name)});
                 if (first.ptr == m.name.ptr) try cases.print(g.a, "            .{s} => error.{s},\n", .{ try g.id(m.name), try g.id(m.name) });
                 try codes.print(g.a, "            error.{s} => .{s},\n", .{ try g.id(m.name), try g.id(first) });
-            };
+            }
             try out.print(g.a,
                 \\
                 \\    pub const Error = error{{ {s}Unexpected }};
@@ -1764,7 +1764,7 @@ const Gen = struct {
                 if (seen.contains(p)) continue;
                 seen.insert(p);
                 try out.print(g.a, " .{t},", .{p});
-            };
+            }
             out.items.len -= 1;
             try out.print(g.a, " => {{\n{s}    }},\n", .{try shared.indent(g.a, text, 8)});
         }
@@ -1801,7 +1801,7 @@ const Gen = struct {
             const f = fields[pl.field];
             if (shared.counted(g.u, f) != null) continue;
             try offsets.print(g.a, ".{{ \"{f}\", {d} }}, ", .{ std.zig.fmtString(f.name), pl.offset });
-        };
+        }
         if (g.isTagged(d) and g.unionHasPayload(d)) try offsets.print(g.a, ".{{ \"payload\", {d} }}, ", .{lay.payload});
         if (offsets.items.len > 0) offsets.items.len -= 2;
         try out.print(g.a, "skry.laidOut({s}, {d}, {d}, &.{{{s}}});\n", .{ try g.path(d), lay.size, lay.alignment, if (offsets.items.len > 0) try g.print(" {s} ", .{offsets.items}) else "" });
@@ -2348,7 +2348,7 @@ const Gen = struct {
             try stubs.print(g.a, "        fn {s}({s}) callconv({s}) {s} {{\n            {s}\n        }}\n", .{
                 field, unnamed.items, convention(sig.convention), try g.typeText(sig.ret), try g.missing(f, sig.ret),
             });
-        };
+        }
         // Nothing to load, so the arguments are unused
         const unused = try shared.indent(g.a, try g.discards(sc), 8);
         g.leave(sc);
@@ -2522,7 +2522,7 @@ const Gen = struct {
             try out.print(g.a, "\n            fn @\"impl.{s}\"({s}{s}{s}) callconv({s}) {s} {{\n{s}                return {s};\n            }}\n", .{
                 m.name, if (m.static) "" else "self: ?*anyopaque", comma, ps.declared, convention(sig.convention), ret, left_out, if (m.asked != null) call else if (sig.result == null) try g.fromIdiom(sig.ret, call) else try g.print("skry.put({s}, {s}, {s})", .{ ret, try g.id(sig.params[sig.params.len - 1].name), call }),
             });
-        };
+        }
         try out.appendSlice(g.a, "        };\n    }\n");
         const named = g.decl(d).name;
         if (std.mem.eql(u8, named, "Skry.Promise")) try out.appendSlice(g.a, promise_makers) else if (std.mem.eql(u8, named, "Skry.Done")) try out.appendSlice(g.a, done_makers);

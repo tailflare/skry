@@ -310,7 +310,7 @@ pub fn settleOwed(o: *Owner) void {
                 // Hold it while settling, as its resolver could let go
                 _ = x.refs.fetchAdd(1, .acq_rel);
                 break :blk x;
-            };
+            }
             return;
         };
         f.settle(.gone, null);

@@ -77,7 +77,7 @@ pub fn fill(a: Allocator, x: Value, val: Unit.Value) Error!void {
             if (x.kind() == .@"struct") for (try x.fields(), 0..) |f, i| {
                 const d = f.default orelse continue;
                 if (f.only.contains(x.variant)) try fill(a, try x.field(@intCast(i)), d);
-            };
+            }
             for (fs) |f| try fill(a, try x.get(f.name), f.value);
         },
         .items => |list| switch (x.kind()) {

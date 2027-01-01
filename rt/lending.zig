@@ -99,7 +99,7 @@ fn take(l: *Lending, e: *Entry) void {
         for (l.entries.items, 0..) |x, i| if (x == e) {
             _ = l.entries.orderedRemove(i);
             break;
-        };
+        }
     }
     _ = l.moved.fetchAdd(1, .release);
     e.unref();

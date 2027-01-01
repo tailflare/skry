@@ -119,7 +119,7 @@ const Copier = struct {
         if (!seen and !plain(c.unit, t)) for (0..@as(usize, @intCast(n))) |i| {
             const off: usize = @intCast(i * m.size);
             try c.work.append(c.gpa, .{ .to = @as([*]u8, @ptrFromInt(@as(usize, @intCast(to)))) + off, .from = one.ptr + off, .type = t, .count = null });
-        };
+        }
         return to;
     }
 

@@ -34,7 +34,7 @@ pub fn lower(c: *Checker, file: u32, scope: Scope, attrs: []const Ast.Attribute,
         if (seen_only) try c.fail(file, a.at, "Only is on it twice", .{});
         seen_only = true;
         out.only = try targets.both(c, out.only, try only(c, file, a));
-    };
+    }
     var list: std.ArrayList(Unit.Attribute) = .empty;
     for (attrs) |a| {
         if (isSkrys(a, "Only")) continue;
@@ -57,7 +57,7 @@ pub fn lower(c: *Checker, file: u32, scope: Scope, attrs: []const Ast.Attribute,
         for (list.items) |o| if (o.decl == lowered.decl) {
             try c.fail(file, a.at, "{s} is on it twice", .{c.decls.items[@backingInt(o.decl)].name});
             break;
-        };
+        }
         try list.append(c.a, lowered);
     }
     out.list = list.items;
@@ -136,7 +136,7 @@ pub fn use(c: *Checker, file: u32, scope: Scope, a: Ast.Attribute, where: Use) E
         for (args.items) |o| if (o.field == field and overlap(o.when, when)) {
             try c.fail(file, arg.at, "{s} is given twice for the same platform or tag", .{f.name});
             break;
-        };
+        }
         const value = try valueOf(c, file, scope, &.{arg.value}, f.type.?, decl.form(field), id);
         if (value == .null and c.resolved(f.type.?) != .optional) whole = false;
         try args.append(c.a, .{ .field = field, .when = when, .value = value });
@@ -240,7 +240,7 @@ fn on(c: *Checker, file: u32, scope: Scope, a: Ast.Attribute, out: *Lowered) Err
         if (path.len == 1) if (std.meta.stringToEnum(Unit.Place, path[0])) |place| {
             out.on.insert(place);
             continue;
-        };
+        }
         const id = try c.lookupAttributeQuietly(file, scope, arg.at, path) orelse {
             try c.fail(file, arg.at, "On can't be {s}, only something like struct or field, or another attribute", .{try std.mem.join(c.a, ".", path)});
             continue;

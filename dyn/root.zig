@@ -133,7 +133,7 @@ pub const Closure = struct {
         var scratch = plan.args.len * @sizeOf(usize) + plan.ret_size + 16;
         for (plan.args) |arg| if (arg == .value) {
             scratch = std.mem.alignForward(usize, scratch, 16) + argSize(arg.value);
-        };
+        }
         c.* = .{ .scratch = std.mem.alignForward(usize, scratch, 16), .plan = plan, .handler = handler, .data = data, .code = 0 };
         c.code = try stubs.make(a, @intFromPtr(&c.scratch), @intFromPtr(&native.skry_dyn_entry));
         return c;
@@ -200,7 +200,7 @@ fn dispatch(f: *native.Frame) callconv(.c) void {
             },
             .stack => unreachable,
         }
-    };
+    }
 }
 
 fn word(f: *const native.Frame, at: Plan.Loc) usize {

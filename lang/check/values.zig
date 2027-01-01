@@ -185,7 +185,7 @@ pub fn checkNames(c: *Checker) Error!void {
                     if (d.kind == .@"struct") if (held.base) |b| {
                         in = c.resolved(b).decl;
                         continue;
-                    };
+                    }
                     try c.fail(x.file, x.at, "{s} has no field {s}", .{ d.name, f });
                     continue :next;
                 };

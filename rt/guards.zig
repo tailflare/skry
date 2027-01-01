@@ -78,7 +78,7 @@ pub fn insideOf(o: *const Owner) u32 {
         while (owner) |y| : (owner = y.parent) if (y == o) {
             n += 1;
             break;
-        };
+        }
     }
     return n;
 }
@@ -204,7 +204,7 @@ pub fn make(g: *Guards, kind: Kind, original: [2]usize) Error![2]usize {
     if (g.free.getPtr(kind)) |l| if (l.pop()) |reused| {
         reused.original = original;
         return reused.wrapper.pair();
-    };
+    }
     const u = g.unit;
     const made = try g.gpa.create(Guard);
     errdefer g.gpa.destroy(made);

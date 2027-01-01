@@ -41,12 +41,12 @@ pub fn run(c: *Checker) Error!void {
     for (c.decls.items, c.pending.items, 0..) |d, p, i| if (p.item == .imported) for (d.layout, 0..) |lay, vi| if (lay != null) {
         states[i * n + vi] = .done;
         layouts[i * n + vi] = lay;
-    };
+    }
     for (c.decls.items, c.pending.items, 0..) |*d, p, i| {
         if ((p.item == .imported and d.layout.len > 0) or !l.laidOut(d.*)) continue;
         for (c.variants, 0..) |v, vi| if (d.only.contains(vi)) {
             _ = try l.declMem(@fromBackingInt(@intCast(i)), .{ .v = vi, .platform = v.platform }, d.source);
-        };
+        }
         d.layout = layouts[i * n ..][0..n];
     }
     if (c.diagnostics.items.len > 0) return;
@@ -161,7 +161,7 @@ const Layouter = struct {
                 if (p.contains(when)) return @intCast(@max(arg.value.int, 0));
             }
             return if (rest) |v| @intCast(@max(v.int, 0)) else null;
-        };
+        }
         return null;
     }
 
@@ -316,7 +316,7 @@ const Layouter = struct {
             max_align = if (pack != null and !aligned) @min(bm.alignment, pack.?) else bm.alignment;
         } else {
             ok = false;
-        };
+        }
         const last = lastOn(x.fields[0..declared], p);
         const base_end = end;
         var before: ?Mem = null;
@@ -341,7 +341,7 @@ const Layouter = struct {
                 try l.fail(f.source, "{s} at 0x{x} overlaps {s} at 0x{x}", .{ f.name, off, x.fields[o.field].name, o.offset });
                 ok = false;
                 break;
-            };
+            }
             if (before) |w| {
                 if (fm.size > 0 and off < base_end) {
                     try l.fail(f.source, "{s} at 0x{x} is in {s}'s base, which is 0x{x} long", .{ f.name, off, d.name, base_end });
@@ -371,7 +371,7 @@ const Layouter = struct {
         if (before) |b| if (w.size != b.size) {
             try l.fail(x.fields[declared].source, "what's added to {s} makes it 0x{x} long, not 0x{x}", .{ d.name, w.size, b.size });
             return null;
-        };
+        }
         for (placed.items) |*o| o.alignment = @min(o.alignment, w.alignment);
         std.mem.sort(Unit.Placed, placed.items, {}, byOffset);
         return .{ .size = w.size, .alignment = w.alignment, .fields = placed.items };
@@ -404,7 +404,7 @@ const Layouter = struct {
         if (said) |n| if (size % n != 0) {
             try l.fail(d.source, "its Size, {d}, isn't a multiple of its Align, {d}", .{ size, n });
             return null;
-        };
+        }
         // A size that isn't a multiple of its alignment packs it
         return .{ .size = size, .alignment = fitAlign(alignment, 0, size) };
     }
@@ -416,7 +416,7 @@ const Layouter = struct {
             tag = tm;
         } else {
             ok = false;
-        };
+        }
         const pack = try l.power(d.attributes, l.attrs.pack, p, d.source);
         var placed: std.ArrayList(Unit.Placed) = .empty;
         var size: u64 = 0;
@@ -475,7 +475,7 @@ const Layouter = struct {
                 end = f.offset + f.size;
             }
             lay.gap = lay.size -| end;
-        };
+        }
         return out;
     }
 

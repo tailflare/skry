@@ -108,7 +108,7 @@ const Writer = struct {
         var count: usize = 0;
         for (x.args) |arg| if (arg.value != .items or arg.value.items.len > 0) {
             count = @max(count, arg.field + 1);
-        };
+        }
         if (count == 0) return true;
         try w.put("(");
         for (decl.fields[0..count], 0..) |f, i| {

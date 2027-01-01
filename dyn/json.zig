@@ -135,7 +135,7 @@ const Reader = struct {
                     for (obj.keys()) |k| if (try field(x, k) == null) {
                         try r.enter(".{s}", .{k});
                         return error.Missing;
-                    };
+                    }
                 }
             },
             .bitfield => {

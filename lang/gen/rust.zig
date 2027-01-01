@@ -746,7 +746,7 @@ const Gen = struct {
         try out.appendSlice(g.a, b);
         for (g.u.targets, g.u.variants[g.v].tags, 0..) |set, t, i| if ((rel >> @intCast(i)) & 1 != 0 and i != skip) {
             try out.print(g.a, "_{s}", .{try g.ident(set.tags[t].name)});
-        };
+        }
         return out.items;
     }
 
@@ -1336,7 +1336,7 @@ const Gen = struct {
         var fields: std.ArrayList(u8) = .empty;
         for (c.fields) |f| if (f.default) |val| {
             try fields.print(g.a, "{s}: {s}, ", .{ try g.member(f.name), try g.expr(f.type.?, val) });
-        };
+        }
         if (fields.items.len == 0) return "";
         return g.print("\nimpl Default for {s} {{\n    fn default() -> Self {{\n        Self {{ {s}..unsafe {{ ::core::mem::zeroed() }} }}\n    }}\n}}\n", .{ n, fields.items });
     }
@@ -1359,7 +1359,7 @@ const Gen = struct {
             const f = decl_.kind.@"struct".fields[pl.field];
             if (shared.counted(g.u, f) != null) continue;
             try out.print(g.a, "const _: () = assert!(::core::mem::offset_of!({s}, {s}) == {d}, \"{s}.{s}'s offset\");\n", .{ n, try g.member(f.name), pl.offset, decl_.name, f.name });
-        };
+        }
         return out.items;
     }
 
@@ -1430,7 +1430,7 @@ const Gen = struct {
         for (e.members) |m| if (m.only.contains(v)) {
             try shared.docs(g.a, &out, m.doc, "    ");
             try out.print(g.a, "    pub const {s}: {s} = {s}({s});\n", .{ try g.member(m.name), n, n, try intLiteral(g.a, m.value, int) });
-        };
+        }
         try out.appendSlice(g.a, "}\n");
         return out.items;
     }
@@ -1557,7 +1557,7 @@ const Gen = struct {
                 for (0..g.u.variants.len) |v| if (decl_.only.contains(v)) {
                     first = first orelse v;
                     for (t.functions) |m| if (!m.only.contains(v)) return g.unsupported("Rust doesn't write a generic trait whose functions differ between variants");
-                };
+                }
                 const saved_v = g.v;
                 defer g.v = saved_v;
                 g.v = first orelse return g.unsupported("a generic trait on no variant");
@@ -1578,7 +1578,7 @@ const Gen = struct {
                 if (pl.field < last or pl.alignment < pl.natural) return g.unsupported("Rust writes a generic only where its instances are laid out as their fields say");
                 last = pl.field;
             }
-        };
+        }
         try g.put((try g.place(x)).ns, out.items);
     }
 
@@ -1588,7 +1588,7 @@ const Gen = struct {
         var any = false;
         for (g.u.decls) |x| if (x.instance) |inst| if (!inst.open and x.layout.len > 0) {
             any = true;
-        };
+        }
         if (!any) return;
         const texts = try g.a.alloc(?[]const u8, g.u.variants.len);
         for (texts, 0..) |*t, v| {
@@ -1596,7 +1596,7 @@ const Gen = struct {
             var out: std.ArrayList(u8) = .empty;
             for (g.u.decls, 0..) |x, i| if (x.instance) |inst| if (!inst.open and x.layout.len > 0) {
                 if (try g.asserts(id(i), v)) |text| try out.appendSlice(g.a, text);
-            };
+            }
             t.* = out.items;
         }
         g.v = 0;
@@ -2335,7 +2335,7 @@ const Gen = struct {
         try out.appendSlice(g.a, try g.ident(shared.lastName(g.d(x).name)));
         for (g.u.targets, g.u.variants[g.v].tags, 0..) |set, t, i| if ((rel >> @intCast(i)) & 1 != 0) {
             try out.print(g.a, "_{s}", .{try g.ident(set.tags[t].name)});
-        };
+        }
         return out.items;
     }
 
@@ -2450,7 +2450,7 @@ const Gen = struct {
             try calls.print(g.a, "\n    pub fn {s}(&self{s}{s}){s} {{\n        {s}\n    }}\n", .{
                 field, if (ps.idioms.len > 0) ", " else "", ps.idioms, try g.idiomRet(sig.ret, ""), try std.mem.replaceOwned(u8, g.a, body_, "\n", "\n    "),
             });
-        };
+        }
         return g.print("#[repr(C)]\n#[derive(Clone, Copy)]\npub struct {s} {{\n{s}}}\n\nimpl {s} {{\n    /// Finds every function with the loader.\n    #[allow(unused_variables)]\n    pub unsafe fn load({s}) -> {s} {{\n        {s} {{\n{s}        }}\n    }}\n{s}}}\n", .{
             n, fields.items, n, lead.decls, n, n, loads.items, calls.items,
         });

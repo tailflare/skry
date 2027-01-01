@@ -998,7 +998,7 @@ pub fn find(u: *const @This(), name: []const u8) ?DeclId {
         found = @fromBackingInt(@intCast(i));
         // An attribute can have the same name
         if (d.kind != .attribute) break;
-    };
+    }
     return found;
 }
 
@@ -1045,7 +1045,7 @@ pub fn memberOf(u: *const @This(), of: DeclId, name: []const u8) ?DeclId {
         if (d.owner == null or d.owner.? != t or !std.mem.endsWith(u8, d.name, name)) continue;
         const id: DeclId = @fromBackingInt(@intCast(i));
         if (d.name.len == u.decl(t).name.len + 1 + name.len and u.isMember(id)) return id;
-    };
+    }
     return null;
 }
 

@@ -82,7 +82,7 @@ fn alloc(ctx: *anyopaque, len: usize, a: Alignment, from: usize) ?[*]u8 {
             p.spares[n] = s.next;
             p.spare_bytes -= sizeAt(n);
             return @ptrCast(s);
-        };
+        }
     }
     const made = if (i) |n| p.gpa.rawAlloc(sizeAt(n), alignment, from) else p.gpa.rawAlloc(len, a, from);
     if (made == null) p.back();

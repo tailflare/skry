@@ -426,7 +426,7 @@ const Parser = struct {
             try generics.append(p.arena, .{ .at = at, .name = t, .can_be = can_be });
             if (p.eat(.r_angle)) break;
             _ = try p.expect(.comma, "',' or '>'");
-        };
+        }
         _ = try p.expect(.l_paren, "'('");
         const params = try p.paramList();
         const ret = try p.typeExpr();
@@ -494,7 +494,7 @@ const Parser = struct {
                     p.advance();
                     p.advance();
                     break :base @intCast(i);
-                };
+                }
                 break :base null;
             };
             if (base) |i| {
@@ -523,7 +523,7 @@ const Parser = struct {
             for (own) |o| {
                 if (std.mem.eql(u8, o.name[o.name.len - 1], x.name[x.name.len - 1])) break;
             } else try list.append(p.arena, x);
-        };
+        }
         return list.toOwnedSlice(p.arena);
     }
 

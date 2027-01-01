@@ -19,7 +19,7 @@ pub fn fill(a: Allocator, u: *const Unit, decls: []Unit.Decl, from: usize) Alloc
             out.clearRetainingCapacity();
             text(a, u, .{ .method = m }, &out.writer) catch return error.OutOfMemory;
             m.hash = sum(out.written());
-        };
+        }
     }
 }
 

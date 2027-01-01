@@ -87,7 +87,7 @@ pub fn readValue(a: std.mem.Allocator, root: std.json.Value, problem: ?*[]const 
     return r.get(Unit, root) catch |err| {
         if (err == error.BadUnit) if (problem) |x| {
             x.* = try r.where();
-        };
+        }
         return err;
     };
 }
@@ -143,7 +143,7 @@ const Reading = struct {
                 for (std.enums.values(E)) |e| if (std.mem.eql(u8, item.string, if (E == Unit.Platform) e.name() else @tagName(e))) {
                     set.insert(e);
                     continue :next;
-                };
+                }
                 return error.BadUnit;
             }
             return set;
@@ -169,7 +169,7 @@ const Reading = struct {
                 inline for (info.field_names, info.field_types) |name, F| if (std.mem.eql(u8, name, tag)) {
                     if (F == void) return @unionInit(T, name, {});
                     return @unionInit(T, name, try r.at(.{ .field = name }, F, payload orelse return error.BadUnit));
-                };
+                }
                 return error.BadUnit;
             },
             .@"enum" => |info| {

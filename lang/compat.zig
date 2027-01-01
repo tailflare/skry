@@ -214,7 +214,7 @@ const Compare = struct {
         }
         for (y.functions) |g| if (g.async_of == null and !hasNamed(x.functions, g.name)) {
             if (x.dispatch == .object) try c.add("{s}.{s}", .{ n, g.name }) else try c.broke("`{s}` has a new `{s}`", .{ n, g.name });
-        };
+        }
     }
 
     fn signature(c: *Compare, in: []const u8, n: []const u8, x: Unit.Signature, y: Unit.Signature) Allocator.Error!void {

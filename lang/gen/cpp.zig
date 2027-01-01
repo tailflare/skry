@@ -60,7 +60,7 @@ pub fn write(a: Allocator, given: *const Unit, options: Options, w: *Writer, not
     for (u.decls, 0..) |x, i| if (g.written(x) and shared.isNamed(u, id(i))) {
         try g.openNs("Skry");
         try shared.perVariant(&g, id(i), Gen.namedOn);
-    };
+    }
     if (options.skry) {
         try g.openNs("Skry");
         try w.writeAll(skry_shapes);
@@ -709,7 +709,7 @@ const Gen = struct {
         var out = try g.ident(n);
         for (taken) |t| if (std.mem.eql(u8, out, t)) {
             out = try g.print("{s}_", .{out});
-        };
+        }
         return out;
     }
 
@@ -780,7 +780,7 @@ const Gen = struct {
         try out.appendSlice(g.a, b);
         for (g.u.targets, g.u.variants[g.v].tags, 0..) |set, t, i| if ((rel >> @intCast(i)) & 1 != 0) {
             try out.print(g.a, "_{s}", .{try g.ident(set.tags[t].name)});
-        };
+        }
         return out.items;
     }
 
@@ -862,8 +862,8 @@ const Gen = struct {
                 const n = try g.name(d);
                 if ((try declared.getOrPut(g.a, n)).found_existing) continue;
                 try g.w.print("{s} {s};\n", .{ key, try g.declaredName(d) });
-            };
-        };
+            }
+        }
         g.v = 0;
         if (any) try g.w.writeAll("\n");
     }
@@ -1159,7 +1159,7 @@ const Gen = struct {
         for (0..g.u.variants.len) |v| if (x.only.contains(v)) {
             g.v = v;
             try g.needs(d);
-        };
+        }
         try g.openNs(g.nsOf(d));
         try shared.perVariant(g, d, declOn);
     }
@@ -1172,7 +1172,7 @@ const Gen = struct {
                 for (cn.fields) |f| if (f.type) |t| {
                     try g.need(t, true);
                     if (f.default != null) try g.needDefault(t);
-                };
+                }
             },
             .bitfield => |cn| for (cn.fields) |f| try g.need(f.type.?, true),
             .thin => |t| try g.need(t.backing, true),
@@ -1366,7 +1366,7 @@ const Gen = struct {
                 var defaults = false;
                 for (cn.fields) |f| if (f.type) |t| {
                     defaults = defaults or g.hasDefaults(t);
-                };
+                }
                 var first = true;
                 for (lay.fields) |pl| {
                     const f = cn.fields[pl.field];
@@ -1478,7 +1478,7 @@ const Gen = struct {
         for (e.members) |m| if (m.only.contains(v)) {
             try shared.docs(g.a, &out, m.doc, "    ");
             try out.print(g.a, "    {s} = {s},\n", .{ try g.member(m.name, &.{}), try shared.cInt(g.a, m.value, int) });
-        };
+        }
         try out.appendSlice(g.a, "};\n");
         if (errors) try out.print(g.a, "\n/// An error code, for awaiting.\nconstexpr bool skry_error({s}) {{ return true; }}\n", .{try g.declaredName(d)});
         return out.items;
@@ -1518,7 +1518,7 @@ const Gen = struct {
             }
             if (std.mem.indexOf(u8, text, "_pad") != null or std.mem.indexOf(u8, text, "alignas(") != null or std.mem.indexOf(u8, text, "#pragma") != null)
                 return g.unsupported("C++ writes a generic only where its instances are laid out as their fields say");
-        };
+        }
         // Its fields first, in their own namespaces
         const saved_params = g.params;
         defer g.params = saved_params;
@@ -1567,7 +1567,7 @@ const Gen = struct {
                 for (0..g.u.variants.len) |v| if (x.only.contains(v)) {
                     first = first orelse v;
                     for (t.functions) |m| if (!m.only.contains(v)) return g.unsupported("C++ doesn't write a generic trait whose functions differ between variants");
-                };
+                }
                 const saved_v = g.v;
                 defer g.v = saved_v;
                 g.v = first orelse return g.unsupported("a generic trait on no variant");
@@ -1588,7 +1588,7 @@ const Gen = struct {
             any = true;
             try g.emit(inst.of);
             for (inst.args) |arg| if (arg == .type) try g.need(arg.type, true);
-        };
+        }
         if (!any) return;
         try g.openNs("");
         const texts = try g.a.alloc(?[]const u8, g.u.variants.len);
@@ -1597,7 +1597,7 @@ const Gen = struct {
             var out: std.ArrayList(u8) = .empty;
             for (g.u.decls, 0..) |x, i| if (x.instance) |inst| if (!inst.open and x.layout.len > 0) {
                 if (try g.assertsOn(id(i), v)) |asserts| try out.appendSlice(g.a, asserts);
-            };
+            }
             t.* = out.items;
         }
         g.v = 0;
@@ -1797,8 +1797,8 @@ const Gen = struct {
                 for (lines.items) |l| {
                     if (std.mem.eql(u8, l, line)) break;
                 } else try lines.append(g.a, line);
-            };
-        };
+            }
+        }
         var out: std.ArrayList(u8) = .empty;
         for (lines.items) |l| try out.print(g.a, "\n{s}", .{l});
         return out.items;
@@ -2128,7 +2128,7 @@ const Gen = struct {
             const sig = g.decl(f).kind.function.signature;
             try shared.docs(g.a, &out, g.decl(f).doc, "    ");
             try out.print(g.a, "    {s};\n", .{try g.function(sig, try g.print("({s}*{s})", .{ shared.cConvention(sig.convention), try g.member(shared.lastName(g.decl(f).name), taken.items) }), .{ .raw = true })});
-        };
+        }
         // Takes what the loader does, apart from the name
         const loader = g.decl(t.loader).kind.function.signature;
         {
@@ -2150,7 +2150,7 @@ const Gen = struct {
                 for (names) |ours| try passed.print(g.a, "{s}, ", .{sc.use(ours)});
                 try loads.print(g.a, "        {s}.{s} = reinterpret_cast<decltype({s}.{s})>({s}({s}{s}));\n", .{ table, field, table, field, try g.name(t.loader), passed.items, try c.quoted(g.a, shared.lastName(g.decl(f).name)) });
                 try loads.print(g.a, "        if (!{s}.{s}) {s}.{s} = &missing_{s};\n", .{ table, field, table, field, field });
-            };
+            }
             try out.print(g.a, "\n    /// Finds every function with the loader. Missing ones stop when called.\n    static {s} load({s}) {{\n{s}        {s} {s}{{}};\n{s}        return {s};\n    }}\n", .{ n, params.items, try g.discards(sc), n, table, loads.items, table });
         }
         for (t.functions) |f| if (g.decl(f).only.contains(v)) {
@@ -2158,7 +2158,7 @@ const Gen = struct {
             const field = try g.member(shared.lastName(g.decl(f).name), taken.items);
             try out.print(g.a, "\n    bool has_{s}() const {{ return {s} != &missing_{s}; }}\n", .{ field, field, field });
             try out.print(g.a, "    static {s} {{ {s} }}\n", .{ try g.function(sig, try g.print("missing_{s}", .{field}), .{ .conv = shared.cConvention(sig.convention), .names = .none, .raw = true }), try g.missing(f, sig.ret) });
-        };
+        }
         try out.appendSlice(g.a, "};\n");
         return out.items;
     }
@@ -2317,7 +2317,7 @@ const Gen = struct {
             const head, _ = try g.objectCall(.{ .method = m, .through = &.{}, .drops = false }, "", taken);
             const plain = if (std.mem.endsWith(u8, head, ") const")) head[0 .. head.len - " const".len] else head;
             try calls.print(g.a, "        virtual {s} = 0;\n", .{plain});
-        };
+        }
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "\n    /// Its functions, to derive from and `override`.\n    struct Interface{s} {{\n{s}{s}    protected:\n        ~Interface() = default;\n    }};\n", .{ bases.items, calls.items, if (calls.items.len > 0) "\n" else "" });
         return out.items;
@@ -2377,7 +2377,7 @@ const Gen = struct {
             if (m.default == null or m.static or m.asked != null) continue;
             const its, const gives = try g.interfaceDefault(m, try g.print("{s}::Interface::", .{n}), taken);
             try out.print(g.a, "inline {s}{s}\n", .{ its, gives });
-        };
+        }
         return out.items;
     }
 

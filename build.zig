@@ -102,7 +102,7 @@ pub fn build(b: *std.Build) void {
             checked.addFileArg(reflection);
             checked.addDirectoryArg(b.path("tests/units/shaders"));
             tests.dependOn(&checked.step);
-        };
+        }
     }
 
     // It needs libc off Windows, for skry.find's dlopen
@@ -726,7 +726,7 @@ fn csTest(b: *std.Build, tests: *std.Build.Step, dotnet: []const u8, t: std.Buil
     if (runs) if (arg) |a| {
         run.addArg("--");
         run.addFileArg(a);
-    };
+    }
     run.setName(b.fmt("cs {s}{s} {s}", .{ c.source, if (c.define.len > 0) " loaded" else "", platform }));
     run.setEnvironmentVariable("DOTNET_NOLOGO", "1");
     run.setEnvironmentVariable("DOTNET_CLI_TELEMETRY_OPTOUT", "1");

@@ -41,7 +41,7 @@ pub fn use(s: *Scope, name: []const u8) []const u8 {
     while (at) |x| : (at = x.parent) if (x.names.getPtr(name)) |used| {
         used.* = true;
         break;
-    };
+    }
     return name;
 }
 

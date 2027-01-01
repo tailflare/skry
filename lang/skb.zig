@@ -220,7 +220,7 @@ const Reader = struct {
             var kind: std.json.ObjectMap = .empty;
             try kind.put(r.a, "opaque", .{ .object = .empty });
             try d.object.put(r.a, "kind", .{ .object = kind });
-        };
+        }
         var u = try json.readValue(r.a, root, r.problem);
         var into: Into = try .init(r.a, &u);
         var links: std.StringHashMapUnmanaged(*Link) = .empty;
@@ -239,7 +239,7 @@ const Reader = struct {
             const at = try r.linkOf(&links, &into, target, @intCast(i));
             const found = at.files.get(into.keys.files[i]) orelse return r.fail("{s} isn't in {s}", .{ f.path, at.name });
             f.source = at.copy.from.files[found].source;
-        };
+        }
         u.decls = filled;
         u.files = sources;
         u.types = into.types.items;

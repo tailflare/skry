@@ -215,7 +215,7 @@ pub fn close(p: *Peer) void {
     for (p.incoming.values()) |i| if (!i.finished) {
         i.finish();
         drop.append(p.gpa, i) catch {};
-    };
+    }
     p.lock.unlock(p.io);
     for (settle.items) |c| c.settle(.{ .failed = .gone });
     for (drop.items) |i| i.giveUp();
@@ -598,7 +598,7 @@ fn replyError(p: *Peer, id: ?u64, code: i32, message: []const u8, detail: ?[]con
         try w.writeAll(",\"data\":{\"path\":");
         try std.json.Stringify.encodeJsonString(path, .{}, w);
         try w.writeByte('}');
-    };
+    }
     try w.writeAll("}}");
     try p.line(text.written());
 }
@@ -844,8 +844,8 @@ fn onReply(p: *Peer, id: u64, obj: std.json.ObjectMap) Error!void {
                     // Settling passes this on to whoever takes the result
                     if (stringField(fields, "explanation")) |why| p.rt.explain(n, why);
                 } else |_| {}
-            } else |_| {};
-        };
+            } else |_| {}
+        }
     } else if (obj.get("result")) |r| {
         if (call.kind.value) |t| {
             if (dyn.fill.make(a, p.unit, p.variant, t)) |x| {

@@ -21,7 +21,7 @@ pub fn asyncFirst(a: Allocator, u: *const Unit) Allocator.Error!*const Unit {
             if (m.async_of) |of| m.name = functions[of].name;
         }
         d.kind.trait.functions = named;
-    };
+    }
     const out = try a.create(Unit);
     out.* = u.*;
     out.decls = decls;
@@ -211,7 +211,7 @@ pub fn slots(a: Allocator, u: *const Unit, d: Unit.DeclId, v: usize) Allocator.E
     while (at) |tr| : (at = baseTrait(u, tr)) {
         for (u.decl(tr).kind.trait.functions) |m| if (m.only.contains(v)) {
             out[m.slotOn(v)] = m;
-        };
+        }
     }
     return out;
 }
@@ -265,7 +265,7 @@ pub fn attributeArgs(a: Allocator, u: *const Unit, at: Unit.Attribute, v: usize)
             if (arg.when) |when| {
                 if (when.contains(v)) keyed = arg.value;
             } else rest = arg.value;
-        };
+        }
         value.* = keyed orelse rest;
         // Only optional fields can be left out
         if (value.* == null and at.args.len > 0 and fields.len == 1) return null;
@@ -380,7 +380,7 @@ pub fn relevance(a: Allocator, u: *const Unit) Error!?[]u64 {
             if (!x.only.contains(p) or !x.only.contains(q)) continue;
             const set = onlyApart(u, p, q) orelse continue;
             if (!std.mem.eql(u8, keys[p], keys[q])) rel[i] |= @as(u64, 1) << @intCast(set);
-        };
+        }
     }
     var changed = true;
     while (changed) {
@@ -390,7 +390,7 @@ pub fn relevance(a: Allocator, u: *const Unit) Error!?[]u64 {
             if (more == rel[i]) continue;
             rel[i] = more;
             changed = true;
-        };
+        }
     }
     return rel;
 }
@@ -404,7 +404,7 @@ fn onlyApart(u: *const Unit, p: usize, q: usize) ?usize {
     for (a.tags, b.tags, 0..) |x, y, set| if (x != y) {
         if (which != null) return null;
         which = set;
-    };
+    }
     return which;
 }
 
@@ -415,7 +415,7 @@ fn key(a: Allocator, u: *const Unit, x: Unit.Decl, v: usize) Error![]const u8 {
     if (x.layout.len > 0) if (x.layout[v]) |lay| {
         try w.print("{d},{d},{d};", .{ lay.size, lay.alignment, lay.payload });
         for (lay.fields) |pl| try w.print("{d}@{d}:{d},{d},{d};", .{ pl.field, pl.offset, pl.size, pl.alignment, pl.natural });
-    };
+    }
     switch (x.kind) {
         .@"enum", .error_set => |e| for (e.members) |m| try w.writeByte(if (m.only.contains(v)) '1' else '0'),
         .trait => |t| {
@@ -568,7 +568,7 @@ pub fn bitsOf(u: *const Unit, d: Unit.DeclId, fields: Fields) ?u128 {
     for (0..u.variants.len) |v| if (bitsOn(u, d, fields, v)) |n| {
         if (got != null and got.? != n) return null;
         got = n;
-    };
+    }
     return got;
 }
 

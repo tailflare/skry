@@ -193,7 +193,7 @@ fn match(b: *Bridge) Allocator.Error!void {
         if (std.meta.activeTag(new.decl(n).kind) != std.meta.activeTag(d.kind)) continue;
         olds[i] = .{ .decl = n, .alike = true };
         news[@backingInt(n)] = .{ .decl = @fromBackingInt(@intCast(i)), .alike = true };
-    };
+    }
     // An instance of another instance needs that one found first
     var found = true;
     while (found) {
@@ -204,7 +204,7 @@ fn match(b: *Bridge) Allocator.Error!void {
             w.* = .{ .decl = @fromBackingInt(@intCast(i)), .alike = true };
             found = true;
             break;
-        };
+        }
     }
     var changed = true;
     while (changed) {
@@ -213,7 +213,7 @@ fn match(b: *Bridge) Allocator.Error!void {
             x.alike = false;
             news[@backingInt(x.decl)].?.alike = false;
             changed = true;
-        };
+        }
     }
 }
 
@@ -544,7 +544,7 @@ fn makeShape(b: *Bridge, crossing: Crossing) Error!*Shape {
                     .to = y.method.signature,
                 };
                 break;
-            };
+            }
         },
     }
     return s;
@@ -561,7 +561,7 @@ fn otherFn(b: *const Bridge, side: Side, t: U.TypeId) ?U.Signature {
     for (b.unit(side.other()).types, 0..) |x, i| if (x == .function) {
         const id: U.TypeId = @fromBackingInt(@intCast(i));
         if (if (side == .old) b.sameType(t, id, false) else b.sameType(id, t, false)) return x.function;
-    };
+    }
     return null;
 }
 

@@ -784,7 +784,7 @@ const Gen = struct {
                 const of = if (y.instance) |inst| inst.of else r;
                 if (u.libraryOf(of)) |other| if (other != lib) {
                     uses[lib] |= @as(u64, 1) << @intCast(other);
-                };
+                }
                 if (y.instance == null or named[k] & (@as(u64, 1) << @intCast(lib)) != 0) continue;
                 named[k] |= @as(u64, 1) << @intCast(lib);
                 try shared.refsOf(g.a, u, y, &refs);
@@ -936,7 +936,7 @@ const Gen = struct {
         try out.appendSlice(g.a, std.mem.trimStart(u8, b, "@"));
         for (g.u.targets, g.u.variants[g.v].tags, 0..) |set, t, i| if ((rel >> @intCast(i)) & 1 != 0) {
             try out.print(g.a, "_{s}", .{try g.ident(set.tags[t].name)});
-        };
+        }
         return out.items;
     }
 
@@ -978,7 +978,7 @@ const Gen = struct {
                     if (f.params.len != 0 or g.typeOf(f.ret) != .void) break;
                 } else if (!std.meta.eql(a, b)) break;
             } else return @fromBackingInt(@intCast(i));
-        };
+        }
         return x;
     }
 
@@ -2125,10 +2125,10 @@ const Gen = struct {
             // A member goes in its type
             if (t.*) |text| if (shared.ownerOf(g.u, x)) |o| {
                 t.* = try g.print("public unsafe partial struct {s}\n{{\n{s}\n}}\n", .{ try g.shortName(o), try shared.indent(g.a, std.mem.trimEnd(u8, text, "\n"), 4) });
-            };
+            }
             if (t.* != null and decl_.layout.len > 0) if (decl_.layout[v]) |lay| {
                 try sp.checks[v].print(g.all, "global::Skry.Native.Expect(sizeof({s}) == {d}, \"{s}'s size\");\n", .{ try g.path(x), lay.size, decl_.name });
-            };
+            }
         }
         g.v = 0;
         const text = try g.grouped(texts);
@@ -2509,7 +2509,7 @@ const Gen = struct {
         for (c.fields) |f| if (f.default) |val| {
             const field = try g.member(f.name, n);
             try sets.print(g.a, "        {s} = {s};\n", .{ field, try g.exprIn(f.type.?, val, try g.print("{s}.{s}_Array", .{ try g.path(x), std.mem.trimStart(u8, field, "@") })) });
-        };
+        }
         if (sets.items.len == 0) return "";
         return g.print("\n    public {s}()\n    {{\n{s}    }}\n", .{ n, sets.items });
     }
@@ -2581,7 +2581,7 @@ const Gen = struct {
         for (e.members) |m| if (m.only.contains(v)) {
             try shared.docs(g.a, &out, m.doc, "    ");
             try out.print(g.a, "    {s} = {s},\n", .{ try g.member(m.name, n), try intLiteral(g.a, m.value, int) });
-        };
+        }
         try out.appendSlice(g.a, "}\n");
         return out.items;
     }
@@ -3057,7 +3057,7 @@ const Gen = struct {
         try out.appendSlice(g.a, try g.ident(shared.lastName(g.d(x).name)));
         for (g.u.targets, g.u.variants[g.v].tags, 0..) |set, t, i| if ((rel >> @intCast(i)) & 1 != 0) {
             try out.print(g.a, "_{s}", .{try g.ident(set.tags[t].name)});
-        };
+        }
         return out.items;
     }
 
@@ -3236,7 +3236,7 @@ const Gen = struct {
             const before = try g.print("if ({s}_fn == null) {s}\n", .{ bare, try g.missing(f, sig) });
             try calls.print(g.a, "\n    public readonly bool has_{s} => {s}_fn != null;\n\n    public readonly {s} {s}({s}){s}\n", .{ bare, bare, wr.gives, field, wr.decls, try g.idiomGives(sig, wr, call, before, 4) });
             try calls.appendSlice(g.a, try g.stringsOverload("public readonly", "this.", field, wr, 4));
-        };
+        }
         return g.print("public unsafe partial struct {s}\n{{\n{s}\n    /// Finds every function with the loader.\n    public static {s} Load({s})\n    {{\n        {s} t = default;\n{s}        return t;\n    }}\n{s}}}\n", .{
             n, fields.items, n, lead.decls, n, loads.items, calls.items,
         });
@@ -3308,7 +3308,7 @@ const Gen = struct {
             try calls.print(g.a, "\n    public {s} {s}({s}) => (({s}*)" ++ unsafe_ ++ ".AsPointer(ref this))->{s}({s});\n", .{
                 try g.ty(m.signature.ret), cn, params.decls, try g.path(b), cn, params.names,
             });
-        };
+        }
         var out: std.ArrayList(u8) = .empty;
         try out.print(g.a, "public unsafe partial struct {s}\n{{\n    public {s}* vtbl;\n", .{ n, vt });
         if (t.iid) |iid| {

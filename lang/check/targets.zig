@@ -40,7 +40,7 @@ pub fn collect(c: *Checker, inputs: []const check.Input, asts: []const ?Ast, def
             },
             else => {},
         };
-    };
+    }
     for (imported) |set| {
         for (sets.items) |s| {
             if (std.mem.eql(u8, s.name, set.name)) break;
@@ -67,7 +67,7 @@ fn combine(c: *Checker, sets: []const Unit.Targets, out: *std.ArrayList(Unit.Var
     for (sets[set].tags, 0..) |tag, i| if (tag.platforms.contains(p)) {
         picked[set] = @intCast(i);
         try combine(c, sets, out, p, picked, set + 1);
-    };
+    }
 }
 
 fn among(names: []const []const u8, name: []const u8) bool {
@@ -137,7 +137,7 @@ fn matching(c: *Checker, comptime f: anytype, ctx: anytype) Error!Unit.Variants 
     @memset(w, 0);
     for (c.variants, 0..) |v, i| if (f(ctx, v)) {
         w[i / 64] |= @as(u64, 1) << @intCast(i % 64);
-    };
+    }
     return .{ .words = w };
 }
 
@@ -169,14 +169,14 @@ fn named(c: *Checker, file: u32, at: u32, p: Ast.Pick) Error!?Unit.Variants {
                 return stepsTo(ctx[0], v.tags[ctx[1]], ctx[2], ctx[3]) != null;
             }
         }.f, .{ set.tags, s, lo, hi });
-    };
+    }
     if (p.range != .one) {
         try c.fail(file, at, "a range like {s}.. only works with a target set's tags", .{p.name});
         return null;
     }
     for (c.defines) |d| if (std.mem.eql(u8, d, p.name)) {
         return if (among(c.defined, d)) try all(c) else try none(c);
-    };
+    }
     const platforms = platformsNamed(p.name) orelse {
         try c.fail(file, at, "{s} isn't a platform, tag or define", .{p.name});
         return null;
@@ -204,8 +204,8 @@ pub fn nearest(c: *Checker, when: Unit.Variants, keys: []const []const Ast.Pick,
         for (keys) |other| if ((nearness(c, v, other) orelse continue) < steps) {
             w[i / 64] &= ~(@as(u64, 1) << @intCast(i % 64));
             break;
-        };
-    };
+        }
+    }
     return .{ .words = w, .written = when.written };
 }
 
@@ -216,7 +216,7 @@ fn nearness(c: *Checker, v: Unit.Variant, picks: []const Ast.Pick) ?u32 {
         const lo: u32, const hi: u32 = reach(set, @intCast(i), p.range);
         const steps = stepsTo(set.tags, tag, lo, hi) orelse continue;
         least = @min(least orelse steps, steps);
-    };
+    }
     return least;
 }
 

@@ -167,7 +167,7 @@ pub fn check(arena: Allocator, inputs: []const Input, options: Options, diagnost
             if (unit.resultAfterSelf(d.kind.function.signature.ret, v)) break true;
         } else false;
         if (!after) d.kind.function.after = null;
-    };
+    }
     // Other libraries' come first, with their own hashes
     try hash.fill(arena, &unit, c.decls.items, im.from.len);
     return unit;
@@ -178,7 +178,7 @@ fn itemsIn(items: []const Ast.Item) usize {
     var n = items.len;
     for (items) |x| if (x.kind == .namespace) if (x.kind.namespace.items) |inside| {
         n += itemsIn(inside);
-    };
+    }
     return n;
 }
 
@@ -375,7 +375,7 @@ pub const Checker = struct {
                     at_ns.only = lowered.only;
                     at_ns.visibility = visibility;
                     table = try c.add(.{ .table = a }, file, at_ns, ns.name, item.at);
-                };
+                }
                 const inside_at: u32 = @intCast(c.namespaces.items.len);
                 try c.namespaces.append(c.a, .{ .item = item, .file = file, .scope = scope.*, .name = try std.mem.join(c.a, ".", inner), .parent = at });
                 if (ns.items) |inside| {
@@ -645,7 +645,7 @@ pub const Checker = struct {
                 return was;
             }
             got.value_ptr.* = id;
-        };
+        }
         // What's inside sees its own name first
         var inner = scope;
         inner.path = try join(c.a, scope.path, name);
@@ -789,7 +789,7 @@ pub const Checker = struct {
                 if (pending.item == .field_place) for (d.attributes, 0..) |a, i| if (c.finds(a)) {
                     lowered.list = d.attributes[i..][0..1];
                     break;
-                };
+                }
             },
             .inline_type, .table => {},
             .substitute, .imported => unreachable,
@@ -933,7 +933,7 @@ pub const Checker = struct {
                 tag.attributes = (try attributes.lower(c, t.file, t.scope, try std.mem.concat(c.a, Ast.Attribute, &.{ written.attributes, written.inherited }), .tag, t.scope.only)).list;
             }
             set.tags = tags;
-        };
+        }
         c.targets = sets;
     }
 
@@ -1194,7 +1194,7 @@ pub const Checker = struct {
             for (fields[0..i]) |g| if (std.mem.eql(u8, f.name, g.name) and targets.meet(f.only, g.only)) {
                 try c.fail(f.source.file, f.source.at, "{s} has a {s} already", .{ d.name, f.name });
                 break;
-            };
+            }
         }
         for (fields, 0..) |f, i| {
             const full = try std.fmt.allocPrint(c.a, "{s}.{s}", .{ d.name, f.name });
@@ -1316,7 +1316,7 @@ pub const Checker = struct {
             for (members) |m| if (m.kind == .field and std.mem.eql(u8, m.kind.field.name, n)) {
                 if (keyword != .struct_) try c.fail(p.file, at, "only a struct's array can use a field as its length", .{});
                 return c.intern(.{ .array = .{ .len = 0, .count = n, .child = try c.typeOf(p, t.kind.array.child, field) } });
-            };
+            }
         }
         return c.typeOf(p, t, field);
     }
@@ -1435,7 +1435,7 @@ pub const Checker = struct {
                         if (said) |s| if (s.int == slot) continue;
                         said = .{ .int = slot };
                         try c.fail(a.source.file, a.source.at, "slot {d} is taken; the next is {d}", .{ slot, n.* });
-                    };
+                    }
                 }
                 const slot, const slot_on = try c.slotsOf(next, only);
                 const in, const params, const asked, const types = if (f.generics.len > 0) try generics.function(c, p, f) else .{ p, f.params, p, &.{} };
@@ -1460,7 +1460,7 @@ pub const Checker = struct {
                 // One that's only there for its slot takes none elsewhere
                 for (next, 0..) |*n, v| if (only.contains(v) or !lowered.only.contains(v)) {
                     n.* += 1;
-                };
+                }
                 const parks = c.attributeNamed(lowered.list, "Skry.Parks") orelse continue;
                 if (dispatch != .object) try c.fail(parks.source.file, parks.source.at, "Parks doesn't work in COM and Virtual traits", .{});
                 if (f.default) |e| try c.fail(p.file, e.at, "a function with Parks can't have a default", .{});
@@ -1481,7 +1481,7 @@ pub const Checker = struct {
                     const n = o.kind.function.name[o.kind.function.name.len - 1];
                     if (std.mem.eql(u8, n, version.name)) try c.fail(p.file, o.at, "{s} is already the async version of {s}", .{ n, method.name });
                     if (std.mem.eql(u8, n, waiting)) try c.fail(p.file, o.at, "{s} is already what waits for {s} in some languages", .{ n, method.name });
-                };
+                }
                 try functions.append(c.a, version);
                 for (next) |*n| n.* += 1;
             },
@@ -1503,7 +1503,7 @@ pub const Checker = struct {
                 break :blk when.words;
             });
             words[v / 64] |= @as(u64, 1) << @intCast(v % 64);
-        };
+        }
         return .{ if (out.items.len > 0) out.items[0].slot else 0, if (out.items.len > 1) out.items else &.{} };
     }
 
@@ -1549,7 +1549,7 @@ pub const Checker = struct {
             };
             if (t == .function or (t == .decl and c.extendsOwned(t.decl)))
                 try c.fail(m.source.file, m.source.at, "{s} can't have a default, as nothing would drop its {s}", .{ m.name, x.name });
-        };
+        }
     }
 
     fn extendsOwned(c: *Checker, d: Unit.DeclId) bool {
@@ -1611,7 +1611,7 @@ pub const Checker = struct {
             var name: []const u8 = "out";
             for (params) |x| if (std.mem.eql(u8, x.name, name)) {
                 name = "result";
-            };
+            }
             out[params.len] = .{ .name = name, .type = try c.pointerTo(t, false) };
             var r = try c.intern(if (by == .optional) .bool else .void);
             if (ret.kind == .error_union) r = try c.intern(.{ .error_union = .{ .set = try c.typeOf(p, ret.kind.error_union.set, null), .payload = r } });
@@ -1673,7 +1673,7 @@ pub const Checker = struct {
                 for (p.scope.env) |b| if (b.value == .param) {
                     try c.fail(p.file, t.at, "an inline type can't go in a generic", .{});
                     return c.intern(.void);
-                };
+                }
                 const name = field orelse {
                     try c.fail(p.file, t.at, "an inline type can only go in a field", .{});
                     return c.intern(.void);
@@ -1705,7 +1705,7 @@ pub const Checker = struct {
             }
             try c.fail(p.file, at, "{s} is a number", .{path[0]});
             return c.intern(.void);
-        };
+        }
         if (path.len == 1) if (builtin(path[0])) |b| return c.intern(b);
         const id = try c.lookup(p.file, p.scope, at, path) orelse return c.intern(.void);
         const is_type = switch (c.pending.items[@backingInt(id)].item) {
@@ -1781,7 +1781,7 @@ pub const Checker = struct {
                 return found;
             }
             found = id;
-        };
+        }
         if (found) |id| return try c.allowed(file, scope, at, id);
         // A name private to one file
         n = scope.path.len + 1;
