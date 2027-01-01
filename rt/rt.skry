@@ -29,7 +29,7 @@ enum Status: u32 {
 /// What a value is, looking through aliases. Ints include `usize`, `isize`, `utf8` and `utf16`.
 enum Kind: u8 {
     void, bool, int, float, pointer, cstring, osstring, string, optional, array, slice, error_union,
-    function, struct, union, bitfield, enum, error_set, thin, opaque, trait,
+    function, struct, any, union, bitfield, enum, error_set, thin, opaque, trait,
 }
 
 /// One of a unit's types.

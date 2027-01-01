@@ -101,7 +101,7 @@ fn shapeOf(c: *Checker, at: u32) Error!*Ast.Type {
     return t;
 }
 
-fn skrys(c: *Checker, at: u32, name: []const u8) Error!*Ast.Type {
+pub fn skrys(c: *Checker, at: u32, name: []const u8) Error!*Ast.Type {
     const t = try c.a.create(Ast.Type);
     t.* = .{ .at = at, .kind = .{ .name = .{ .path = try c.a.dupe([]const u8, &.{ "Skry", name }) } } };
     return t;
@@ -130,7 +130,7 @@ fn names(t: *const Ast.Type, name: []const u8) bool {
         .function => |x| names(x.ret, name) or for (x.params) |y| {
             if (names(y.type, name)) break true;
         } else false,
-        .container, .enumeration => false,
+        .container, .enumeration, .any => false,
     };
 }
 

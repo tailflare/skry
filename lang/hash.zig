@@ -119,6 +119,7 @@ const Spelling = struct {
                 for (fields) |f| {
                     try s.w.print("    {s}: ", .{f.name});
                     if (f.type) |t| try s.spell(t) else try s.w.writeAll("void");
+                    if (f.any) |x_| try s.w.print(" any {s}", .{s.u.decl(x_).name});
                     if (f.width) |n| try s.w.print(" : {d}", .{n});
                     try s.placing(f.attributes);
                     try s.only(f.only);

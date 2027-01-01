@@ -223,4 +223,5 @@ test {
     _ = Wrapper;
     _ = @import("tests.zig");
     _ = @import("tests_json.zig");
+    _ = @import("tests_any.zig");
 }

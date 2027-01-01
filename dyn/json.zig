@@ -138,6 +138,7 @@ const Reader = struct {
                     }
                 }
             },
+            .any => if (j == .null) try x.holdNone() else try r.any(x, try object(j)),
             .bitfield => {
                 const obj = try object(j);
                 for (obj.keys(), obj.values()) |k, v| {
@@ -167,6 +168,20 @@ const Reader = struct {
             },
             .error_union, .function, .@"opaque", .trait => return error.WrongKind,
         }
+    }
+
+    /// Reads any struct. A type that isn't here only keeps its name.
+    fn any(r: *Reader, x: Value, obj: std.json.ObjectMap) Error!void {
+        const name = switch (obj.get("type") orelse return error.Required) {
+            .string => |s| s,
+            else => return error.WrongKind,
+        };
+        const t = x.unit.findStruct(x.variant, name, null) orelse return x.holdNamed(try r.a.dupe(u8, name), 0, 0);
+        const v = try fill.make(r.a, t.unit, t.variant, t.type);
+        try r.enter(".value", .{});
+        try r.value(v, obj.get("value") orelse .{ .object = .empty });
+        r.leave(".value".len);
+        try x.holdNamed(try r.a.dupe(u8, name), t.unit.decl(v.decl().?).hash, @intFromPtr(v.ptr));
     }
 
     /// Reads base64 into byte slice `x`.
@@ -293,6 +308,16 @@ fn put(s: *Stringify, x: Value) WriteError!void {
             try members(s, x);
             try s.endObject();
         },
+        .any => if (try x.heldName()) |name| {
+            try s.beginObject();
+            try s.objectField("type");
+            try s.write(name);
+            if (try x.held()) |v| {
+                try s.objectField("value");
+                try put(s, v);
+            }
+            try s.endObject();
+        } else try s.write(null),
         .bitfield => {
             try s.beginObject();
             for (try x.fields(), 0..) |f, i| {

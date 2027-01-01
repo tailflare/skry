@@ -640,6 +640,10 @@ const Parser = struct {
                     const c = try p.new(Ast.Container{ .keyword = keyword, .name = &.{}, .base = base, .members = try p.members() });
                     return p.new(Ast.Type{ .at = at, .kind = .{ .container = c } });
                 }
+                if (p.isWord("any") and p.peek().tag == .identifier) {
+                    p.advance();
+                    return p.new(Ast.Type{ .at = at, .kind = .{ .any = try p.path() } });
+                }
                 const n = try p.path();
                 var args: std.ArrayList(Ast.TypeArg) = .empty;
                 if (p.eat(.l_angle)) {

@@ -334,6 +334,9 @@ pub const Type = struct {
         error_union: struct { set: *Type, payload: *Type },
         function: struct { params: []Param, variadic: bool = false, ret: *Type },
 
+        /// `any Solver`, a field's struct with that attribute.
+        any: Path,
+
         /// A field's inline `struct { ... }`, `union { ... }` or `bitfield: u32 { ... }`.
         container: *Container,
 

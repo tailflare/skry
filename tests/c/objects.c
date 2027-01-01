@@ -359,6 +359,12 @@ int main(void) {
     CHECK(Objects_Detours_fill(hooks, &Objects_Sum_shape, (void (*)(void))sum, &filled) == 0 && filled.original == (void (*)(void))sum && filled.on);
     CHECK(Objects_Detours_fill(hooks, &Objects_Sum_shape, NULL, &filled) == Objects_Gone_Missing);
     CHECK(Objects_Detours_shaped(hooks, &Objects_Sum_shape) == 3 && Objects_Detours_shaped(hooks, &Objects_Handler_shape) == 1);
+    Objects_TwoBone bends = { .bend = 2 };
+    Objects_Chain chain;
+    memset(&chain, 0, sizeof chain);
+    CHECK(!SKRY_AS(Objects_TwoBone, chain.solver));
+    chain.solver = SKRY_ANY(Objects_TwoBone, &bends);
+    CHECK(SKRY_AS(Objects_TwoBone, chain.solver)->bend == 2 && !SKRY_AS(Objects_Ccd, chain.solver));
     CHECK(strcmp(Objects_Jobs_skry_hash, "a7aed566a15dd5a2") == 0);
 
     if (!failed) puts("ok");

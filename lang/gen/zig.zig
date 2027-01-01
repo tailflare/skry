@@ -1562,6 +1562,7 @@ const Gen = struct {
                 }
                 if (lay.gap >= lay.alignment) try out.print(g.a, "    _pad{x}: [{d}]u8 = @splat(0),\n", .{ lay.size - lay.gap, lay.gap });
                 if (accessors.items.len > 0) try out.appendSlice(g.a, try shared.indent(g.a, accessors.items, 4));
+                if (shared.isAnyStruct(g.u, d)) try out.appendSlice(g.a, any_calls);
                 try out.appendSlice(g.a, "}");
             },
             .@"union" => |c| {
@@ -2974,6 +2975,22 @@ const Gen = struct {
 };
 
 /// What `Skry.Big` does.
+const any_calls =
+    \\
+    \\    pub const none: @This() = .{};
+    \\
+    \\    /// From `x`, a pointer to a struct that has to outlive it.
+    \\    pub fn from(x: anytype) @This() {
+    \\        return .{ .type = @TypeOf(x.*).skry_type, .value = @ptrCast(x) };
+    \\    }
+    \\
+    \\    /// The `T` in it, if that's what it has.
+    \\    pub fn as(self: @This(), comptime T: type) ?*const T {
+    \\        return if (self.type.hash == T.skry_type.hash) @ptrCast(@alignCast(self.value)) else null;
+    \\    }
+    \\
+;
+
 const big_calls =
     \\
     \\    pub const Held = T;

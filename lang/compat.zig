@@ -164,6 +164,7 @@ const Compare = struct {
             const g = y.fields[at];
             if (at != i) try c.broke("`{s}.{s}` has moved", .{ n, f.name });
             if (!c.sameOptional(f.type, g.type)) try c.broke("`{s}.{s}` is another type", .{ n, f.name });
+            if (!c.sameAny(f.any, g.any)) try c.broke("`{s}.{s}` holds structs with another attribute", .{ n, f.name });
             if (f.width != g.width) try c.broke("`{s}.{s}` has another width", .{ n, f.name });
             if (!c.same(f.only, g.only) or !c.sameAttributes(f.attributes, g.attributes)) try c.broke("`{s}.{s}` is placed another way", .{ n, f.name });
         }
@@ -176,6 +177,11 @@ const Compare = struct {
             };
             if (fits) try c.add("{s}.{s}", .{ n, g.name }) else try c.broke("`{s}` has a new `{s}`{s}", .{ n, g.name, if (grows == .grows) " with no default" else "" });
         }
+    }
+
+    fn sameAny(c: *Compare, x: ?Unit.DeclId, y: ?Unit.DeclId) bool {
+        const d = x orelse return y == null;
+        return y != null and std.mem.eql(u8, c.old.decl(d).name, c.new.decl(y.?).name);
     }
 
     fn members(c: *Compare, n: []const u8, x: Unit.Enum, y: Unit.Enum) Allocator.Error!void {

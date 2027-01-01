@@ -2436,6 +2436,7 @@ const Gen = struct {
                     \\    public void Set({[t]s} value) => this = Of(value);
                     \\
                 , .{ .n = n, .t = try g.ty(held) });
+                if (shared.isAnyStruct(g.u, x)) try members.appendSlice(g.a, any_calls);
                 // .NET doesn't pass empty structs the way C does
                 if (c.isEmpty()) try members.print(g.a, "    {s}private byte _nothing;\n", .{try g.fieldOffset(0)});
                 try members.appendSlice(g.a, try g.defaults(x, n));
@@ -3452,3 +3453,13 @@ fn quoted(a: Allocator, s: []const u8) Error![]const u8 {
 fn spaces(n: usize) []const u8 {
     return "                                                                "[0..n];
 }
+
+const any_calls =
+    \\
+    \\    /// From what `x` points at, which has to outlive it and can't move.
+    \\    public static AnyStruct From<T>(T* x) where T : unmanaged => new() { type = TypeOf<T>.Id, value = (AnyValue*)x };
+    \\
+    \\    /// The `T` in it, or null if it has something else.
+    \\    public readonly T* As<T>() where T : unmanaged => type.hash == TypeOf<T>.Id.hash ? (T*)value : null;
+    \\
+;

@@ -791,6 +791,11 @@ static unsafe class Test
         Check(shelf.find<Solid>(4).volume(3) == 12 && Misses(() => shelf.find<Bus>(4)), "find");
         one.Free();
         shelf.Free();
+        var bends = new TwoBone { bend = 2 };
+        var chain = new Chain();
+        Check(chain.solver.As<TwoBone>() == null && chain.bones == 3, "no struct");
+        chain.solver = Skry.AnyStruct.From(&bends);
+        Check(chain.solver.As<TwoBone>()->bend == 2 && chain.solver.As<Ccd>() == null, "any struct");
         Check(Objects.Jobs.SkryHash == "a7aed566a15dd5a2", "hash");
 
         bus.Free();

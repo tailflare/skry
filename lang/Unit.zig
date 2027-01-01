@@ -2,6 +2,8 @@
 
 const std = @import("std");
 
+const Unit = @This();
+
 files: []const File,
 decls: []const Decl,
 
@@ -23,8 +25,21 @@ defined: []const []const u8,
 /// The libraries it uses, then Skry's own.
 libraries: []const Library,
 
+/// Finds structs in other units, for what's in an `any` field. Set by what loads the unit, and never written.
+finder: ?Finder = null,
+
 pub const DeclId = enum(u32) { _ };
 pub const TypeId = enum(u32) { _ };
+
+pub const Finder = struct {
+    ctx: ?*anyopaque,
+
+    /// The struct named `name`, for `from`'s `variant`. With a `hash`, it has to be the same.
+    find: *const fn (ctx: ?*anyopaque, from: *const Unit, variant: usize, name: []const u8, hash: ?u64) ?Struct,
+};
+
+/// A struct in some unit.
+pub const Struct = struct { unit: *const Unit, variant: usize, type: TypeId };
 
 pub const File = struct {
     path: []const u8,
@@ -365,6 +380,9 @@ pub const Field = struct {
 
     only: Variants,
     attributes: []const Attribute = &.{},
+
+    /// The attribute what it holds must have, if it's written `any Solver`. Its type uses `Skry.AnyStruct`.
+    any: ?DeclId = null,
 };
 
 pub const Enum = struct {
@@ -1000,6 +1018,14 @@ pub fn find(u: *const @This(), name: []const u8) ?DeclId {
         if (d.kind != .attribute) break;
     }
     return found;
+}
+
+/// The struct named `name`, here or in a unit its finder knows. With a `hash`, it has to be the same.
+pub fn findStruct(u: *const @This(), variant_: usize, name: []const u8, hash: ?u64) ?Struct {
+    if (u.finder) |f| if (f.find(f.ctx, u, variant_, name, hash)) |x| return x;
+    const d = u.decl(u.find(name) orelse return null);
+    if (d.kind != .@"struct" or d.type == null or (hash != null and d.hash != hash.?)) return null;
+    return .{ .unit = u, .variant = variant_, .type = d.type.? };
 }
 
 /// What a `Skry.Big` holds, if `t` is one.

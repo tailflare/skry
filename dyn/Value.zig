@@ -48,6 +48,10 @@ pub const Kind = enum {
     function,
 
     @"struct",
+
+    /// A `Skry.AnyStruct`. `held` is the struct in it.
+    any,
+
     @"union",
     bitfield,
     @"enum",
@@ -58,8 +62,8 @@ pub const Kind = enum {
 };
 
 pub fn at(u: *const Unit, variant: usize, t: TypeId, ptr: *anyopaque) Value {
-    const held = u.bigOf(t);
-    return .{ .unit = u, .variant = variant, .type = held orelse t, .ptr = @ptrCast(ptr), .big = held != null };
+    const inside = u.bigOf(t);
+    return .{ .unit = u, .variant = variant, .type = inside orelse t, .ptr = @ptrCast(ptr), .big = inside != null };
 }
 
 fn of(x: Value, t: TypeId, offset: u64) Value {
@@ -86,7 +90,7 @@ pub fn kind(x: Value) Kind {
         // These only show up in templates and attributes, which have no layout
         .param, .of, .name => .@"opaque",
         .decl => |d| switch (x.unit.decl(d).kind) {
-            .@"struct" => .@"struct",
+            .@"struct" => if (std.mem.eql(u8, x.unit.decl(d).name, "Skry.AnyStruct")) .any else .@"struct",
             .@"union" => .@"union",
             .bitfield => .bitfield,
             .@"enum" => .@"enum",
@@ -365,6 +369,48 @@ pub fn inner(x: Value) Error!Value {
         .thin => |th| x.of(th.backing, 0),
         else => error.WrongKind,
     };
+}
+
+// Any struct
+
+/// The name of the type an `any` holds, known or not. Null for none.
+pub fn heldName(x: Value) Error!?[]const u8 {
+    if (x.kind() != .any) return error.WrongKind;
+    const name = (try (try (try x.get("type")).get("name")).text()) orelse return null;
+    return if (name.len > 0) name else null;
+}
+
+/// The struct an `any` holds. Null for none, or for a type that isn't here.
+pub fn held(x: Value) Error!?Value {
+    const name = try x.heldName() orelse return null;
+    const a = (try x.get("value")).word(0);
+    if (a == 0) return null;
+    const hash = (try (try x.get("type")).get("hash")).number(8);
+    const t = x.unit.findStruct(x.variant, name, @intCast(hash)) orelse return null;
+    return at(t.unit, t.variant, t.type, @ptrFromInt(@as(usize, @intCast(a))));
+}
+
+/// Makes an `any` hold `v`. Both it and its unit have to last as long as `x`.
+pub fn hold(x: Value, v: Value) Error!void {
+    if (x.kind() != .any) return error.WrongKind;
+    const d = v.unit.decl(v.decl() orelse return error.WrongKind);
+    if (d.kind != .@"struct") return error.WrongKind;
+    try x.holdNamed(d.name, d.hash, @intFromPtr(v.ptr));
+}
+
+/// Makes an `any` hold what's at `address_`, a struct named `name`. `name` has to last as long as `x`.
+pub fn holdNamed(x: Value, name: []const u8, hash: u64, address_: u64) Error!void {
+    if (x.kind() != .any) return error.WrongKind;
+    const t = try x.get("type");
+    try (try t.get("name")).setSlice(@intFromPtr(name.ptr), name.len);
+    try (try t.get("hash")).setInt(hash);
+    (try x.get("value")).setWord(0, address_);
+}
+
+/// Empties an `any`.
+pub fn holdNone(x: Value) Error!void {
+    if (x.kind() != .any) return error.WrongKind;
+    @memset(x.ptr[0..@intCast(x.size())], 0);
 }
 
 // Pointers, arrays and slices

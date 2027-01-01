@@ -36,6 +36,12 @@ pub fn equal(x: Value, y: Value) Value.Error!bool {
             }
             return true;
         },
+        .any => {
+            const name = try x.heldName() orelse return try y.heldName() == null;
+            if (!std.mem.eql(u8, name, try y.heldName() orelse return false)) return false;
+            const a = try x.held() orelse return try y.held() == null;
+            return equal(a, try y.held() orelse return false);
+        },
         .@"union" => {
             // Only a tagged union knows which member it has
             const tag = (try x.base()) orelse return bytes(x, y);

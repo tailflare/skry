@@ -603,6 +603,11 @@ fn main() {
     assert!(shelf.put(Objects::Solid::from(one), 4));
     assert!(shelf.get::<Objects::Solid>().volume(3.0) == 12.0 && shelf.get::<Objects::Bus>().is_null());
     assert!(shelf.find::<Objects::Solid>(4).get().unwrap().volume(3.0) == 12.0 && shelf.find::<Objects::Bus>(4).get().err() == Some(Objects::Gone::Missing));
+    let bends = Objects::TwoBone { bend: 2.0 };
+    let mut chain = Objects::Chain::default();
+    assert!(unsafe { chain.solver.get::<Objects::TwoBone>() }.is_none() && chain.bones == 3);
+    chain.solver = skry::AnyStruct::from(&bends);
+    assert!(unsafe { chain.solver.get::<Objects::TwoBone>() }.unwrap().bend == 2.0 && unsafe { chain.solver.get::<Objects::Ccd>() }.is_none());
     assert!(Objects::Jobs::SKRY_HASH == "a7aed566a15dd5a2");
     println!("ok");
 }

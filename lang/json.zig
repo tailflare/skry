@@ -13,6 +13,7 @@ pub fn write(u: Unit, w: *Writer) Writer.Error!void {
 /// Writes part of a unit. `n` is how many variants the unit has.
 pub fn value(s: *std.json.Stringify, n: usize, v: anytype) Writer.Error!void {
     const T = @TypeOf(v);
+    if (T == Unit.Finder) unreachable;
     if (T == Unit.Variants) {
         if (v.written.len > 0) {
             try s.beginObject();
@@ -124,6 +125,7 @@ const Reading = struct {
     fn get(r: *Reading, comptime T: type, v: std.json.Value) ReadError!T {
         const a = r.a;
         const n = r.n;
+        if (T == Unit.Finder) return error.BadUnit;
         if (T == Unit.Variants) {
             const on, const written = if (v == .object) .{ v.object.get("on") orelse return error.BadUnit, try r.at(.{ .field = "written" }, []const u8, v.object.get("written") orelse return error.BadUnit) } else .{ v, "" };
             const words = try a.alloc(u64, (n + 63) / 64);

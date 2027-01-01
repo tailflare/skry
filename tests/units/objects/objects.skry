@@ -155,3 +155,10 @@ struct Pairs { all: []Pair = {}, fixed: []const Pair = {} }
 struct Grid { cells: [4]u32 = { 1, 2, 3, 4 } }
 struct List { count: u32, items: [count]Pair }
 struct Table { size: u16, [Offset(0x40)] pairs: [size]Pair, after: u32 }
+
+// A struct by its attribute
+[On(struct)] attribute Solver {}
+[Solver] struct TwoBone { bend: f32 }
+[Solver] struct Ccd { tries: u32 = 16, tolerance: f64 }
+struct Chain { bones: u32 = 3, solver: any Solver, more: []const any Solver, last: u8 }
+trait Solves { fn solve(chain: *const Chain) u32; }

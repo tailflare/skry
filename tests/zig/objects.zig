@@ -362,6 +362,11 @@ fn generics() !void {
     if (!std.mem.eql(u8, store.called(Objects.Suit, .clubs), "Objects.Suit")) return error.Called;
     if (store.both(Objects.Cell, Objects.Suit, .{ .wide = 6 }, .clubs, null).wide != 6) return error.Both;
     const pairs = store.pairs(Objects.Cell, Objects.Suit);
+    const bends: Objects.TwoBone = .{ .bend = 2 };
+    var chain: Objects.Chain = .{};
+    if (chain.solver.as(Objects.TwoBone) != null or chain.bones != 3) return error.AnyStruct;
+    chain.solver = .from(&bends);
+    if (chain.solver.as(Objects.TwoBone).?.bend != 2 or chain.solver.as(Objects.Ccd) != null) return error.AnyStruct;
     if (store.pairs(Objects.Pair, Objects.Cell).table != null or pairs.swap(.{ .wide = 7 }, .hearts) != null) return error.Pairs;
     pairs.each(.init(&seen, Seen.pair));
     if (seen.written != 7 or pairs.swap(.{ .wide = 0 }, null) != .hearts) return error.Pair;

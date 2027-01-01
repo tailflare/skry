@@ -81,6 +81,11 @@ pub fn isAny(u: *const Unit, d: Unit.DeclId) bool {
     return std.mem.eql(u8, u.decl(d).name, "Skry.Any") or std.mem.eql(u8, u.decl(d).name, "Skry.AnyValue");
 }
 
+/// Whether it's `Skry.AnyStruct`, which each language makes from a struct and gives back as one.
+pub fn isAnyStruct(u: *const Unit, d: Unit.DeclId) bool {
+    return std.mem.eql(u8, u.decl(d).name, "Skry.AnyStruct");
+}
+
 /// Whether a generic function can take `d` as its type. It has to be the same for every tag.
 pub fn isNamed(u: *const Unit, d: Unit.DeclId) bool {
     const x = u.decl(d);

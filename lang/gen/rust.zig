@@ -1021,6 +1021,7 @@ const Gen = struct {
         if (try g.valueKind(x)) |kind| try out.print(g.a, "\nunsafe impl {[skry]s}::Value for {[n]s} {{\n    const SHAPE: {[skry]s}::ValueShape = {[skry]s}::value_shape::<Self>({[kind]s});\n}}\n", .{ .n = try g.shortName(x), .skry = g.skryCrate(), .kind = kind });
         try out.appendSlice(g.a, try g.idiomImpl(x));
         if (shared.isNamed(g.u, x)) try out.print(g.a, "\nunsafe impl {[skry]s}::Named for {[n]s} {{\n    const SKRY_TYPE: {[skry]s}::TypeId = {[skry]s}::TypeId {{ name: {[skry]s}::Str::new(\"{[name]s}\"), hash: 0x{[hash]x:0>16} }};\n}}\n", .{ .n = try g.shortName(x), .skry = g.skryCrate(), .name = decl_.name, .hash = decl_.hash });
+        if (shared.isAnyStruct(g.u, x)) try out.appendSlice(g.a, any_calls);
         try out.append(g.a, '\n');
         return out.items;
     }
@@ -2640,3 +2641,19 @@ fn quoted(a: Allocator, s: []const u8) Error![]const u8 {
     try out.append(a, '"');
     return out.items;
 }
+
+const any_calls =
+    \\
+    \\impl AnyStruct {
+    \\    /// From `x`, which has to outlive it.
+    \\    pub fn from<T: Named>(x: &T) -> AnyStruct {
+    \\        AnyStruct { type_: T::SKRY_TYPE, value: x as *const T as *const AnyValue }
+    \\    }
+    \\
+    \\    /// The `T` in it, if that's what it has. It has to still be there.
+    \\    pub unsafe fn get<T: Named>(&self) -> Option<&T> {
+    \\        if self.type_.hash == T::SKRY_TYPE.hash { unsafe { (self.value as *const T).as_ref() } } else { None }
+    \\    }
+    \\}
+    \\
+;

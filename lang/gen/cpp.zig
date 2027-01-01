@@ -1352,6 +1352,7 @@ const Gen = struct {
                 }
                 if (lay.gap >= lay.alignment) try out.print(g.a, "    uint8_t _pad{x}[{d}];\n", .{ lay.size - lay.gap, lay.gap });
                 try out.appendSlice(g.a, accessors.items);
+                if (shared.isAnyStruct(g.u, d)) try out.appendSlice(g.a, any_calls);
                 try out.appendSlice(g.a, try g.memberDecls(d, v));
                 try out.appendSlice(g.a, "};\n");
                 if (lay.pack != null) try out.appendSlice(g.a, "#pragma pack(pop)\n");
@@ -2691,6 +2692,23 @@ const Gen = struct {
 };
 
 /// What `Skry::Big` does.
+const any_calls =
+    \\
+    \\    /// From `x`, which has to outlive it.
+    \\    template <class T> static AnyStruct from(const T &x) {
+    \\        AnyStruct made;
+    \\        made.type = Named<T>::id;
+    \\        made.value = reinterpret_cast<const AnyValue *>(&x);
+    \\        return made;
+    \\    }
+    \\
+    \\    /// The `T` in it, or null if it has something else.
+    \\    template <class T> const T *as() const {
+    \\        return type.hash == Named<T>::id.hash ? reinterpret_cast<const T *>(value) : nullptr;
+    \\    }
+    \\
+;
+
 const big_calls =
     \\
     \\    static constexpr Big of(T value) { return std::bit_cast<Big>(reversed(value)); }

@@ -576,6 +576,20 @@ test "a generic trait's values are lent by pointer, and given in a last paramete
     try fails("trait B { fn f<T: struct>(x: T, run: fn(x: T) void) void; }", "a fn parameter can't use T, as only the caller knows what it is");
 }
 
+test "a field for any struct with an attribute" {
+    const solvers = "[On(struct)] attribute Solver {}\n[On(enum)] attribute Other {}\n";
+    var c = try ok(solvers ++ "struct Chain { solver: any Solver, all: []any Solver, any: u32, type: any }\nstruct any { x: u8 }");
+    defer c.deinit();
+    const fields = c.decl("Chain").kind.@"struct".fields;
+    try testing.expectEqualStrings("Skry.AnyStruct", c.unit.decl(c.typeOf(fields[0].type.?).decl).name);
+    for (fields[0..2]) |f| try testing.expectEqualStrings("Solver", c.unit.decl(f.any.?).name);
+    try testing.expect(fields[0].default != null and fields[2].any == null and fields[3].any == null);
+    try fails(solvers ++ "struct S { x: any Missing }", "Missing");
+    try fails(solvers ++ "struct S { x: any Other }", "Other doesn't go on a struct");
+    try fails(solvers ++ "struct S { x: ?any Solver }", "it can already have none");
+    try fails(solvers ++ "trait T { fn f(x: any Solver) void; }", "only a field can hold any struct with an attribute");
+}
+
 test "a trait's generic function has as many types as it's given" {
     var c = try ok(
         \\trait Changes<Of, V> { fn note(of: Of, from: ?V) void; }

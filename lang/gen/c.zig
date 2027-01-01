@@ -435,6 +435,23 @@ const keywords = std.StaticStringMap(void).initComptime(.{
     .{"false"},    .{"class"},    .{"new"},      .{"delete"}, .{"template"}, .{"this"},
 });
 
+const any_calls =
+    \\
+    \\/* A struct of type `T` as a `Skry_AnyStruct`, by its address. It has to outlive it. */
+    \\#define SKRY_ANY(T, x) Skry_AnyStruct_from(T##_skry_type, (x))
+    \\
+    \\static inline Skry_AnyStruct Skry_AnyStruct_from(Skry_TypeId type, const void *x) {
+    \\    Skry_AnyStruct out;
+    \\    out.type = type;
+    \\    out.value = (const Skry_AnyValue *)x;
+    \\    return out;
+    \\}
+    \\
+    \\/* The `T` in a `Skry_AnyStruct`, or null if it has something else. */
+    \\#define SKRY_AS(T, any) ((any).type.hash == T##_skry_type.hash ? (const T *)(any).value : NULL)
+    \\
+;
+
 const Gen = struct {
     a: Allocator,
 
@@ -952,8 +969,9 @@ const Gen = struct {
         const n = try g.name(d);
         // The types a generic function is told about
         const named = if (shared.isNamed(g.u, d)) try std.fmt.allocPrint(g.a, "#define {s}_skry_type ((Skry_TypeId){{ SKRY_TEXT(\"{s}\"), UINT64_C(0x{x:0>16}) }})\n", .{ n, x.name, x.hash }) else "";
-        if (!g.guarded(x.*)) return try std.mem.concat(g.a, u8, &.{ text, named });
-        return try std.fmt.allocPrint(g.a, "#ifndef SKRY_OWN_{s}\n#define SKRY_OWN_{s}\n{s}{s}#endif\n", .{ n, n, text, named });
+        const made = if (shared.isAnyStruct(g.u, d)) any_calls else "";
+        if (!g.guarded(x.*)) return try std.mem.concat(g.a, u8, &.{ text, named, made });
+        return try std.fmt.allocPrint(g.a, "#ifndef SKRY_OWN_{s}\n#define SKRY_OWN_{s}\n{s}{s}{s}#endif\n", .{ n, n, text, named, made });
     }
 
     /// Writes what a function's parameters and return type need.

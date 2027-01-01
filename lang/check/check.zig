@@ -1229,17 +1229,37 @@ pub const Checker = struct {
             const alone = c.attributeNamed(lowered.list, "Skry.BigEndian") != null;
             if (alone and x.keyword == .bitfield) try c.fail(p.file, m.at, "a bitfield's bits have no byte order, so put BigEndian on what has the bitfield", .{});
             const t = if (written != null and (alone or big)) try c.bigEndian(p.file, m.at, written.?, alone) else written;
+            const any = if (f.type) |x_| try c.anyIn(p, x_) else null;
             try fields.append(c.a, .{
                 .name = f.name,
                 .doc = m.doc,
                 .source = .{ .file = p.file, .at = m.at },
                 .type = t,
+                .any = any,
                 .width = if (f.width) |w| try c.width(p, w) else null,
-                .default = if (f.default) |e| if (t) |ft| try values.of(c, p.file, p.scope, e, ft) else null else null,
+                .default = if (f.default) |e| if (t) |ft| try values.of(c, p.file, p.scope, e, ft) else null else if (f.type != null and f.type.?.kind == .any) .{ .fields = &.{} } else null,
                 .only = only,
                 .attributes = lowered.list,
             });
         }
+    }
+
+    /// The attribute of the `any` in `t`, a field's type.
+    fn anyIn(c: *Checker, p: Pending, t: *const Ast.Type) Error!?Unit.DeclId {
+        return switch (t.kind) {
+            .any => |path| {
+                const id = try c.lookupAttribute(p.file, p.scope, t.at, path) orelse return null;
+                try c.lower(id);
+                const d = &c.decls.items[@backingInt(id)];
+                if (!d.kind.attribute.on.contains(.@"struct")) try c.fail(p.file, t.at, "{s} doesn't go on a struct", .{d.name});
+                return id;
+            },
+            .optional => |x| c.anyIn(p, x),
+            .pointer => |x| c.anyIn(p, x.child),
+            .slice => |x| c.anyIn(p, x.child),
+            .array => |x| c.anyIn(p, x.child),
+            .name, .error_union, .function, .container, .enumeration => null,
+        };
     }
 
     /// `t` as a big-endian file has it. `alone` if it's asked of just this field, so it has to change something.
@@ -1653,6 +1673,7 @@ pub const Checker = struct {
                 return c.intern(.{ .pointer = .{ .child = child, .many = ptr.many, .constant = ptr.constant, .@"volatile" = ptr.@"volatile" } });
             },
             .optional => |inner| {
+                if (inner.kind == .any) try c.fail(p.file, t.at, "it can already have none", .{});
                 const child = try c.typeOf(p, inner, field);
                 switch (c.throughAliases(child)) {
                     .optional => try c.fail(p.file, t.at, "it's already optional", .{}),
@@ -1683,6 +1704,10 @@ pub const Checker = struct {
                 return c.intern(.{ .decl = id });
             },
             .slice => |sl| c.intern(.{ .slice = .{ .child = try c.typeOf(p, sl.child, field), .constant = sl.constant } }),
+            .any => {
+                if (field == null) try c.fail(p.file, t.at, "only a field can hold any struct with an attribute", .{});
+                return c.typeOf(p, try generics.skrys(c, t.at, "AnyStruct"), null);
+            },
             .error_union => |eu| {
                 const set = try c.typeOf(p, eu.set, null);
                 const is_set = switch (c.resolved(set)) {

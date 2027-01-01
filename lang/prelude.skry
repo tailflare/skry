@@ -185,6 +185,12 @@ struct TypeId {
     hash: u64,
 }
 
+/// Any struct, for a field like `solver: any Solver`. Zeroed, it has none.
+struct AnyStruct {
+    type: TypeId = { name: "", hash: 0 },
+    value: ?*const AnyValue = null,
+}
+
 /// Why a promise failed.
 error Failure {
     /// The other end went away, or never answered.

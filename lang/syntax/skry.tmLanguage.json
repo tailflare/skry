@@ -109,7 +109,8 @@
           "name": "keyword.declaration.skry",
           "match": "\\b(?:namespace|use|define|struct|bitfield|union|trait|enum|error|const|opaque|type|attribute|targets|fn|code|extern|extend)\\b(?!\\s*:)"
         },
-        { "name": "storage.modifier.skry", "match": "\\b(?:public|internal|private|static|async|volatile)\\b(?!\\s*:)" }
+        { "name": "storage.modifier.skry", "match": "\\b(?:public|internal|private|static|async|volatile)\\b(?!\\s*:)" },
+        { "name": "storage.modifier.skry", "match": "\\bany\\b(?=\\s+[A-Za-z_])" }
       ]
     },
     "types": {

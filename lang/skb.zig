@@ -102,6 +102,7 @@ const Copy = struct {
     texts: std.StringHashMapUnmanaged([]const u8) = .empty,
 
     fn value(c: *Copy, comptime T: type, v: T) Allocator.Error!T {
+        if (T == Unit.Finder) return v;
         switch (@typeInfo(T)) {
             .@"struct" => |info| {
                 var out: T = undefined;

@@ -456,6 +456,12 @@ int main() {
         CHECK(parking.stepSync(4) == 5u && parking.hop().take() && !parking.reachSync<Objects::Cell>() && parking.restSync<Objects::Cell>());
         auto stepped = Skry::abi<Skry::Result<Objects::Gone, uint32_t>>(std::expected<uint32_t, Objects::Gone>(0));
         CHECK(parking.step(1).take(&stepped) && Skry::idiom(stepped) == 4u);
+        // Any struct
+        Objects::TwoBone bends{ .bend = 2 };
+        Objects::Chain chain{};
+        CHECK(!chain.solver.as<Objects::TwoBone>() && chain.bones == 3);
+        chain.solver = Skry::AnyStruct::from(bends);
+        CHECK(chain.solver.as<Objects::TwoBone>()->bend == 2 && !chain.solver.as<Objects::Ccd>());
         // Failing
         jobs.counting.fails = true;
         CHECK(api.count().take(&got).error() == Skry::Failure::gone);
