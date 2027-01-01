@@ -238,6 +238,11 @@ const helpers =
     \\                if (X == @This()) return x;
     \\                if (X == @TypeOf(null)) return empty;
     \\                if (@typeInfo(X) == .optional) return if (x) |y| from(y) else empty;
+    \\                // `&.{x}` is a tuple's address, so its array would only last for this call
+    \\                if (@typeInfo(X) == .pointer and @typeInfo(X).pointer.size == .one) switch (@typeInfo(@typeInfo(X).pointer.child)) {
+    \\                    .@"struct" => |made| inline for (made.field_attrs) |f| if (made.is_tuple and !f.@"comptime") @compileError("name the item's type, like &[_]T{x}"),
+    \\                    else => {},
+    \\                };
     \\                const s: []const T = x;
     \\                return .{ .ptr = s.ptr, .len = s.len };
     \\            }
