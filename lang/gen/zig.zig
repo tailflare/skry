@@ -25,7 +25,9 @@ pub const Options = struct {
 pub const Error = Writer.Error || Allocator.Error || error{Unsupported};
 
 /// Writes `u` as a file. If it can't, `note` says why.
-pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *[]const u8) Error!void {
+pub fn write(a: Allocator, u: *const Unit, options: Options, to: *Writer, note: *[]const u8) Error!void {
+    var out: Writer.Allocating = .init(a);
+    const w = &out.writer;
     var g: Gen = .{
         .a = a,
         .all = a,
@@ -62,6 +64,23 @@ pub fn write(a: Allocator, u: *const Unit, options: Options, w: *Writer, note: *
     if (checks.len > 0) try w.writeAll(try g.checking(checks));
     for (g.fns.values()) |text| try w.writeAll(text);
     try g.givenTypes();
+    try tidy(out.written(), to);
+}
+
+/// Without blank lines that `zig fmt` takes out: one after another, and before a closing brace.
+fn tidy(text: []const u8, to: *Writer) Writer.Error!void {
+    var is_blank = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) {
+            is_blank = lines.peek() != null;
+            continue;
+        }
+        if (is_blank and std.mem.trimStart(u8, line, " ")[0] != '}') try to.writeByte('\n');
+        is_blank = false;
+        try to.writeAll(line);
+        try to.writeByte('\n');
+    }
 }
 
 const head =
@@ -94,7 +113,7 @@ const arities = blk: {
             \\                }}
             \\            }},
             \\
-        , .{ n, params, args });
+        , .{ n, params, if (n > 1) " " ++ args ++ " " else args });
     }
     break :blk out;
 };
@@ -797,6 +816,16 @@ const Gen = struct {
 
     fn id(g: *Gen, n: []const u8) Error![]const u8 {
         return g.print("{f}", .{std.zig.fmtId(n)});
+    }
+
+    /// A name after a dot, or an enum's tag, which can be a type's like `f16`.
+    fn tagId(g: *Gen, n: []const u8) Error![]const u8 {
+        return g.print("{f}", .{std.zig.fmtIdFlags(n, .{ .allow_primitive = true })});
+    }
+
+    /// The `n` things in an `.{}`, as `zig fmt` has them.
+    fn spaced(g: *Gen, list: []const u8, n: usize) Error![]const u8 {
+        return if (n > 1) g.print(" {s} ", .{list}) else list;
     }
 
     // Names
@@ -1670,7 +1699,7 @@ const Gen = struct {
             }
             first.value_ptr.* = m.name;
             try g.memberDocs(&out, m.doc);
-            try out.print(g.a, "    {s} = {d},\n", .{ try g.id(m.name), m.value });
+            try out.print(g.a, "    {s} = {d},\n", .{ try g.tagId(m.name), m.value });
         }
         const count = firsts.count();
         if (int.bits >= 64 or count < (@as(u64, 1) << @intCast(int.bits))) try out.appendSlice(g.a, "    _,\n");
@@ -1792,6 +1821,7 @@ const Gen = struct {
         };
         var out: std.ArrayList(u8) = .empty;
         var offsets: std.ArrayList(u8) = .empty;
+        var n: usize = 0;
         const fields: []const Unit.Field = switch (x.kind) {
             .@"struct" => |c| c.fields,
             .thin => |t| g.decl(g.resolved(t.backing).decl).kind.@"struct".fields,
@@ -1801,10 +1831,14 @@ const Gen = struct {
             const f = fields[pl.field];
             if (shared.counted(g.u, f) != null) continue;
             try offsets.print(g.a, ".{{ \"{f}\", {d} }}, ", .{ std.zig.fmtString(f.name), pl.offset });
+            n += 1;
         }
-        if (g.isTagged(d) and g.unionHasPayload(d)) try offsets.print(g.a, ".{{ \"payload\", {d} }}, ", .{lay.payload});
+        if (g.isTagged(d) and g.unionHasPayload(d)) {
+            try offsets.print(g.a, ".{{ \"payload\", {d} }}, ", .{lay.payload});
+            n += 1;
+        }
         if (offsets.items.len > 0) offsets.items.len -= 2;
-        try out.print(g.a, "skry.laidOut({s}, {d}, {d}, &.{{{s}}});\n", .{ try g.path(d), lay.size, lay.alignment, if (offsets.items.len > 0) try g.print(" {s} ", .{offsets.items}) else "" });
+        try out.print(g.a, "skry.laidOut({s}, {d}, {d}, &.{{{s}}});\n", .{ try g.path(d), lay.size, lay.alignment, try g.spaced(offsets.items, n) });
         // The program's own type can use another field type of the same size
         if (try g.givenOf(d) != null) for (switch (x.kind) {
             .@"struct", .@"union" => |c| c.fields,
@@ -2797,7 +2831,7 @@ const Gen = struct {
         defer g.leave(sc);
         const ps = try g.paramsOf(f);
         const wr = try g.writtenBeside(sc, f);
-        const gave = try g.print("@\"skry.f\"(self, .{{{s}}})", .{wr.unpacked});
+        const gave = try g.print("@\"skry.f\"(self, .{{{s}}})", .{try g.spaced(wr.unpacked, f.params.len - @intFromBool(f.result != null))});
         // Its types can add others, so it's found again
         fns.values()[entry.index] = try std.fmt.allocPrint(lasting,
             \\
@@ -3028,6 +3062,40 @@ fn alignText(a: Allocator, n: ?u64) Allocator.Error![]const u8 {
 }
 
 const tests = struct {
+    test "what it writes is how zig fmt would have it" {
+        const testing = std.testing;
+        const run = @import("../run.zig");
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const source =
+            \\namespace Shop.Parts;
+            \\
+            \\/// An enum with names of Zig's types.
+            \\enum Kind: u8 { f16, u8, other }
+            \\
+            \\struct Single { m: [16]f32 }
+            \\struct Pair { a: u32, b: u32 }
+            \\union Word { whole: u32, half: u16 }
+            \\
+            \\trait Till {
+            \\    fn nothing() void;
+            \\    fn say(text: string) void;
+            \\    fn sell(text: string, count: u32) u32;
+            \\    fn each(work: fn(text: string, count: u32) void) void;
+            \\}
+        ;
+        var problems: std.ArrayList(run.Problem) = .empty;
+        const unit = try run.unitOf(a, &.{.{ .path = "test.skry", .source = source }}, .{}, &problems);
+        try testing.expectEqual(0, problems.items.len);
+        var out: std.Io.Writer.Allocating = .init(a);
+        try run.write(a, &unit, .{ .zig = .{} }, &out.writer, &problems);
+        const written = try out.toOwnedSliceSentinel(0);
+        const tree: std.zig.Ast = try .parse(a, written, .{ .mode = .zig });
+        try testing.expectEqual(0, tree.errors.len);
+        try testing.expectEqualStrings(try tree.renderAlloc(a), written);
+    }
+
     test "a layout that differs by tag is checked once for each on their platform" {
         const testing = std.testing;
         const run = @import("../run.zig");
